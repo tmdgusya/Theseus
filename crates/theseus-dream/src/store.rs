@@ -13,6 +13,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use theseus_lang::Phrase;
 use theseus_ledger::{ExecutionId, RunId, TaskId};
 
 use crate::DreamError;
@@ -249,23 +250,29 @@ impl Store {
     }
 
     /// The keeper took order `id`, and `said` what came of it.
-    pub fn took(&self, id: i64, said: &str) -> Result<(), DreamError> {
+    pub fn took(&self, id: i64, said: &Phrase) -> Result<(), DreamError> {
         self.conn.execute(
             "UPDATE dream_orders SET taken_at = ?2, said = ?3 WHERE id = ?1 AND taken_at IS NULL",
-            params![id, stamp(Utc::now()), said],
+            params![
+                id,
+                stamp(Utc::now()),
+                said.record().unwrap_or_else(|| said.en().into())
+            ],
         )?;
         Ok(())
     }
 
     /// What the keeper said of order `id`, once it took it.
-    pub fn said(&self, id: i64) -> Result<Option<String>, DreamError> {
-        Ok(self
+    pub fn said(&self, id: i64) -> Result<Option<Phrase>, DreamError> {
+        let said: Option<String> = self
             .conn
             .query_row("SELECT said FROM dream_orders WHERE id = ?1", [id], |r| {
                 r.get(0)
             })
             .optional()?
-            .flatten())
+            .flatten();
+        // in every language, or a plain text
+        Ok(said.map(|said| Phrase::recorded(said.clone(), Some(&said))))
     }
 
     pub(crate) fn current(&self) -> Result<Option<Current>, DreamError> {

@@ -24,15 +24,16 @@ use theseus_host::canon::{
     ProposalState, Verifier, Vouch, Way,
 };
 use theseus_host::ledger::{
-    ALTERED, Base, CAPTAIN, Decider, Execution, Hold, Inscription, KeptRule, Ledger, OfferId,
-    Origin, PickedPage, Proposal, ProposalAuthor, ProposalId, RulePick, RuleWords, Seen, Verdict,
+    Base, CAPTAIN, Decider, Execution, Hold, Inscription, KeptRule, Ledger, OfferId, Origin,
+    PickedPage, Proposal, ProposalAuthor, ProposalId, RulePick, RuleWords, Seen, Verdict,
     content_hash, held, read_older, revealed, waiting,
 };
 use theseus_host::{Completion, Engine, GoalOrder, GoalStep, Grant, Launch, RunOutcome};
-use theseus_tui::Reply;
+use theseus_lang::{Lang, Phrase};
 
 use crate::helm::OPERATOR;
 use crate::print::{inline, under};
+use crate::words::{Came, Wrong, joined};
 use crate::{Shared, lock};
 
 /// [`Scribe::patience`] of a command that somebody waits for at a prompt.
@@ -49,20 +50,18 @@ const FORGOTTEN: &str = "// The sovereign dropped this rule.";
 /// How the script begins that tells of a page put back at a pick; the pick follows.
 const RESTORED: &str =
     "// The page of a rule reads again as the sovereign decided it, by their pick on ";
-/// What is told when that is done.
-const STILL_FOLLOWED: &str = "Work under way still follows it";
 /// Longest name of a goal's file, in characters.
 const NAME: usize = 48;
 
-fn text(e: impl std::fmt::Display) -> String {
-    crate::words::error(e)
+fn text(e: impl Into<Wrong>) -> Wrong {
+    e.into()
 }
 
-pub fn parse_id(s: &str) -> Result<ProposalId, String> {
+pub fn parse_id(s: &str) -> Result<ProposalId, Wrong> {
     let n = s.strip_prefix("proposal/").unwrap_or(s);
     n.parse()
         .map(ProposalId)
-        .map_err(|_| format!("not a proposal: {s:?}"))
+        .map_err(|_| Phrase::of(|l| l.scribe.not_a_change(&s)).into())
 }
 
 /// A decision typed as a command, without its slash: `approve proposal/3`, or `reject proposal/3
@@ -95,14 +94,11 @@ pub struct Decided {
 
 impl Decided {
     /// Where the change stands before anything is carried out.
-    pub fn stands(&self) -> String {
-        let target = &self.target;
-        match self.verdict {
-            Verdict::Approved => {
-                format!("The change to {target} is approved. I am writing it into the World.")
-            }
-            Verdict::Rejected => format!("The change to {target} is rejected. Nothing changed"),
-        }
+    pub fn stands(&self) -> Phrase {
+        Phrase::of(|l| match self.verdict {
+            Verdict::Approved => l.scribe.will_write(&self.target),
+            Verdict::Rejected => l.scribe.is_rejected(&self.target),
+        })
     }
 }
 
@@ -117,15 +113,13 @@ struct Cleared {
 
 impl Cleared {
     /// `reply`, and what became of the text that was there.
-    fn told(self, reply: Reply) -> Reply {
+    fn told(self, reply: Came) -> Came {
         let Self { found: true, .. } = self else {
             return reply;
         };
-        let kept =
-            "What the page said before was not committed, so it went into git first, as it was";
         match reply {
-            Ok(said) => Ok(format!("{said}. {kept}")),
-            Err(said) => Err(format!("{said}. {kept}")),
+            Ok(said) => Ok(Phrase::with(|lang| lang.scribe.found_first(&said.is(lang)))),
+            Err(e) => Err(e.with(|lang, said| lang.scribe.found_first(&said))),
         }
     }
 }
@@ -134,18 +128,18 @@ impl Cleared {
 enum End {
     Applied,
     /// It no longer fits, for good.
-    Refused(String),
+    Refused(Phrase),
     /// Not this time.
-    Failed(String),
+    Failed(Phrase),
     /// Not while git's records are locked or gone.
-    Halted(String),
+    Halted(Phrase),
 }
 
 impl From<theseus_host::canon::Error> for End {
     fn from(e: theseus_host::canon::Error) -> End {
         match e {
             theseus_host::canon::Error::Halted(why) => End::Halted(why),
-            e => End::Failed(e.to_string()),
+            e => End::Failed(Phrase::with(|lang| e.said(lang))),
         }
     }
 }
@@ -153,7 +147,7 @@ impl From<theseus_host::canon::Error> for End {
 /// Why an inscription stopped: the Canon's word, or the ledger's.
 enum Stop {
     Canon(CanonError),
-    Ledger(String),
+    Ledger(Wrong),
 }
 
 impl From<CanonError> for Stop {
@@ -163,8 +157,8 @@ impl From<CanonError> for Stop {
 }
 
 impl Scribe<'_> {
-    fn engine(&self) -> Result<Engine, String> {
-        crate::engine(self.db, self.world, self.sink).map_err(text)
+    fn engine(&self) -> Result<Engine, Wrong> {
+        crate::engine(self.db, self.world, self.sink)
     }
 
     /// The spec's action, by its name, for the event stream (and the crash tests).
@@ -175,7 +169,7 @@ impl Scribe<'_> {
 
     /// What the sovereign typed for `id` on the bridge: `approve`, `reject`, `reject <why>`, or
     /// `try again` for one that is approved and did not reach the World.
-    pub fn answer(&self, id: ProposalId, said: &str) -> Result<Decided, String> {
+    pub fn answer(&self, id: ProposalId, said: &str) -> Result<Decided, Wrong> {
         let said = said.trim();
         let (verb, words) = said.split_once([' ', ':']).unwrap_or((said, ""));
         self.decide(id, verb, words)
@@ -183,33 +177,27 @@ impl Scribe<'_> {
 
     /// Records the sovereign's decision: `verb` and what was said after it. That is quick;
     /// [`Scribe::end`] does what follows from it.
-    pub fn decide(&self, id: ProposalId, verb: &str, words: &str) -> Result<Decided, String> {
+    pub fn decide(&self, id: ProposalId, verb: &str, words: &str) -> Result<Decided, Wrong> {
         if !self.db.exists() {
-            return Err("nothing was proposed yet".into());
+            return Err(Phrase::of(|l| l.scribe.nothing_proposed).into());
         }
         match (verb, words.trim_start_matches(':').trim()) {
             ("approve", "") | ("try", "again") => self.approve(id),
-            ("approve", _) => Err(
-                "an approval takes the change as it is written; to have it changed, reject it and say why"
-                    .into(),
-            ),
+            ("approve", _) => Err(Phrase::of(|l| l.scribe.approve_bare).into()),
             ("reject", why) => self.reject(id, Some(why).filter(|w| !w.is_empty())),
-            _ => Err("say approve, or reject and why".into()),
+            _ => Err(Phrase::of(|l| l.scribe.say_which).into()),
         }
     }
 
     /// An approval, or another try for an approved one that did not get into the World.
-    pub fn approve(&self, id: ProposalId) -> Result<Decided, String> {
+    pub fn approve(&self, id: ProposalId) -> Result<Decided, Wrong> {
         let ledger = Ledger::open(self.db).map_err(text)?;
         let p = ledger.proposal(id).map_err(text)?;
         match &p.decision {
             Some(_) if p.unfinished() => {}
-            Some(d) => return Err(format!("{id} is already {}", d.verdict)),
+            Some(d) => return Err(already(id, d.verdict)),
             None if p.baseless() => {
-                return Err(format!(
-                    "{id} cannot be approved: it is from before Theseus kept the text a change was made against, so nobody can tell whether {} changed since. Reject it, and have it proposed again",
-                    p.target
-                ));
+                return Err(Phrase::of(|l| l.scribe.too_old(&id, &p.target)).into());
             }
             None => {}
         }
@@ -228,11 +216,11 @@ impl Scribe<'_> {
         })
     }
 
-    fn reject(&self, id: ProposalId, reason: Option<&str>) -> Result<Decided, String> {
+    fn reject(&self, id: ProposalId, reason: Option<&str>) -> Result<Decided, Wrong> {
         let ledger = Ledger::open(self.db).map_err(text)?;
         let p = ledger.proposal(id).map_err(text)?;
         if let Some(d) = p.decision {
-            return Err(format!("{id} is already {}", d.verdict));
+            return Err(already(id, d.verdict));
         }
         let hold = self.hold(id)?;
         ledger
@@ -249,15 +237,15 @@ impl Scribe<'_> {
 
     /// Takes `id` for as long as it is worked on, so that nobody else does and every bridge can
     /// tell that somebody is at it.
-    fn hold(&self, id: ProposalId) -> Result<Hold, String> {
+    fn hold(&self, id: ProposalId) -> Result<Hold, Wrong> {
         Hold::take(self.db, &id)
-            .map_err(|e| format!("{id}: {e}"))?
-            .map_err(|who| format!("{id} is being written into the World by {who}"))
+            .map_err(|e| Wrong::from(e).with(|_, why| format!("{id}: {why}")))?
+            .map_err(|who| Phrase::of(|l| l.scribe.being_written(&id, &who)).into())
     }
 
     /// Carries out what was decided: an approved change is written into the World, and the logbook
     /// is told how that went. This takes as long as the hooks of the World's git do.
-    pub fn end(&self, decided: Decided) -> Reply {
+    pub fn end(&self, decided: Decided) -> Came {
         if decided.verdict == Verdict::Approved {
             return self.carry_out(&mut self.engine()?, decided.id);
         }
@@ -265,7 +253,7 @@ impl Scribe<'_> {
     }
 
     /// Takes up what an earlier process left between a decision and its end. Says how each went.
-    pub fn finish(&self) -> Vec<Reply> {
+    pub fn finish(&self) -> Vec<Came> {
         if let Err(e) = self.finish_goals() {
             return vec![Err(e)];
         }
@@ -274,8 +262,8 @@ impl Scribe<'_> {
         told
     }
 
-    fn finish_proposals(&self) -> Vec<Reply> {
-        let left = || -> Result<Vec<ProposalId>, String> {
+    fn finish_proposals(&self) -> Vec<Came> {
+        let left = || -> Result<Vec<ProposalId>, Wrong> {
             let Some(ledger) = Ledger::open_existing(self.db).map_err(text)? else {
                 return Ok(Vec::new());
             };
@@ -304,7 +292,7 @@ impl Scribe<'_> {
 
     /// The sovereign has already said that `p`, which nobody decided yet, is to be: they set a goal,
     /// or picked a rule.
-    fn is_ordered(&self, ledger: &Ledger, p: &Proposal) -> Result<bool, String> {
+    fn is_ordered(&self, ledger: &Ledger, p: &Proposal) -> Result<bool, Wrong> {
         Ok(match p.author {
             ProposalAuthor::Human => true,
             ProposalAuthor::Captain => is_picked(&ledger.execution(p.execution).map_err(text)?),
@@ -312,7 +300,7 @@ impl Scribe<'_> {
         })
     }
 
-    fn finish_one(&self, engine: &mut Engine, id: ProposalId) -> Result<Option<String>, String> {
+    fn finish_one(&self, engine: &mut Engine, id: ProposalId) -> Result<Option<Phrase>, Wrong> {
         // somebody is at it now, and it is theirs to end
         if held(self.db, &id).is_some() {
             return Ok(None);
@@ -333,7 +321,10 @@ impl Scribe<'_> {
         if let Some(offer) = picked_on(&e) {
             let card = engine.ledger.act_offer(offer).map_err(text)?;
             if card.choice.is_some_and(|c| c.came.is_none()) {
-                engine.ledger.act_came(offer, &came).map_err(text)?;
+                engine
+                    .ledger
+                    .act_came(offer, &came.clone().map_err(Phrase::from))
+                    .map_err(text)?;
             }
         }
         came.map(Some)
@@ -342,22 +333,21 @@ impl Scribe<'_> {
     // ── goals ───────────────────────────────────────────────────────────────────
 
     /// `/goal`: the sovereign's words become a Goal that serves the Vision.
-    pub fn goal(&self, words: &str) -> Reply {
+    pub fn goal(&self, words: &str) -> Came {
         let order = GoalOrder::parse(words)?;
         self.own(SET, |bundle| goal(bundle, &order))
     }
 
     /// `/goal done`, `/goal drop` and `/goal reopen`: where a goal stands now (Goals.tla). The
     /// page stays, and git keeps what it said before.
-    pub fn step(&self, id: &str, step: GoalStep) -> Reply {
+    pub fn step(&self, id: &str, step: GoalStep) -> Came {
         self.own(because(step), |bundle| {
             if let Some(why) = no_step(bundle, id, step) {
-                return Err(why);
+                return Err(why.into());
             }
             let page = ConceptId::new(id).map_err(text)?;
-            let after = canon::goal_in_state(bundle, &page, step.state()).ok_or_else(|| {
-                format!("I cannot change the state in {id} by itself: its header is written in an unusual way")
-            })?;
+            let after = canon::goal_in_state(bundle, &page, step.state())
+                .ok_or_else(|| Phrase::of(|l| l.scribe.odd_header(&id)))?;
             Ok(json!({ "op": "update", "id": id, "text": after }))
         })
     }
@@ -367,11 +357,11 @@ impl Scribe<'_> {
     /// The sovereign picked the rule on the card `offer`: its page is written by the host, from what
     /// the card showed, and their pick approves and verifies it. Nothing but that pick, which is on
     /// record before this is called, makes a rule.
-    pub fn keep(&self, offer: OfferId) -> Reply {
+    pub fn keep(&self, offer: OfferId) -> Came {
         let engine = self.engine()?;
         let card = engine.ledger.act_offer(offer).map_err(text)?;
         let rule = card.chosen().and_then(|o| o.keeps.as_ref());
-        let rule = rule.ok_or_else(|| format!("no rule was picked on {offer}"))?;
+        let rule = rule.ok_or_else(|| Phrase::of(|l| l.scribe.no_rule_picked(&offer)))?;
         let cleared = match &rule.replaces {
             Some((old, _)) => self.clear(old, true, None)?,
             None => Cleared::default(),
@@ -384,15 +374,15 @@ impl Scribe<'_> {
     }
 
     /// The sovereign drops a rule, on a card or with `/forget`. Its page stays.
-    pub fn forget(&self, id: &str) -> Reply {
+    pub fn forget(&self, id: &str) -> Came {
         self.drop_rule(id, None)
     }
 
     /// `mark`: of the pick about its page, if it was one.
-    fn drop_rule(&self, id: &str, mark: Option<&str>) -> Reply {
+    fn drop_rule(&self, id: &str, mark: Option<&str>) -> Came {
         let rules = self.rules()?;
         let Some(rule) = rules.get(id) else {
-            return Err(format!("{id} is no rule you keep"));
+            return Err(Phrase::of(|l| l.scribe.no_rule(&id)).into());
         };
         // a page that still says the rule is retired as it stands, with all that is written under it
         let world = Bundle::load(self.world).map_err(text)?;
@@ -408,7 +398,7 @@ impl Scribe<'_> {
     }
 
     /// The rules of this World, by the ledger.
-    fn rules(&self) -> Result<Rules, String> {
+    fn rules(&self) -> Result<Rules, Wrong> {
         let ledger = Ledger::open(self.db).map_err(text)?;
         let world = Bundle::load(self.world).map_err(text)?;
         Rules::read(ledger.reading(), &world).map_err(text)
@@ -417,16 +407,14 @@ impl Scribe<'_> {
     /// Makes room on the page `id` for what the sovereign picked about it. What somebody wrote there
     /// and did not commit goes into git first, as it was found (Canon.tla `KeepFound`). `restore`:
     /// then the page of a rule they keep reads again as they decided it.
-    fn clear(&self, id: &str, restore: bool, mark: Option<&str>) -> Result<Cleared, String> {
+    fn clear(&self, id: &str, restore: bool, mark: Option<&str>) -> Result<Cleared, Wrong> {
         let mut canon = Canon::open(self.world).map_err(text)?;
         let _pen = canon.pen(self.patience).map_err(text)?;
         let page = ConceptId::new(id).map_err(text)?;
         let waiting = Ledger::open(self.db).and_then(|l| waiting(l.reading()));
         let waiting = waiting.map_err(text)?;
         if waiting.iter().any(|p| p.unfinished() && p.target == id) {
-            return Err(format!(
-                "a change to {id} is approved and not written yet. Try that again first"
-            ));
+            return Err(Phrase::of(|l| l.scribe.try_that_first(&id)).into());
         }
         let mut cleared = Cleared {
             found: canon.keep_found(&page).map_err(text)?.is_some(),
@@ -446,7 +434,7 @@ impl Scribe<'_> {
 
     /// Carries out what the sovereign picked about a page that says something else than they decided,
     /// or a rule that nobody picked here. It has to be the page they were shown.
-    pub fn settle_page(&self, picked: &PickedPage) -> Reply {
+    pub fn settle_page(&self, picked: &PickedPage) -> Came {
         let id = picked.seen.page.as_str();
         let rules = self.rules()?;
         let held = rules.get(id);
@@ -461,21 +449,18 @@ impl Scribe<'_> {
         }
         let mark = mark_of(picked);
         match &picked.pick {
-            RulePick::Leave => Ok(String::new()),
+            RulePick::Leave => Ok(Phrase::default()),
             RulePick::Restore => {
                 let cleared = self.clear(id, true, Some(&mark))?;
                 // a page that was only taken away takes no commit
                 let canon = Canon::open(self.world).map_err(text)?;
                 let (to, but) = match cleared.restored {
                     true => (committed_to(&canon), adrift(&canon)),
-                    false => (String::new(), None),
+                    false => (Phrase::default(), None),
                 };
-                let but = but.map_or_else(String::new, |but| format!(". {but}"));
                 let told = self.tell_restored(picked);
-                let reply = format!(
-                    "The page reads as you decided it again{to}. The rule held all along{but}"
-                );
-                said(cleared.told(Ok(reply)), told)
+                let reply = Phrase::with(|lang| lang.scribe.restored(&to.is(lang)));
+                said(cleared.told(Ok(and(reply, but))), told)
             }
             RulePick::Drop => self.drop_rule(id, Some(&mark)),
             RulePick::Hold(words) => {
@@ -492,9 +477,9 @@ impl Scribe<'_> {
 
     /// Writes into the logbook that the page was put back at the pick `picked`: then that pick is
     /// carried out, and the same words on the page another day are asked about again.
-    fn tell_restored(&self, picked: &PickedPage) -> Result<(), String> {
+    fn tell_restored(&self, picked: &PickedPage) -> Result<(), Wrong> {
         let (id, by) = (&picked.seen.page, picked.seen.decided);
-        let by = by.ok_or("nobody decided that page")?;
+        let by = by.ok_or_else(|| Phrase::of(|l| l.scribe.nobody_decided))?;
         let line = json!({
             "kind": "decision",
             "text": format!("The page {id} reads again as the sovereign decided it in {by}, by their pick on {}.", picked.id),
@@ -510,8 +495,8 @@ impl Scribe<'_> {
 
     /// What the sovereign picked on a card, and about a page of a rule, that an earlier process wrote
     /// down and did not begin (Canon.tla `Pick`), or did not tell the end of.
-    fn finish_picks(&self) -> Vec<Reply> {
-        let read = || -> Result<_, String> {
+    fn finish_picks(&self) -> Vec<Came> {
+        let read = || -> Result<_, Wrong> {
             let Some(ledger) = Ledger::open_existing(self.db).map_err(text)? else {
                 return Ok(Default::default());
             };
@@ -547,6 +532,7 @@ impl Scribe<'_> {
             };
             match ledger {
                 Ok(l) if open(&l) => {
+                    let came = came.map_err(Phrase::from);
                     told.extend(l.act_came(card.id, &came).map_err(text).err().map(Err))
                 }
                 Ok(_) => {}
@@ -566,7 +552,7 @@ impl Scribe<'_> {
     }
 
     /// `None`: nothing is left to do about `picked`.
-    fn settle_again(&self, picked: &PickedPage) -> Result<Option<String>, String> {
+    fn settle_again(&self, picked: &PickedPage) -> Result<Option<Phrase>, Wrong> {
         if picked.pick == RulePick::Leave {
             return Ok(None);
         }
@@ -592,7 +578,7 @@ impl Scribe<'_> {
         let mark = mark_of(picked);
         let put_right = || {
             let canon = Canon::open(self.world).map_err(text)?;
-            Ok::<_, String>(canon.inscribed(&mark).map_err(text)?.is_some())
+            Ok::<_, Wrong>(canon.inscribed(&mark).map_err(text)?.is_some())
         };
         match picked.pick {
             RulePick::Restore if put_right()? => self.tell_restored(picked).map(|()| None),
@@ -605,7 +591,7 @@ impl Scribe<'_> {
     }
 
     /// The rule picked on `offer`: written now, or what came of it when that was begun.
-    fn kept_on(&self, offer: OfferId) -> Reply {
+    fn kept_on(&self, offer: OfferId) -> Came {
         let mut engine = self.engine()?;
         let opening = format!("{PICKED}{offer}.");
         let begun = engine.ledger.begun_with(OPERATOR, &opening).map_err(text)?;
@@ -618,14 +604,14 @@ impl Scribe<'_> {
                 let _hold = self.hold(p.id)?;
                 self.carry_out(&mut engine, p.id)
             }
-            None => Err("it could not be written down. Tell me again what is to hold".into()),
+            None => Err(Phrase::of(|l| l.scribe.not_written_down).into()),
         }
     }
 
-    fn forgotten(&self, id: &str) -> Reply {
+    fn forgotten(&self, id: &str) -> Came {
         match self.rules()?.get(id) {
             Some(_) => self.forget(id),
-            None => Ok(format!("Dropped. {STILL_FOLLOWED}")),
+            None => Ok(Phrase::of(|l| l.scribe.dropped(&""))),
         }
     }
 
@@ -635,8 +621,8 @@ impl Scribe<'_> {
         &self,
         engine: Engine,
         opening: &str,
-        change: impl FnOnce(&Bundle) -> Result<Value, String>,
-    ) -> Reply {
+        change: impl FnOnce(&Bundle) -> Result<Value, Wrong>,
+    ) -> Came {
         self.settle(engine, ProposalAuthor::Captain, opening, change)
     }
 
@@ -644,8 +630,8 @@ impl Scribe<'_> {
     pub(crate) fn own(
         &self,
         why: &str,
-        change: impl FnOnce(&Bundle) -> Result<Value, String>,
-    ) -> Reply {
+        change: impl FnOnce(&Bundle) -> Result<Value, Wrong>,
+    ) -> Came {
         let opening = format!("// {why}");
         self.settle(self.engine()?, ProposalAuthor::Human, &opening, change)
     }
@@ -657,19 +643,19 @@ impl Scribe<'_> {
         mut engine: Engine,
         author: ProposalAuthor,
         opening: &str,
-        change: impl FnOnce(&Bundle) -> Result<Value, String>,
-    ) -> Reply {
+        change: impl FnOnce(&Bundle) -> Result<Value, Wrong>,
+    ) -> Came {
         let canon = engine
             .canon
             .clone()
-            .ok_or_else(|| format!("there is no World at {}", self.world.display()))?;
+            .ok_or_else(|| Phrase::of(|l| l.scribe.no_world(&self.world.display())))?;
         let change = change(canon.bundle())?;
         let because = Value::from(opening.trim_start_matches("// "));
         engine.author = author;
         let code = format!("{opening}\nreturn await canon.propose({change}, {because});\n");
         let id = match self.operate(&mut engine, "canon.propose", code)? {
             Value::String(id) => parse_id(&id)?,
-            other => return Err(format!("canon.propose returned {other}, not a proposal")),
+            other => return Err(format!("canon.propose returned {other}, not a proposal").into()),
         };
         let _hold = self.hold(id)?;
         match author {
@@ -679,13 +665,13 @@ impl Scribe<'_> {
         self.carry_out(&mut engine, id)
     }
 
-    fn approve_picked(&self, ledger: &Ledger, id: ProposalId) -> Result<(), String> {
+    fn approve_picked(&self, ledger: &Ledger, id: ProposalId) -> Result<(), Wrong> {
         self.approve_as(Decider::Human, ledger, id)
     }
 
     /// Goals and rules a crash cut off before they were proposed go on, still at the sovereign's
     /// word. One that a living process works on is left to it.
-    fn finish_goals(&self) -> Result<(), String> {
+    fn finish_goals(&self) -> Result<(), Wrong> {
         let Some(ledger) = Ledger::open_existing(self.db).map_err(text)? else {
             return Ok(());
         };
@@ -713,7 +699,7 @@ impl Scribe<'_> {
         engine: &mut Engine,
         grant: &'static str,
         code: String,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, Wrong> {
         engine.grant = Grant::only([grant]);
         let mut left = None;
         for id in engine.ledger.resumable().map_err(text)? {
@@ -740,23 +726,23 @@ impl Scribe<'_> {
                 completion: Completion::Return(v),
                 ..
             } => Ok(v),
-            RunOutcome::Failed { error, .. } => Err(error.message),
-            other => Err(format!("{id} did not end: {other:?}")),
+            RunOutcome::Failed { error, .. } => Err(error.message.into()),
+            other => Err(format!("{id} did not end: {other:?}").into()),
         }
     }
 
-    fn captain_approves(&self, ledger: &Ledger, id: ProposalId) -> Result<(), String> {
+    fn captain_approves(&self, ledger: &Ledger, id: ProposalId) -> Result<(), Wrong> {
         self.approve_as(Decider::Captain, ledger, id)
     }
 
-    fn approve_as(&self, by: Decider, ledger: &Ledger, id: ProposalId) -> Result<(), String> {
+    fn approve_as(&self, by: Decider, ledger: &Ledger, id: ProposalId) -> Result<(), Wrong> {
         let decided = ledger.decide_proposal(id, Verdict::Approved, by, None);
         if let Err(e) = decided {
             // someone else may just have taken it up; then it only has to be carried out
             let p = ledger.proposal(id).map_err(text)?;
             return match p.decision {
                 Some(d) if d.verdict == Verdict::Approved => Ok(()),
-                _ => Err(e.to_string()),
+                _ => Err(e.into()),
             };
         }
         self.emit("Approve", id);
@@ -766,11 +752,11 @@ impl Scribe<'_> {
     // ── inscription ─────────────────────────────────────────────────────────────
 
     /// Inscribes an approved proposal, tells the logbook, and says how it went.
-    fn carry_out(&self, engine: &mut Engine, id: ProposalId) -> Reply {
+    fn carry_out(&self, engine: &mut Engine, id: ProposalId) -> Came {
         let mut canon = Canon::open(self.world).map_err(text)?;
         let (end, _pen) = match canon.pen(self.patience) {
             Ok(pen) => (self.inscribe(&engine.ledger, &mut canon, id)?, Some(pen)),
-            Err(e) => (End::Failed(e.to_string()), None),
+            Err(e) => (End::Failed(Phrase::with(|lang| e.said(lang))), None),
         };
         let p = engine.ledger.proposal(id).map_err(text)?;
         // another process may have ended it while this one waited for the pen
@@ -786,56 +772,51 @@ impl Scribe<'_> {
         }
         let told = self.tell(engine, id);
         let own = p.author == ProposalAuthor::Human;
-        let but = altered(&engine.ledger, &canon, id).map(|but| format!(". {but}"));
-        let mut but = but.unwrap_or_default();
-        if let (End::Applied, Some(adrift)) = (&end, adrift(&canon)) {
-            but.push_str(&format!(". {adrift}"));
-        }
+        let altered = altered(&engine.ledger, &canon, id);
+        let adrift = adrift(&canon).filter(|_| matches!(end, End::Applied));
+        let but = altered.into_iter().chain(adrift);
+        let page = &p.target;
         let rules = Rules::read(engine.ledger.reading(), canon.bundle()).map_err(text)?;
         let about_a_rule = is_picked(&engine.ledger.execution(p.execution).map_err(text)?);
         let reply = match end {
             // by what they decided, whatever a hook made of the page
-            End::Applied if about_a_rule => Ok(match rules.get(&p.target) {
-                Some(_) => format!(
-                    "Kept{}. Work that starts from now on is held to it{but}",
-                    committed_to(&canon)
-                ),
-                None => format!("Dropped{}. {STILL_FOLLOWED}{but}", committed_to(&canon)),
-            }),
-            End::Applied if own => Ok(format!(
-                "{}. It is in {}{but}",
-                match step_of(&p) {
-                    None => "Your goal is set, and new work can serve it",
-                    Some(GoalStep::Reach) => "The goal is reached",
-                    Some(GoalStep::Drop) => "The goal is dropped",
-                    Some(GoalStep::Reopen) => "The goal is under way again",
-                },
-                p.target
-            )),
-            End::Applied => Ok(format!(
-                "The change is approved, and {} is in the World{but}",
-                p.target
-            )),
-            End::Refused(why) => Err(format!(
-                "The change to {} was not applied: {why}. Nothing changed, and it is closed; ask for it again if you still want it",
-                p.target
-            )),
-            End::Halted(why) => Err(format!(
-                "The change to {} is approved, but it is not in the World yet: {why}. It goes in as soon as that is mended",
-                p.target
-            )),
-            End::Failed(why) => Err(format!(
-                "The change to {} is approved, but it is not in the World yet: {why}. It still waits for you, to try again",
-                p.target
-            )),
+            End::Applied if about_a_rule => {
+                let to = committed_to(&canon);
+                let held = rules.get(page).is_some();
+                let came = Phrase::with(|lang| match held {
+                    true => lang.scribe.kept(&to.is(lang)),
+                    false => lang.scribe.dropped(&to.is(lang)),
+                });
+                Ok(and(came, but))
+            }
+            End::Applied => {
+                let step = own.then(|| step_of(&p));
+                let came = Phrase::of(|l| match step {
+                    None => l.scribe.applied(page),
+                    Some(None) => l.scribe.goal_set(page),
+                    Some(Some(GoalStep::Reach)) => l.scribe.goal_reached(page),
+                    Some(Some(GoalStep::Drop)) => l.scribe.goal_dropped(page),
+                    Some(Some(GoalStep::Reopen)) => l.scribe.goal_reopened(page),
+                });
+                Ok(and(came, but))
+            }
+            End::Refused(why) => {
+                Err(Phrase::with(|lang| lang.scribe.refused(page, &why.is(lang))).into())
+            }
+            End::Halted(why) => {
+                Err(Phrase::with(|lang| lang.scribe.halted(page, &why.is(lang))).into())
+            }
+            End::Failed(why) => {
+                Err(Phrase::with(|lang| lang.scribe.failed(page, &why.is(lang))).into())
+            }
         };
         said(reply, told)
     }
 
     /// Canon.tla from `TakePen` to `Record` or `Refuse`. The caller holds the pen.
-    fn inscribe(&self, ledger: &Ledger, canon: &mut Canon, id: ProposalId) -> Result<End, String> {
+    fn inscribe(&self, ledger: &Ledger, canon: &mut Canon, id: ProposalId) -> Result<End, Wrong> {
         if let Err(e) = mend(ledger, canon) {
-            return Ok(End::Failed(e));
+            return Ok(End::Failed(e.why));
         }
         let p = ledger.proposal(id).map_err(text)?;
         match &p.inscription {
@@ -843,7 +824,8 @@ impl Scribe<'_> {
             Some((Inscription::Refused(why), _)) => return Ok(End::Refused(why.clone())),
             _ => {}
         }
-        let decision = p.decision.as_ref().ok_or("it is not decided")?;
+        let decision = p.decision.as_ref();
+        let decision = decision.ok_or_else(|| Phrase::of(|l| l.scribe.not_decided))?;
         let begin = |files: &[(ConceptId, String)]| {
             let files = files
                 .iter()
@@ -851,7 +833,7 @@ impl Scribe<'_> {
                 .collect();
             ledger
                 .record_inscription(id, &Inscription::Begun(files))
-                .map_err(|e| Stop::Ledger(e.to_string()))
+                .map_err(|e| Stop::Ledger(e.into()))
         };
         // the change is in git: what else is due on it, then the record
         let record = |canon: &mut Canon, commit: String| {
@@ -864,9 +846,9 @@ impl Scribe<'_> {
                 Ok(()) => {}
                 Err(Stop::Ledger(e)) => return Err(e),
                 Err(Stop::Canon(e)) => {
-                    return Ok(End::Failed(format!(
-                        "it is written there as a draft, and could not be marked as decided by you: {e}"
-                    )));
+                    return Ok(End::Failed(Phrase::with(|lang| {
+                        lang.scribe.still_draft(&e.said(lang))
+                    })));
                 }
             }
             let applied = Inscription::Applied {
@@ -920,7 +902,7 @@ impl Scribe<'_> {
         if let Ok(Some(commit)) = canon.inscribed(&decision.mark) {
             return record(canon, commit);
         }
-        let why = stopped.to_string();
+        let why = Phrase::with(|lang| stopped.said(lang));
         let refused = canon
             .proposal(kept)
             .is_some_and(|p| matches!(p.state, ProposalState::Rejected(_)));
@@ -958,7 +940,7 @@ impl Scribe<'_> {
     // ── logbook ─────────────────────────────────────────────────────────────────
 
     /// The logbook has not heard where `p` stands.
-    fn untold(&self, ledger: &Ledger, p: &Proposal) -> Result<bool, String> {
+    fn untold(&self, ledger: &Ledger, p: &Proposal) -> Result<bool, Wrong> {
         let Some(at) = p.settled_at() else {
             return Ok(false);
         };
@@ -972,7 +954,7 @@ impl Scribe<'_> {
 
     /// Writes where `id` stands into the logbook, once. The words that are somebody's own (the
     /// reason, the path) are filled in from the record it cites.
-    fn tell(&self, engine: &mut Engine, id: ProposalId) -> Result<(), String> {
+    fn tell(&self, engine: &mut Engine, id: ProposalId) -> Result<(), Wrong> {
         let p = engine.ledger.proposal(id).map_err(text)?;
         let Some(decision) = p
             .decision
@@ -1001,7 +983,7 @@ impl Scribe<'_> {
                 let canon = Canon::open(self.world).ok();
                 let but = canon.and_then(|c| altered(&engine.ledger, &c, id));
                 // braces would be read as a place to fill in
-                let but = but.map(|b| format!(" {}.", b.replace(['{', '}'], "?")));
+                let but = but.map(|b| format!(" {}.", b.en().replace(['{', '}'], "?")));
                 let but = but.unwrap_or_default();
                 format!(" is in the World: commit {}.{but}", short(commit))
             }
@@ -1025,13 +1007,27 @@ impl Scribe<'_> {
 }
 
 /// `reply`, and that the logbook did not hear of it when it did not.
-fn said(reply: Reply, told: Result<(), String>) -> Reply {
+fn said(reply: Came, told: Result<(), Wrong>) -> Came {
     let Err(e) = told else { return reply };
-    let missing = format!("the logbook has no line of it yet: {e}");
+    let missing = |lang: Lang, said: &str| lang.scribe.not_in_logbook(&said, &e.why.is(lang));
     match reply {
-        Ok(said) => Ok(format!("{said}; {missing}")),
-        Err(said) => Err(format!("{said}; {missing}")),
+        Ok(said) => Ok(Phrase::with(|lang| missing(lang, said.is(lang)))),
+        Err(wrong) => Err(wrong.with(missing)),
     }
+}
+
+/// `reply`, and what else has to be said, each a sentence of its own.
+fn and(reply: Phrase, but: impl IntoIterator<Item = Phrase>) -> Phrase {
+    let all: Vec<Phrase> = std::iter::once(reply).chain(but).collect();
+    joined(&all, ". ")
+}
+
+fn already(id: ProposalId, verdict: Verdict) -> Wrong {
+    Phrase::of(|l| match verdict {
+        Verdict::Approved => l.records.approved(&id),
+        Verdict::Rejected => l.records.rejected(&id),
+    })
+    .into()
 }
 
 /// Whether `e` is a goal the sovereign set, or a rule they picked. Its script carries their words, so nobody but
@@ -1057,7 +1053,7 @@ fn picked_on(e: &Execution) -> Option<OfferId> {
 /// Puts back every file a crash left written without its commit: one that reads exactly as an
 /// unfinished inscription said it would, and that git does not have so. Anything else on disk is
 /// somebody's own. The caller holds the pen.
-fn mend(ledger: &Ledger, canon: &Canon) -> Result<(), String> {
+fn mend(ledger: &Ledger, canon: &Canon) -> Result<(), Wrong> {
     for p in ledger.proposals().map_err(text)? {
         if !p.unfinished() {
             continue;
@@ -1076,7 +1072,7 @@ fn mend(ledger: &Ledger, canon: &Canon) -> Result<(), String> {
 
 /// That the commit of `id` does not hold what was approved, if it does not: a git hook or a filter
 /// may write the files again on their way.
-pub fn altered(ledger: &Ledger, canon: &Canon, id: ProposalId) -> Option<String> {
+pub fn altered(ledger: &Ledger, canon: &Canon, id: ProposalId) -> Option<Phrase> {
     let p = ledger.proposal(id).ok()?;
     let Some((Inscription::Applied { commit }, _)) = &p.inscription else {
         return None;
@@ -1091,17 +1087,20 @@ pub fn altered(ledger: &Ledger, canon: &Canon, id: ProposalId) -> Option<String>
         let has = canon.committed(commit, &id).map_err(text)?;
         // git may give every line the ending this machine uses
         let is = |text: &str| hashes.contains(&content_hash(text.as_bytes()));
-        Ok::<_, String>(is(&has) || is(&has.replace("\r\n", "\n")))
+        Ok::<_, Wrong>(is(&has) || is(&has.replace("\r\n", "\n")))
     };
     let files: Vec<&str> = (meant.iter())
         .filter(|(file, hashes)| same(file, hashes) != Ok(true))
         .map(|(file, _)| file.as_str())
         .collect();
     (!files.is_empty()).then(|| {
-        format!(
-            "{ALTERED}: a git hook or filter changed {} on the way, so read it as it is now",
-            files.join(" and ")
-        )
+        Phrase::with(|lang| {
+            let t = &lang.scribe;
+            t.altered(&match &files[..] {
+                [most @ .., last] if !most.is_empty() => t.and(&most.join(", "), last),
+                all => all.concat(),
+            })
+        })
     })
 }
 
@@ -1112,7 +1111,7 @@ fn theirs(p: &Proposal) -> bool {
 
 /// Their verification of `p`, to go in with its content: only where nothing can change that on the
 /// way, or their name would stand under what they were not shown (Canon.tla `Commit`).
-fn whole(canon: &Canon, p: &Proposal) -> Result<Option<Vouch>, String> {
+fn whole(canon: &Canon, p: &Proposal) -> Result<Option<Vouch>, Wrong> {
     let Some(decision) = p.decision.as_ref().filter(|_| theirs(p)) else {
         return Ok(None);
     };
@@ -1127,26 +1126,27 @@ fn whole(canon: &Canon, p: &Proposal) -> Result<Option<Vouch>, String> {
     }))
 }
 
-fn change(p: &Proposal) -> Result<Change, String> {
-    Change::from_fields(|name| p.change[name].as_str())
+fn change(p: &Proposal) -> Result<Change, Wrong> {
+    Ok(Change::from_fields(|name| p.change[name].as_str())?)
 }
 
 /// Where a commit went, for whoever keeps their history themselves.
-fn committed_to(world: &Canon) -> String {
+fn committed_to(world: &Canon) -> Phrase {
     if canon::own_repository(world.bundle().root()) {
-        return String::new();
+        return Phrase::default();
     }
-    world.branch().map_or_else(
-        || ", and committed, but on no branch".to_owned(),
-        |to| format!(", and committed to {to}"),
-    )
+    let branch = world.branch();
+    Phrase::of(|l| match &branch {
+        Some(branch) => l.scribe.to_branch(branch),
+        None => l.scribe.to_none.into(),
+    })
 }
 
 /// What to do about a commit that no branch has: git shows it nowhere once something else is checked
 /// out.
-fn adrift(world: &Canon) -> Option<&'static str> {
+fn adrift(world: &Canon) -> Option<Phrase> {
     let kept = canon::own_repository(world.bundle().root()) || world.branch().is_some();
-    (!kept).then_some("You have a single commit checked out here, so no branch has what I just committed; `git switch -c <name>` makes one that does")
+    (!kept).then(|| Phrase::of(|l| l.scribe.adrift))
 }
 
 fn short(commit: &str) -> &str {
@@ -1154,18 +1154,16 @@ fn short(commit: &str) -> &str {
 }
 
 /// The page that says what the project is for.
-fn purpose(bundle: &Bundle) -> Result<&ConceptId, String> {
+fn purpose(bundle: &Bundle) -> Result<&ConceptId, Wrong> {
     let world = bundle.concepts().find(|c| c.is_type("World"));
     let top = world.or_else(|| bundle.concepts().find(|c| c.is_vision()));
-    let top = top.ok_or(
-        "this project does not say yet what it is for, so there is nothing for this to serve",
-    )?;
+    let top = top.ok_or_else(|| Phrase::of(|l| l.scribe.no_purpose))?;
     Ok(&top.id)
 }
 
 /// The change that writes `rule` down: a page of its own, or a new text on the page of the one it
 /// takes the place of. What they approved under that one stays under it.
-fn kept(bundle: &Bundle, rules: &Rules, rule: &KeptRule) -> Result<Value, String> {
+fn kept(bundle: &Bundle, rules: &Rules, rule: &KeptRule) -> Result<Value, Wrong> {
     let way = Way {
         said: rule.said.clone(),
         means: rule.means.clone(),
@@ -1175,7 +1173,7 @@ fn kept(bundle: &Bundle, rules: &Rules, rule: &KeptRule) -> Result<Value, String
     let (op, id, besides) = match &rule.replaces {
         Some((id, read)) => {
             let old = rules.get(id).filter(|r| r.text == *read);
-            let old = old.ok_or("the rule it was to take the place of has changed since. Tell me again what is to hold")?;
+            let old = old.ok_or_else(|| Phrase::of(|l| l.scribe.old_changed))?;
             ("update", old.id.clone(), old.besides.as_str())
         }
         None => ("create", rules.next(bundle), ""),
@@ -1185,7 +1183,7 @@ fn kept(bundle: &Bundle, rules: &Rules, rule: &KeptRule) -> Result<Value, String
 
 /// The change that makes a rule of `words`, which the page `seen` says and the sovereign picked. What
 /// else it says was on the card too, and stays.
-fn taken(bundle: &Bundle, rules: &Rules, seen: &Seen, words: &RuleWords) -> Result<Value, String> {
+fn taken(bundle: &Bundle, rules: &Rules, seen: &Seen, words: &RuleWords) -> Result<Value, Wrong> {
     let id = seen.page.as_str();
     let held = rules.get(id);
     let loose = rules.loose.iter().find(|l| l.id.as_str() == id);
@@ -1195,7 +1193,7 @@ fn taken(bundle: &Bundle, rules: &Rules, seen: &Seen, words: &RuleWords) -> Resu
             _ => (h.seen(), None, &h.besides),
         },
         (None, Some(l)) => (l.seen(), Some(&l.way), &l.besides),
-        (None, None) => return Err(format!("{id} says no rule any more")),
+        (None, None) => return Err(Phrase::of(|l| l.scribe.no_rule_now(&id)).into()),
     };
     let same = |w: &&Way| (&w.said, &w.means, &w.when) == (&words.said, &words.means, &words.when);
     if now != *seen || says.filter(same).is_none() {
@@ -1218,8 +1216,8 @@ fn mark_of(picked: &PickedPage) -> String {
     format!("{} {}", picked.id, picked.at)
 }
 
-fn changed(page: &str) -> String {
-    format!("{page} has changed since you were asked about it, so nothing was done")
+fn changed(page: &str) -> Wrong {
+    Phrase::of(|l| l.scribe.changed(&page)).into()
 }
 
 fn written(
@@ -1229,7 +1227,7 @@ fn written(
     id: &ConceptId,
     way: &Way,
     besides: &str,
-) -> Result<Value, String> {
+) -> Result<Value, Wrong> {
     rules.room(id, way).map_err(text)?;
     let at = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
     let mut page = way.page(id, purpose(bundle)?, &at);
@@ -1256,30 +1254,30 @@ fn step_of(p: &Proposal) -> Option<GoalStep> {
 }
 
 /// Why `step` makes no sense for the page `id`, in words for its card.
-pub fn no_step(bundle: &Bundle, id: &str, step: GoalStep) -> Option<String> {
+pub fn no_step(bundle: &Bundle, id: &str, step: GoalStep) -> Option<Phrase> {
     let Some(goal) = bundle.read(id) else {
-        return Some(format!("there is no {id}"));
+        return Some(Phrase::of(|l| l.records.missing(&id)));
     };
     if !goal.is_type("Goal") || goal.is_vision() {
-        return Some(format!("{id} is not a goal"));
+        return Some(Phrase::of(|l| l.scribe.not_a_goal(&id)));
     }
     let state = goal.state.as_deref();
     let retired = goal.status == Some(canon::Status::Deprecated);
     match step {
-        GoalStep::Reopen if retired => {
-            Some("it was dropped for good; set it again as a new goal".into())
-        }
-        GoalStep::Reopen if !goal.is_over() => Some("it is under way already".into()),
+        GoalStep::Reopen if retired => Some(Phrase::of(|l| l.scribe.dropped_for_good).into()),
+        GoalStep::Reopen if !goal.is_over() => Some(Phrase::of(|l| l.scribe.under_way).into()),
         GoalStep::Reach | GoalStep::Drop if state == Some("done") => {
-            Some("it is reached already".into())
+            Some(Phrase::of(|l| l.scribe.reached).into())
         }
-        GoalStep::Reach | GoalStep::Drop if goal.is_over() => Some("it is dropped already".into()),
+        GoalStep::Reach | GoalStep::Drop if goal.is_over() => {
+            Some(Phrase::of(|l| l.scribe.is_dropped).into())
+        }
         _ => None,
     }
 }
 
 /// The creation of the Goal `order` says: under way, and serving the Vision.
-fn goal(bundle: &Bundle, order: &GoalOrder) -> Result<Value, String> {
+fn goal(bundle: &Bundle, order: &GoalOrder) -> Result<Value, Wrong> {
     let words = &order.words;
     let serves = purpose(bundle)?;
     let mut name = String::new();
@@ -1357,13 +1355,13 @@ pub fn facts(p: &Proposal) -> Vec<(&'static str, String)> {
         out.push(("decided", format!("{} by {by} at {}{why}", d.verdict, d.at)));
     }
     if let Some((Inscription::Refused(why) | Inscription::Failed(why), _)) = &p.inscription {
-        out.push(("stopped", why.clone()));
+        out.push(("stopped", why.en().to_owned()));
     }
     out
 }
 
 /// The change as lines to read: `+` comes, `-` goes.
-pub fn diff(p: &Proposal) -> Result<String, String> {
+pub fn diff(p: &Proposal) -> Result<String, Wrong> {
     let base = match &p.base {
         Base::Text(text) => text.as_str(),
         Base::Absent => "",
@@ -1378,7 +1376,7 @@ pub fn diff(p: &Proposal) -> Result<String, String> {
 /// `theseus proposals`: what waits for the sovereign. The ledger at `db` may be one that an older
 /// Theseus wrote: it has the proposals, and no decisions. After them the pages that say a rule the
 /// sovereign did not decide: the bridge asks about each.
-pub fn list(db: &Path, world: &Path) -> Result<String, String> {
+pub fn list(db: &Path, world: &Path) -> Result<String, Wrong> {
     let all = read_older(db).and_then(|conn| waiting(&conn));
     let mut out = String::new();
     for p in &all.map_err(text)? {
@@ -1399,7 +1397,11 @@ pub fn list(db: &Path, world: &Path) -> Result<String, String> {
         );
         match &p.inscription {
             Some((Inscription::Failed(why), _)) => {
-                let _ = writeln!(out, "    approved, not in the World yet: {}", inline(why));
+                let _ = writeln!(
+                    out,
+                    "    approved, not in the World yet: {}",
+                    inline(why.en())
+                );
             }
             _ if p.unfinished() => out.push_str("    approved, not in the World yet\n"),
             _ => {}

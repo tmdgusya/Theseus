@@ -1,47 +1,62 @@
 use serde::{Deserialize, Serialize};
-
+use theseus_lang::{Lang, Phrase};
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
 /// Every way a request can fail. Callers branch on the variant, never on the message.
 ///
 /// Messages never contain credentials: request headers are not echoed anywhere.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AiError {
     /// The model or the provider's safety layer declined. Partial output may exist.
-    #[error("the model refused the request")]
     Refusal,
     /// The caller cancelled.
-    #[error("aborted")]
     Aborted,
     /// Missing or rejected credentials (401/403, or no key where one is required).
-    #[error("authentication failed: {message}")]
-    Auth { message: String },
+    Auth { message: Phrase },
     /// 429 after the retries ran out.
-    #[error("rate limited: {message}")]
     RateLimited {
-        message: String,
+        message: Phrase,
         retry_after_ms: Option<u64>,
     },
     /// Any other non-success HTTP status.
-    #[error("http {status}: {message}")]
-    Http { status: u16, message: String },
+    Http { status: u16, message: Phrase },
     /// An error the provider reported inside an accepted stream (overloaded, etc).
-    #[error("provider error: {message}")]
     Provider { message: String },
     /// The provider sent something this adapter cannot read, or the stream ended early.
-    #[error("protocol error: {message}")]
     Protocol { message: String },
     /// Connection-level failure.
-    #[error("transport error: {message}")]
     Transport { message: String },
     /// Bad catalog, unknown model or alias, unregistered api.
-    #[error("config error: {message}")]
-    Config { message: String },
+    Config { message: Phrase },
 }
 
+impl std::fmt::Display for AiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.said(Lang::En))
+    }
+}
+
+impl std::error::Error for AiError {}
+
 impl AiError {
+    /// For the user; what the other side said of it stays in its own words.
+    pub fn said(&self, lang: Lang) -> String {
+        let t = &lang.model;
+        match self {
+            AiError::Refusal => t.refused.into(),
+            AiError::Aborted => t.aborted.into(),
+            AiError::Auth { message } => t.auth(&message.is(lang)),
+            AiError::RateLimited { message, .. } => t.rate_limited(&message.is(lang)),
+            AiError::Http { status, message } => t.http(status, &message.is(lang)),
+            AiError::Provider { message } => t.provider(message),
+            AiError::Protocol { message } => t.protocol(message),
+            AiError::Transport { message } => t.transport(message),
+            AiError::Config { message } => t.config(&message.is(lang)),
+        }
+    }
+
     /// Whether resending the same request may succeed.
     pub fn is_retryable(&self) -> bool {
         match self {
@@ -51,7 +66,7 @@ impl AiError {
         }
     }
 
-    pub(crate) fn config(message: impl Into<String>) -> Self {
+    pub(crate) fn config(message: impl Into<Phrase>) -> Self {
         AiError::Config {
             message: message.into(),
         }

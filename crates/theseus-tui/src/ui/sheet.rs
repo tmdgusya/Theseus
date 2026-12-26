@@ -9,6 +9,7 @@ use crate::reader::Ended;
 use crate::sheet::{Loaded, Page};
 use crate::story;
 use theseus_canon::{Bundle, Commit, Commits, ConceptId, Measure};
+use theseus_lang::Lang;
 use theseus_ledger::TaskId;
 
 /// A piece of text with one look.
@@ -119,9 +120,12 @@ fn number(n: f64) -> String {
 pub(super) fn standing(c: &Concept, w: usize, s: Sty) -> Vec<Line<'static>> {
     const BAR: usize = 10;
     let mut out = Vec::new();
-    let label = |text: &str| span(format!("{text:<10}"), s.dim);
+    let label = |text: &str| span(cell(text, 10.max(width(text) + 1)), s.dim);
     if let Some(due) = &c.due {
-        out.push(Line::from(vec![label("due"), span(clean(due), s.base)]));
+        out.push(Line::from(vec![
+            label(s.lang.pages.due),
+            span(clean(due), s.base),
+        ]));
     }
     let names = c.measures.iter().filter_map(|m| match m {
         Measure::Gauge { name, .. } => Some(width(name)),
@@ -129,7 +133,7 @@ pub(super) fn standing(c: &Concept, w: usize, s: Sty) -> Vec<Line<'static>> {
     });
     let name_w = names.max().unwrap_or(0).min(w / 3);
     for (i, m) in c.measures.iter().enumerate() {
-        let lead = label(if i == 0 { "measures" } else { "" });
+        let lead = label(if i == 0 { s.lang.pages.measures } else { "" });
         match m {
             Measure::Gauge {
                 name,
@@ -178,10 +182,10 @@ pub(super) fn abbrev(hash: &str) -> &str {
 
 /// What a commit of Theseus's own did, in plain words, by the names that its pages had then. `None`:
 /// its subject is someone's own.
-fn told(c: &Commit) -> Option<String> {
+fn told(c: &Commit, lang: Lang) -> Option<String> {
     let said = c.subject.strip_prefix("canon: ")?;
-    if let Some(what) = said.strip_prefix("seal ") {
-        return Some(format!("Closed the {what}"));
+    if let Some(day) = said.strip_prefix("seal logbook ") {
+        return Some(lang.pages.did_close(&day));
     }
     let title = |path: &str| {
         c.titles
@@ -189,8 +193,8 @@ fn told(c: &Commit) -> Option<String> {
             .cloned()
             .unwrap_or_else(|| path.to_owned())
     };
-    let mut out = String::new();
-    let mut last = "";
+    // what was done to several pages in a row is said once
+    let mut done: Vec<(&str, String)> = Vec::new();
     let (all, taken_back) = match said.strip_prefix("withdraw the verification of ") {
         Some(all) => (all, true),
         None => (said, false),
@@ -202,29 +206,35 @@ fn told(c: &Commit) -> Option<String> {
                 .split_once(' ')
                 .filter(|(_, what)| what.ends_with(".md"))?,
         };
-        let done = match verb {
-            "creation" => "Added",
-            "update" => "Changed",
-            "deprecation" => "Retired",
-            "verify" => "Confirmed",
-            "withdraw" => "No longer confirmed:",
-            "restore" => "Put back",
-            "keep" => "Kept as somebody wrote it:",
+        let name = format!("“{}”", title(what));
+        match done.last_mut() {
+            Some((last, names)) if *last == verb => names.push_str(&format!(", {name}")),
+            _ => done.push((verb, name)),
+        }
+    }
+    let t = &lang.pages;
+    let mut out = String::new();
+    for (verb, names) in &done {
+        let next = match *verb {
+            "creation" => t.did_add(names),
+            "update" => t.did_change(names),
+            "deprecation" => t.did_retire(names),
+            "verify" => t.did_confirm(names),
+            "withdraw" => t.did_withdraw(names),
+            "restore" => t.did_restore(names),
+            "keep" => t.did_keep(names),
             _ => return None,
         };
-        match (out.is_empty(), done == last) {
-            (true, _) => out.push_str(done),
-            (_, true) => out.push(','),
-            _ => out.push_str(&format!(", {}", done.to_lowercase())),
-        }
-        last = done;
-        out.push_str(&format!(" “{}”", title(what)));
+        out = match out.is_empty() {
+            true => next,
+            false => t.then(&out, &next),
+        };
     }
     Some(out)
 }
 
 /// The pages that `c` changed, by the names they have now, as many as fit into `room`.
-fn pages_of(c: &Commit, now: &Bundle, room: usize) -> String {
+fn pages_of(c: &Commit, now: &Bundle, room: usize, lang: Lang) -> String {
     // the page and the index follow every change; what they follow says more
     let kept = |p: &&String| !p.ends_with("log.md") && !p.ends_with("index.md");
     let mut paths: Vec<&String> = c.paths.iter().filter(kept).collect();
@@ -241,7 +251,7 @@ fn pages_of(c: &Commit, now: &Bundle, room: usize) -> String {
         };
         let more = if rest > 1 { 10 } else { 0 };
         if i > 0 && width(&next) + more > room {
-            out.push_str(&format!(" +{rest} more"));
+            out.push_str(&lang.pages.more(&rest));
             break;
         }
         out = next;
@@ -264,7 +274,7 @@ pub(super) fn change_rows(
         if cursor.is_some() { s.bold } else { s.dim },
     );
     let lead = [span("±", s.bold), time];
-    let text = match told(c) {
+    let text = match told(c, s.lang) {
         Some(done) => vec![(clean(&done), s.base)],
         None => {
             let own = c.subject.strip_prefix("canon: ").unwrap_or(&c.subject);
@@ -273,13 +283,13 @@ pub(super) fn change_rows(
     };
     let mut out = flow(&text, &lead, &[span(" ".repeat(8), s.base)], w);
     let author = clean(&c.author);
-    let (files, by) = match told(c) {
+    let (files, by) = match told(c, s.lang) {
         // the pages are named already
-        Some(_) => (format!("by {author}"), String::new()),
+        Some(_) => (s.lang.pages.by(&author), String::new()),
         None => {
             let by = format!("  — {author}");
             let room = w.saturating_sub(8 + width(&by));
-            (pages_of(c, now, room), by)
+            (pages_of(c, now, room, s.lang), by)
         }
     };
     // the commit is named on the page this opens
@@ -304,22 +314,22 @@ pub(super) fn ended_rows(
     w: usize,
     s: Sty,
 ) -> Vec<Line<'static>> {
-    let how = match t.status {
-        _ if t.was_stopped() => "You stopped",
-        TaskStatus::Partial => "Finished in part:",
-        TaskStatus::Blocked => "Could not go on with",
-        TaskStatus::Failed => "Could not finish",
-        _ => "Finished",
+    let (said, title) = (&s.lang.pages, clean(t.called(s.lang)));
+    let title = match t.status {
+        _ if t.was_stopped() => said.you_stopped(&title),
+        TaskStatus::Partial => said.in_part(&title),
+        TaskStatus::Blocked => said.blocked(&title),
+        TaskStatus::Failed => said.failed(&title),
+        _ => said.finished(&title),
     };
     let time = format!("{}  ", when::clock(&ended.at));
     let time = span(time, if chosen { s.bold } else { s.dim });
     let pad = || span(" ".repeat(8), s.base);
-    let title = format!("{how} “{}”", clean(&t.title));
     let lead = [span(" ", s.base), time];
     let mut out = flow(&[(title, s.base)], &lead, &[pad()], w);
     let said = match &ended.said {
-        Some(said) => md::flat(said),
-        None if t.was_stopped() => "What it did until then stays".into(),
+        Some(said) => md::flat(said.is(s.lang)),
+        None if t.was_stopped() => s.lang.story.what_it_did.into(),
         None => String::new(),
     };
     out.push(Line::from(vec![
@@ -337,29 +347,36 @@ impl Tui {
             return Some(self.session_keys(task));
         }
         let longer = sheet.rows > sheet.height;
-        let mut out = pairs(&[("Esc", "back")]);
+        let mut out = pairs(&[("Esc", self.lang.keys.back)]);
         out.extend(match &sheet.page {
             Page::History {
                 commits: Loaded::Ready(c),
                 ..
-            } if c.list.len() == 1 => pairs(&[("Enter", "what changed")]),
+            } if c.list.len() == 1 => pairs(&[("Enter", self.lang.keys.what_changed)]),
             Page::History {
                 commits: Loaded::Ready(c),
                 ..
-            } if !c.list.is_empty() => pairs(&[("↑↓", "choose"), ("Enter", "what changed")]),
-            _ if longer => pairs(&[("↑↓ PgUp PgDn", "scroll")]),
+            } if !c.list.is_empty() => pairs(&[
+                ("↑↓", self.lang.keys.choose),
+                ("Enter", self.lang.keys.what_changed),
+            ]),
+            _ if longer => pairs(&[("↑↓ PgUp PgDn", self.lang.keys.scroll)]),
             _ => Vec::new(),
         });
         if let Page::Concept { id, rel } = &sheet.page {
             if rel.is_some() {
-                let mut out = pairs(&[("Enter", "open"), ("←→", "choose"), ("Esc", "leave it")]);
+                let mut out = pairs(&[
+                    ("Enter", self.lang.keys.open),
+                    ("←→", self.lang.keys.choose),
+                    ("Esc", self.lang.keys.leave_it),
+                ]);
                 if self.relations(id).len() < 2 {
                     out.remove(1);
                 }
                 return Some(out);
             }
             if !self.relations(id).is_empty() {
-                out.extend(pairs(&[("→", "what it goes with")]));
+                out.extend(pairs(&[("→", self.lang.keys.goes_with)]));
             }
         }
         Some(out)
@@ -371,9 +388,9 @@ impl Tui {
         if parts.is_empty() {
             return Vec::new();
         }
-        let mut out = vec![Line::from(span("Its parts", s.bold))];
+        let mut out = vec![Line::from(span(self.lang.pages.its_parts, s.bold))];
         for part in parts {
-            let title = self.snap.task(part.task).map_or("", |t| &t.title);
+            let title = (self.snap.task(part.task)).map_or("", |t| t.called(self.lang));
             let lead = " ".repeat((part.depth * 2).min(w / 3));
             out.extend(flow(
                 &[
@@ -408,15 +425,15 @@ impl Tui {
                 let c = self.bundle.read(id.as_str());
                 let title = c.map_or(id.as_str(), why::title);
                 let head = vec![
-                    Line::from(span(format!("History of {title}"), s.bold)),
+                    Line::from(span(self.lang.pages.history_of(&title), s.bold)),
                     Line::from(span(id.to_string(), s.dim)),
                 ];
                 (head, self.commit_rows(id, commits, *at, w, s))
             }
             Page::Diff { commit, of, text } => {
                 let about = match of {
-                    Some(id) => format!("what it changed in {id}"),
-                    None => "what it changed in the World".into(),
+                    Some(id) => self.lang.pages.changed_in(&id),
+                    None => self.lang.pages.changed_in_world.into(),
                 };
                 let about = format!(
                     "{} · {} · {} · {about}",
@@ -424,18 +441,18 @@ impl Tui {
                     when(commit),
                     clean(&commit.author)
                 );
-                let said = told(commit).unwrap_or_else(|| commit.subject.clone());
+                let said = told(commit, self.lang).unwrap_or_else(|| commit.subject.clone());
                 let mut head = flow(&[(clean(&said), s.bold)], &[], &[], w);
                 head.truncate(3);
                 head.push(Line::from(span(about, s.dim)));
                 let rows = match text {
-                    Loaded::Reading => waits("Reading the change…", s),
+                    Loaded::Reading => waits(self.lang.pages.reading_change, s),
                     Loaded::Failed(e) => fails(e, w, s),
                     Loaded::Ready(d) => {
                         let mut rows = diff_rows(&d.text, w, s);
                         if d.cut {
                             let whole = format!("git show {}", abbrev(&commit.hash));
-                            let said = format!("Cut here: it is long. {whole} shows all of it.");
+                            let said = self.lang.pages.cut_here(&whole);
                             rows.push(Line::default());
                             rows.push(Line::from(span(said, s.dim)));
                         }
@@ -446,17 +463,22 @@ impl Tui {
             }
             Page::Why(cite) => {
                 let conn = self.reader.conn();
-                let about = story::subject(conn, cite);
+                let about = story::subject(conn, cite, self.lang);
                 let mut head = flow(&[(clean(&about), s.bold)], &[], &[], w);
                 head.truncate(3);
-                head.push(Line::from(span(format!("Why · {cite}"), s.dim)));
+                head.push(Line::from(span(self.lang.pages.why(&cite), s.dim)));
                 let mut rows = match cite {
                     Cite::Task(task) => self.part_rows(*task, w, s),
                     _ => Vec::new(),
                 };
                 let then = |c: &str| self.git.world(c);
                 let worlds = self.worlds(&then);
-                rows.extend(why_rows(&why::chain(conn, worlds, cite), "", w, s));
+                rows.extend(why_rows(
+                    &why::chain(conn, worlds, cite, self.lang),
+                    "",
+                    w,
+                    s,
+                ));
                 if let Cite::Task(task) = cite {
                     rows.push(Line::default());
                     rows.extend(self.ran_for(*task, w, s));
@@ -464,15 +486,15 @@ impl Tui {
                 (head, plain(rows))
             }
             Page::Changes { task, seen } => {
-                let title = self.snap.task(*task).map_or("", |t| &t.title);
+                let title = (self.snap.task(*task)).map_or("", |t| t.called(self.lang));
                 let mut head = flow(&[(clean(title), s.bold)], &[], &[], w);
                 head.truncate(3);
-                head.push(Line::from(span("What it changed", s.dim)));
+                head.push(Line::from(span(self.lang.pages.what_changed, s.dim)));
                 (head, plain(changed_rows(seen, w, s)))
             }
             Page::Lineage { plank, text } => {
-                let head = vec![Line::from(span(format!("Why {plank}"), s.bold))];
-                let rows = text.lines().flat_map(|l| {
+                let head = vec![Line::from(span(self.lang.pages.why_of(&plank), s.bold))];
+                let rows = text.is(self.lang).lines().flat_map(|l| {
                     let l = clean(l);
                     let (lead, text) = l.split_at(l.len() - l.trim_start().len());
                     let hang = " ".repeat((lead.len() + 2).min(w / 3));
@@ -529,7 +551,7 @@ impl Tui {
         }
         if from < last {
             let more = rows.len() - from - shown;
-            let more = Line::from(span(format!(" ↓ {more} more "), s.dim));
+            let more = Line::from(span(format!(" {} ", self.lang.view.below(&more)), s.dim));
             let mw = more.width() as u16;
             let x = col.x + col.width.saturating_sub(mw);
             buf.set_line(x, area.y + area.height - 1, &more, mw);
@@ -545,14 +567,14 @@ impl Tui {
         s: Sty,
     ) -> (Vec<Line<'static>>, Vec<Row>) {
         let Some(c) = self.bundle.read(id) else {
-            let said = format!("{id} is not in this World any more");
+            let said = self.lang.pages.gone(&id);
             return (vec![Line::from(span(said, s.base))], Vec::new());
         };
         let about = format!(
             "{} · {} · {} · {}",
             why::kind(c),
-            goal_stands(c).unwrap_or_else(|| concept_status(c).into()),
-            verified(c),
+            goal_stands(c, self.lang).unwrap_or_else(|| concept_status(c, self.lang).into()),
+            verified(c, self.lang),
             c.id
         );
         let head = vec![
@@ -580,9 +602,9 @@ impl Tui {
         // only a goal has to lead to what the project is for; for anything else no way is no alarm
         let reaches = |w: theseus_canon::Why| w.end == theseus_canon::ThreadEnd::Vision;
         if !c.is_vision() && (c.is_type("Goal") || self.bundle.why(id).is_some_and(reaches)) {
-            rows.push(Line::from(span("What it is for", s.dim)));
+            rows.push(Line::from(span(self.lang.pages.what_for, s.dim)));
             rows.extend(why_rows(
-                &why::concept(&self.bundle, &self.kept.weighed.rules, id),
+                &why::concept(&self.bundle, &self.kept.weighed.rules, id, self.lang),
                 "  ",
                 w,
                 s,
@@ -591,14 +613,14 @@ impl Tui {
         }
         let text = concept_text(c, w, s);
         if text.is_empty() {
-            rows.push(Line::from(span("Nothing more is written here.", s.dim)));
+            rows.push(Line::from(span(self.lang.pages.nothing_more, s.dim)));
         }
         rows.extend(text);
         let mut rows = plain(rows);
         let with = self.relations(id);
         if !with.is_empty() {
             rows.push((Line::default(), false));
-            rows.push((Line::from(span("What it goes with", s.dim)), false));
+            rows.push((Line::from(span(self.lang.pages.goes_with, s.dim)), false));
         }
         for (i, (kind, other, outgoing)) in with.iter().enumerate() {
             let arrow = if *outgoing { "→" } else { "←" };
@@ -608,7 +630,7 @@ impl Tui {
                     line.push(span(format!("{} ", why::kind(t)), s.dim));
                     line.push(span(why::title(t).to_owned(), s.base));
                 }
-                None => line.push(span(format!("✗ {other} (missing)"), s.red)),
+                None => line.push(span(self.lang.pages.missing(&other), s.red)),
             }
             rows.push((clip(line, w), rel == Some(i)));
         }
@@ -624,17 +646,17 @@ impl Tui {
         s: Sty,
     ) -> Vec<Row> {
         let commits = match commits {
-            Loaded::Reading => return waits("Reading its history…", s),
+            Loaded::Reading => return waits(self.lang.pages.reading_history, s),
             Loaded::Failed(e) => return fails(e, w, s),
             Loaded::Ready(c) => c,
         };
         if commits.list.is_empty() {
             let said = if commits.more {
-                "git took too long to read this history, and was stopped.".to_owned()
+                self.lang.pages.too_slow.to_owned()
             } else if self.bundle.contains_file(id.as_str()) {
-                format!("No commit has changed {id} yet: git does not have it.")
+                self.lang.pages.no_commit(&id)
             } else {
-                format!("{id} is not in this World, and no commit ever changed it.")
+                self.lang.pages.never(&id)
             };
             return plain(flow(&[(said, s.base)], &[], &[], w));
         }
@@ -648,16 +670,19 @@ impl Tui {
                 let mut line = vec![
                     span(format!("{}  ", when(c)), s.dim),
                     span(format!("{}  ", cell(&clean(&c.author), by)), s.dim),
-                    span(clean(&told(c).unwrap_or_else(|| c.subject.clone())), s.base),
+                    span(
+                        clean(&told(c, self.lang).unwrap_or_else(|| c.subject.clone())),
+                        s.base,
+                    ),
                 ];
                 if let Some(was) = c.paths.last().filter(|p| *p != id.as_str()) {
-                    line.push(span(format!("  as {was}"), s.dim));
+                    line.push(span(self.lang.pages.as_was(&was), s.dim));
                 }
                 (Line::from(line), i == at)
             })
             .collect();
         if commits.more {
-            let said = Line::from(span("Older changes are not shown.", s.dim));
+            let said = Line::from(span(self.lang.pages.older, s.dim));
             rows.push((said, false));
         }
         rows
@@ -735,13 +760,13 @@ fn changed_rows(seen: &Seen, w: usize, s: Sty) -> Vec<Line<'static>> {
     for f in &seen.files {
         let file = File {
             name: clean(&f.path),
-            note: f.note.clone(),
+            note: f.note.is(s.lang).to_owned(),
         };
         file.draw(w, s, &mut out);
         for part in &f.parts {
             match part {
                 Part::Said(text) => {
-                    out.extend(flow(&[(text.clone(), s.dim)], &[], &[], w));
+                    out.extend(flow(&[(text.is(s.lang).to_owned(), s.dim)], &[], &[], w));
                 }
                 Part::Line(sign, body) => diff_row(Some(*sign), body, w, s, &mut out),
             }
@@ -751,12 +776,12 @@ fn changed_rows(seen: &Seen, w: usize, s: Sty) -> Vec<Line<'static>> {
         if !out.is_empty() {
             out.push(Line::default());
         }
-        out.extend(flow(&[(head.clone(), s.bold)], &[], &[], w));
+        out.extend(flow(&[(head.is(s.lang).to_owned(), s.bold)], &[], &[], w));
         out.extend(names.iter().flat_map(|n| {
             let lead = [span("  ", s.base)];
-            flow(&[(clean(n), s.base)], &lead, &lead, w)
+            flow(&[(clean(n.is(s.lang)), s.base)], &lead, &lead, w)
         }));
-        out.extend(flow(&[(text.clone(), s.dim)], &[], &[], w));
+        out.extend(flow(&[(text.is(s.lang).to_owned(), s.dim)], &[], &[], w));
     }
     out
 }
@@ -786,13 +811,13 @@ fn diff_rows(text: &str, w: usize, s: Sty) -> Vec<Line<'static>> {
             && let Some(f) = &mut file
         {
             if line.starts_with("new file") {
-                f.note = "new".into();
+                f.note = s.lang.pages.new.into();
             } else if line.starts_with("deleted file") {
-                f.note = "removed".into();
+                f.note = s.lang.pages.removed.into();
             } else if let Some(old) = line.strip_prefix("rename from ") {
-                f.note = format!("was {}", clean(old));
+                f.note = s.lang.pages.was(&clean(old));
             } else if line.starts_with("Binary files") {
-                f.note = format!("{} binary", f.note).trim().to_owned();
+                f.note = s.lang.pages.binary(&f.note).trim().to_owned();
             }
             continue;
         }
@@ -819,7 +844,7 @@ fn diff_rows(text: &str, w: usize, s: Sty) -> Vec<Line<'static>> {
         f.draw(w, s, &mut out);
     }
     if out.is_empty() {
-        out.push(Line::from(span("It changed nothing here.", s.dim)));
+        out.push(Line::from(span(s.lang.pages.nothing_here, s.dim)));
     }
     out
 }
@@ -837,7 +862,7 @@ mod tests {
 
     #[test]
     fn a_diff_shows_files_and_lines_without_gits_bookkeeping() {
-        let s = Sty::new(Ink::new(Palette::default(), ColorMode::TrueColor));
+        let s = Sty::new(Ink::new(Palette::default(), ColorMode::TrueColor), Lang::En);
         let text = "diff --git a/old.md b/new.md\nsimilarity index 90%\nrename from old.md\nrename to new.md\nindex 1..2 100644\n--- a/old.md\n+++ b/new.md\n@@ -1,3 +1,3 @@ Section\n same\n-gone\n+come\n@@ -9 +9 @@\n--- a rule\n+    indented\n\\ No newline at end of file\ndiff --git a/x.png b/x.png\nnew file mode 100644\nBinary files /dev/null and b/x.png differ\n";
         let rows = diff_rows(text, 24, s);
         let said: Vec<String> = rows.iter().map(ToString::to_string).collect();

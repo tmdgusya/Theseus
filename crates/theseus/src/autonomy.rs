@@ -13,10 +13,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::Deserialize;
-use theseus_host::ledger::{Autonomy, Ledger, Mode, ModeChangeId, NewModeChange, TaskId};
+use theseus_host::ledger::{self, Autonomy, Ledger, Mode, ModeChangeId, NewModeChange, TaskId};
+use theseus_lang::{Phrase, Texts};
 
 use crate::config::{Config, MODES, typed};
 use crate::lock;
+use crate::words::Wrong;
 
 /// The mode of this session, shared by everything on the bridge that decides by it.
 #[derive(Clone)]
@@ -27,7 +29,7 @@ struct State {
     bridge: String,
     mode: Mode,
     /// How it was set and when (local time), to say so. `None`: nobody set one.
-    set: Option<(String, String)>,
+    set: Option<(Phrase, String)>,
     /// The first change recorded in this session.
     session: Option<ModeChangeId>,
     /// The record of the mode in force, once it is written.
@@ -37,13 +39,13 @@ struct State {
     /// Offers yolo could not start, which the sovereign has been told.
     told: BTreeSet<TaskId>,
     /// What the sovereign has to hear about how the mode was chosen.
-    notice: Option<String>,
+    notice: Option<Phrase>,
 }
 
 impl Standing {
     /// `given`: what asked for `mode`, an option or a configuration file. `None`: it is the
     /// default, which nobody has to have asked for.
-    pub fn new(mode: Mode, given: Option<String>) -> Standing {
+    pub fn new(mode: Mode, given: Option<Phrase>) -> Standing {
         let mut state = State {
             bridge: name(),
             mode,
@@ -64,7 +66,10 @@ impl Standing {
     /// and without the option no more than the project's own file allows.
     pub fn open(option: Option<Mode>, config: &Config) -> Result<Standing, String> {
         if let Some(mode) = option {
-            return Ok(Standing::new(mode, Some(format!("--autonomy {mode}"))));
+            return Ok(Standing::new(
+                mode,
+                Some(format!("--autonomy {mode}").into()),
+            ));
         }
         let mine = config
             .user
@@ -73,7 +78,7 @@ impl Standing {
             .transpose()?
             .flatten();
         let level = mine.unwrap_or(Mode::Pilot);
-        let given = |path: &Path| Some(format!("[bridge] autonomy in {}", path.display()));
+        let given = |path: &Path| Some(Phrase::of(|l| l.mode.in_file(&path.display())));
         let by_user = mine.and(config.user.as_deref()).and_then(given);
         Ok(match configured(&config.path)? {
             Some(asked) if asks_less(asked, level) => {
@@ -89,7 +94,7 @@ impl Standing {
     }
 
     /// What the sovereign has to hear when the bridge opens; said once.
-    pub fn notice(&self) -> Option<String> {
+    pub fn notice(&self) -> Option<Phrase> {
         lock(&self.0).notice.take()
     }
 
@@ -114,30 +119,32 @@ impl Standing {
     }
 
     /// Writes down what waits, if there is a ledger to write in.
-    pub fn record(&self, db: &Path) -> Result<(), String> {
+    pub fn record(&self, db: &Path) -> Result<(), ledger::Error> {
         lock(&self.0).record(db)
     }
 
     /// The sovereign sets the mode by `how`; says what it means. Leaving yolo holds even when it
     /// cannot be written down now; entering it does not.
-    pub fn set(&self, db: &Path, to: Mode, how: &str) -> Result<String, String> {
+    pub fn set(&self, db: &Path, to: Mode, how: Phrase) -> Result<Phrase, Wrong> {
         let mut state = lock(&self.0);
         let was = state.mode;
         if to == was {
-            return Ok(format!("{to} already · {}", means(to)));
+            return Ok(Phrase::of(|l| l.mode.already(&to, &means(l, to))));
         }
         let before = state.set.clone();
         state.mode = to;
-        state.change(Some(was), how.to_owned());
+        state.change(Some(was), how);
         if let Err(e) = state.record(db) {
             if to == Mode::Yolo {
                 state.waiting.pop();
                 (state.mode, state.set) = (was, before);
-                return Err(format!("still {was}: yolo could not be written down: {e}"));
+                return Err(Wrong::from(e).with(|lang, why| lang.mode.still(&was, &why)));
             }
-            return Ok(format!("{to} · {}; not written down yet: {e}", means(to)));
+            return Ok(Phrase::with(|lang| {
+                lang.mode.unwritten(&to, &means(&lang, to), &e.said(lang))
+            }));
         }
-        Ok(format!("{to} · {}", means(to)))
+        Ok(Phrase::of(|l| l.mode.now(&to, &means(l, to))))
     }
 
     /// Whether the sovereign has yet to hear that yolo could not start `task`.
@@ -146,42 +153,30 @@ impl Standing {
     }
 
     /// `/autonomy`: the mode, what each one does, and what none of them does.
-    pub fn describe(&self) -> String {
+    pub fn describe(&self) -> Phrase {
         let state = lock(&self.0);
-        let since = match &state.set {
-            Some((how, at)) => format!("since {at} ({how})"),
-            None => "which is how Theseus starts".to_owned(),
-        };
-        let mut out = format!("You are in {} mode, {since}.\n\n", state.mode);
-        for mode in Mode::ALL {
-            out.push_str(&format!(
-                "{:<6} {} ({})\n",
-                mode.as_str(),
-                means(mode),
-                mode.level()
-            ));
-        }
-        out.push_str(
-            "\nIn ask, pilot and auto, work I offer here waits until you choose Start it, and \
-             ready work goes out when you say /dispatch. In pilot and auto, work that only plans \
-             also starts what it plans for the same goal; its card says so. Other parts wait on one \
-             card.\n\n\
-             Yolo covers what I offer from then on; earlier offers keep their choice, and work \
-             you stopped starts again only when you choose it. It never \
-             answers a question that waits for you (a Petition), approves a change to your \
-             principles (the Philosophy) or to my own core rules (the keel), or lifts a spending \
-             limit.\n\n\
-             Shift+Tab goes to the next mode, and /autonomy yolo to the one you name. It lasts \
-             until you close Theseus. To start in one every time, put `autonomy = \"yolo\"` under \
-             `[bridge]` in ~/.config/theseus/config.toml. The same line in a project's own \
-             .theseus/config.toml can only make me ask more, never less.",
-        );
-        out
+        Phrase::with(|lang| {
+            let t = &lang.mode;
+            let mut out = match &state.set {
+                Some((how, at)) => t.since(&state.mode, at, &how.is(lang)),
+                None => t.from_start(&state.mode),
+            };
+            out.push_str("\n\n");
+            for mode in Mode::ALL {
+                out.push_str(&format!(
+                    "{:<6} {} ({})\n",
+                    mode.as_str(),
+                    means(&lang, mode),
+                    mode.level()
+                ));
+            }
+            out + "\n" + t.more
+        })
     }
 }
 
 impl State {
-    fn change(&mut self, was: Option<Mode>, how: String) {
+    fn change(&mut self, was: Option<Mode>, how: Phrase) {
         let now = chrono::Utc::now();
         let local = now.with_timezone(&chrono::Local).format("%H:%M");
         self.set = Some((how.clone(), local.to_string()));
@@ -189,24 +184,22 @@ impl State {
             session: None,
             was,
             mode: self.mode,
-            how,
+            how: how.en().to_owned(),
             at: now.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
         });
     }
 
-    fn record(&mut self, db: &Path) -> Result<(), String> {
+    fn record(&mut self, db: &Path) -> Result<(), ledger::Error> {
         if self.waiting.is_empty() || !db.exists() {
             return Ok(());
         }
-        let ledger = Ledger::open(db).map_err(|e| e.to_string())?;
+        let ledger = Ledger::open(db)?;
         while let Some(next) = self.waiting.first() {
             let next = NewModeChange {
                 session: self.session,
                 ..next.clone()
             };
-            let id = ledger
-                .record_mode_in(Some(&self.bridge), &next)
-                .map_err(|e| e.to_string())?;
+            let id = ledger.record_mode_in(Some(&self.bridge), &next)?;
             self.session.get_or_insert(id);
             self.recorded = Some(id);
             self.waiting.remove(0);
@@ -224,14 +217,12 @@ fn name() -> String {
 }
 
 /// What a mode does, in a line.
-fn means(mode: Mode) -> &'static str {
+fn means(l: &Texts, mode: Mode) -> &'static str {
     match mode {
-        Mode::Ask => "every piece of work waits until you start it, the parts of a plan too",
-        Mode::Pilot => {
-            "you start what I offer; the parts of its plan for the same goal follow by themselves"
-        }
-        Mode::Auto => "as in pilot, and /dispatch sends out all ready work without a question",
-        Mode::Yolo => "what I offer starts by itself, and so does all other ready work",
+        Mode::Ask => l.mode.does_ask,
+        Mode::Pilot => l.mode.does_pilot,
+        Mode::Auto => l.mode.does_auto,
+        Mode::Yolo => l.mode.does_yolo,
     }
 }
 
@@ -239,6 +230,9 @@ fn means(mode: Mode) -> &'static str {
 #[serde(deny_unknown_fields)]
 struct Bridge {
     autonomy: Option<Named>,
+    /// Read where it is used ([`crate::speech`]); here it only has to be a name that is known.
+    #[serde(rename = "language")]
+    _language: Option<crate::speech::Named>,
 }
 
 /// A mode by its name.
@@ -274,27 +268,20 @@ fn asks_less(mode: Mode, than: Mode) -> bool {
 }
 
 /// Says that the project's file asked for more than the user allows, and how they choose it.
-fn ignored(config: &Config, asked: Mode, level: Mode) -> String {
-    let always = config.user.as_ref().map_or_else(String::new, |user| {
-        format!(
-            " To start in it every time, put `autonomy = \"{asked}\"` under `[bridge]` in {}.",
-            user.display()
-        )
-    });
-    format!(
-        "This project's file {} asks me to start in {asked} mode. I did not: only you decide that \
-         I ask less, so this is {level} mode. If you want {asked}, type /autonomy {asked}.{always}",
-        config.path.display()
-    )
+fn ignored(config: &Config, asked: Mode, level: Mode) -> Phrase {
+    Phrase::of(|l| {
+        let mut said = l.mode.ignored(&config.path.display(), &asked, &level);
+        if let Some(user) = &config.user {
+            said = format!("{said} {}", l.mode.always(&asked, &user.display()));
+        }
+        said
+    })
 }
 
 /// The answer to switching to yolo by name or on a card: what goes unasked, what does not, and the
 /// way out. A card shows four lines of it.
-pub fn yolo_begins() -> String {
-    format!(
-        "yolo · I now start what I offer you here, and all ready work, without asking. {}",
-        theseus_host::bridge::YOLO
-    )
+pub fn yolo_begins() -> Phrase {
+    Phrase::of(|l| format!("{} {}", l.mode.yolo_begins, l.can.yolo_asks))
 }
 
 /// `--autonomy` of `theseus dispatch` and `theseus watch`: a level, or the mode that names it.
@@ -332,6 +319,7 @@ mod tests {
             open(None)
                 .unwrap()
                 .describe()
+                .en()
                 .contains("how Theseus starts")
         );
         wants(&user, "yolo");
@@ -379,7 +367,7 @@ mod tests {
                         &format!("/autonomy {asked}"),
                         &format!("this is {level} mode"),
                     ] {
-                        assert!(said.contains(part), "{case}: {said}");
+                        assert!(said.en().contains(part), "{case}: {}", said.en());
                     }
                 }
                 assert_eq!(standing.notice(), None, "said once");
@@ -393,7 +381,7 @@ mod tests {
         wants(&own, "yolo");
         let named = Standing::open(None, &Config::alone(&own)).unwrap();
         assert_eq!(named.mode(), Mode::Pilot);
-        assert!(named.notice().unwrap().contains("/autonomy yolo"));
+        assert!(named.notice().unwrap().en().contains("/autonomy yolo"));
     }
 
     #[test]
@@ -419,8 +407,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("ledger.db");
         let standing = Standing::new(Mode::Pilot, None);
-        standing.set(&db, Mode::Auto, "Shift+Tab").unwrap();
-        standing.set(&db, Mode::Yolo, "Shift+Tab").unwrap();
+        standing.set(&db, Mode::Auto, "Shift+Tab".into()).unwrap();
+        standing.set(&db, Mode::Yolo, "Shift+Tab".into()).unwrap();
         assert!(!db.exists());
         assert_eq!((standing.mode(), standing.order()), (Mode::Yolo, None));
 
@@ -445,7 +433,9 @@ mod tests {
         let other = Standing::new(Mode::Ask, Some("--autonomy ask".into()));
         other.record(&db).unwrap();
         assert!(l.in_force(order).unwrap());
-        standing.set(&db, Mode::Ask, "/autonomy ask").unwrap();
+        standing
+            .set(&db, Mode::Ask, "/autonomy ask".into())
+            .unwrap();
         assert!(!l.in_force(order).unwrap());
         assert_eq!(standing.order(), None);
     }

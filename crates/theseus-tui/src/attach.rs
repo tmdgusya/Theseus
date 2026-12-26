@@ -19,8 +19,9 @@ use std::thread;
 use std::time::Duration;
 
 use ratatui::crossterm::event::KeyCode;
+use theseus_lang::{Lang, Phrase};
 use theseus_ledger::{MessageId, NewAttachment, Original, Ref, content_hash, image_tag, is_own};
-use theseus_pictures::{BYTES_PER_REQUEST, FILE, PER_REQUEST, Ready, is_picture};
+use theseus_pictures::{BYTES_PER_REQUEST, FILE, PER_REQUEST, Ready, Refused, is_picture};
 
 use crate::Reply;
 use crate::app::{Choice, Prompt, Tui, View};
@@ -71,7 +72,7 @@ struct Attached {
 
 enum Making {
     /// Being made ready to leave the machine, on a thread of its own.
-    Busy(Receiver<Result<(NewAttachment, Option<String>), String>>),
+    Busy(Receiver<Result<(NewAttachment, Option<Phrase>), Phrase>>),
     Ready(Arc<NewAttachment>),
 }
 
@@ -220,19 +221,20 @@ fn can_be_sent(bytes: &[u8]) -> bool {
 
 /// Makes what is in a file ready to leave the machine. A drawing never does itself: the guarded
 /// process ([`svg`]) draws it, which follows nothing it refers to, and that picture goes.
-fn make_ready(bytes: &[u8]) -> Result<Ready, String> {
+fn make_ready(bytes: &[u8]) -> Result<Ready, Phrase> {
+    let refused = |e: Refused| Phrase::with(|lang| e.said(lang));
     let drawing = (!is_picture(bytes)).then(|| svg::size_in(bytes)).flatten();
     let Some(((w, h), _)) = drawing else {
-        return theseus_pictures::ready(bytes).map_err(|e| e.to_string());
+        return theseus_pictures::ready(bytes).map_err(refused);
     };
     let drawn = svg::draw_text(bytes.to_vec(), theseus_pictures::drawn_size(w, h))
-        .map_err(|why| format!("cannot be sent: {why}"))?;
-    theseus_pictures::drawing(drawn, w, h).map_err(|e| e.to_string())
+        .map_err(|why| Phrase::with(|lang| lang.pic.cannot_send(&why.is(lang))))?;
+    theseus_pictures::drawing(drawn, w, h).map_err(refused)
 }
 
 /// Reads a file, and what it is called: the one a link leads to, so that nobody sends another
 /// than they see.
-fn read(path: &Path) -> Result<(PathBuf, Vec<u8>), String> {
+fn read(path: &Path) -> Result<(PathBuf, Vec<u8>), Phrase> {
     let path = path.canonicalize().map_err(|e| e.to_string())?;
     let mut bytes = Vec::new();
     std::fs::File::open(&path)
@@ -362,7 +364,7 @@ impl Attachments {
 
     /// Hears what became of pictures being made ready: what to tell, the tags of those that
     /// cannot be sent, and whether something changed.
-    fn hear(&mut self) -> (Vec<String>, Vec<String>, bool) {
+    fn hear(&mut self, lang: Lang) -> (Vec<String>, Vec<String>, bool) {
         let (mut said, mut gone, mut changed) = (Vec::new(), Vec::new(), false);
         for a in &mut self.all {
             let Making::Busy(from) = &a.picture else {
@@ -371,16 +373,16 @@ impl Attachments {
             let made = match from.try_recv() {
                 Ok(made) => made,
                 Err(TryRecvError::Empty) => continue,
-                Err(TryRecvError::Disconnected) => Err("cannot be read".into()),
+                Err(TryRecvError::Disconnected) => Err(Phrase::of(|l| l.pic.unreadable)),
             };
             changed = true;
             match made {
                 Ok((picture, note)) => {
                     a.picture = Making::Ready(Arc::new(picture));
-                    said.extend(note.map(|note| format!("{}: {note}", a.name)));
+                    said.extend(note.map(|note| lang.pic.note(&a.name, &note.is(lang))));
                 }
                 Err(why) => {
-                    said.push(format!("{} {why}", a.name));
+                    said.push(lang.pic.refused(&a.name, &why.is(lang)));
                     gone.push(a.tag.clone());
                 }
             }
@@ -439,11 +441,9 @@ impl Tui {
         path: Option<&Path>,
         typed: Option<String>,
         bytes: Vec<u8>,
-    ) -> Result<(), String> {
+    ) -> Result<(), Phrase> {
         if self.attached.in_text(&self.console.line.text).len() >= PER_REQUEST {
-            return Err(format!(
-                "{PER_REQUEST} pictures go with one message at most"
-            ));
+            return Err(Phrase::of(|l| l.pic.too_many(&PER_REQUEST)));
         }
         let name = shown_name(name);
         let tag = self.attached.tag(&self.console.line.text, &name);
@@ -452,7 +452,9 @@ impl Tui {
         let called = name.clone();
         thread::spawn(move || {
             let ready = make_ready(&bytes).map(|r| {
-                let note = r.note();
+                let note = r
+                    .note(Lang::En)
+                    .map(|_| Phrase::with(|lang| r.note(lang).unwrap_or_default()));
                 let original = Original {
                     hash: content_hash(&bytes),
                     media_type: r.original_type.into(),
@@ -507,13 +509,13 @@ impl Tui {
             || self.first_goal.as_ref().is_some_and(|f| !f.g.is_over())
     }
 
-    fn told_of(&mut self, why: Option<String>, what: &str) {
+    fn told_of(&mut self, why: Option<Phrase>, what: &str) {
         self.notice = Some(match why {
-            Some(why) => (format!("✗ {why}"), true),
+            Some(why) => (format!("✗ {}", why.is(self.lang)), true),
             None => match self.eyes() {
                 Some(eyes) if !eyes.sees => {
                     let model = eyes.model;
-                    let line = format!("{model} takes no pictures · Enter shows what you can do");
+                    let line = self.lang.pic.blind(&model);
                     (line, false)
                 }
                 _ => (what.to_owned(), false),
@@ -540,8 +542,10 @@ impl Tui {
                 match can_be_sent(&bytes) {
                     true => self.attach(&name, Some(&path), None, bytes),
                     false => match theseus_pictures::ready(&bytes) {
-                        Err(why) => Err(format!("{} {why}", shown_name(&name))),
-                        Ok(_) => Err(format!("{} cannot be sent", shown_name(&name))),
+                        Err(why) => Err(Phrase::with(|lang| {
+                            lang.pic.refused(&shown_name(&name), &why.said(lang))
+                        })),
+                        Ok(_) => Err(Phrase::of(|l| l.pic.not_sendable(&shown_name(&name)))),
                     },
                 }
             });
@@ -558,10 +562,7 @@ impl Tui {
             }
         }
         if any || refused.is_some() {
-            self.told_of(
-                refused,
-                "It goes with your message · Backspace takes it out",
-            );
+            self.told_of(refused, self.lang.pic.goes_with);
         }
         true
     }
@@ -574,11 +575,8 @@ impl Tui {
         let Some(bytes) = clipboard() else {
             return false;
         };
-        let refused = self.attach("pasted picture", None, None, bytes).err();
-        self.told_of(
-            refused,
-            "It goes with your message · Backspace takes it out",
-        );
+        let refused = self.attach(self.lang.pic.pasted, None, None, bytes).err();
+        self.told_of(refused, self.lang.pic.goes_with);
         true
     }
 
@@ -610,7 +608,7 @@ impl Tui {
         if put.is_err() {
             self.attached.declined.insert(typed);
         }
-        let there = "It goes along as a picture · Enter sends · Backspace takes it out";
+        let there = self.lang.pic.goes_along;
         self.told_of(put.err(), there);
         true
     }
@@ -668,20 +666,18 @@ impl Tui {
         }
         let no = |why: &str| Some((why.to_owned(), true));
         if command || !self.console.prompt.talks() {
-            self.notice =
-                no("✗ a picture goes with a message only: take it out, or say it in words");
+            self.notice = no(self.lang.pic.message_only);
             return true;
         }
         if self.before_the_goal() {
-            self.notice =
-                no("✗ first tell me the goal in words; pictures can go with what you say after");
+            self.notice = no(self.lang.pic.goal_first);
             return true;
         }
         let mut size = 0;
         for a in there {
             match &a.picture {
                 Making::Busy(_) => {
-                    let line = format!("making {} ready to send…", a.name);
+                    let line = self.lang.pic.making(&a.name);
                     self.notice = Some((line, false));
                     self.attached.sending = true;
                     return true;
@@ -690,7 +686,7 @@ impl Tui {
             }
         }
         if size > BYTES_PER_REQUEST {
-            self.notice = no("✗ these pictures are too heavy for one message: take one out");
+            self.notice = no(self.lang.pic.too_heavy);
             return true;
         }
         if self.attached.model.is_some() {
@@ -700,7 +696,7 @@ impl Tui {
             return false;
         };
         if self.attached.waits() {
-            self.notice = no("✗ your message above still waits for your pick");
+            self.notice = no(self.lang.pic.pick_waits);
             return true;
         }
         self.attached.unseen = Some(Unseen {
@@ -727,7 +723,7 @@ impl Tui {
         let mut pictures = Vec::new();
         for a in self.attached.in_text(&words.clone()) {
             let Making::Ready(p) = &a.picture else {
-                return Err(format!("{} is not ready yet", a.name));
+                return Err(Phrase::of(|l| l.pic.not_ready(&a.name)));
             };
             let mut p = NewAttachment::clone(p);
             p.number = pictures.len() as u32 + 1;
@@ -798,7 +794,7 @@ impl Tui {
 
     /// Hears of pictures made ready, and sends the message that waited for them.
     pub(crate) fn hear_pictures(&mut self) {
-        let (said, gone, changed) = self.attached.hear();
+        let (said, gone, changed) = self.attached.hear(self.lang);
         if !changed {
             return;
         }
@@ -852,14 +848,10 @@ impl Tui {
     /// The message that waits, for its card: its words, and why it was not sent.
     pub(crate) fn unseen(&self) -> Option<(String, String)> {
         let u = self.attached.unseen.as_ref()?;
-        let more = match u.eyes.others.is_empty() {
-            true => " None of your other models does either; /models connects one.",
-            false => "",
+        let why = match u.eyes.others.is_empty() {
+            true => self.lang.pic.no_others(&u.eyes.model),
+            false => self.lang.pic.others(&u.eyes.model),
         };
-        let why = format!(
-            "{} takes no pictures. Nothing was sent.{more}",
-            u.eyes.model
-        );
         Some((spaced(&u.words), why))
     }
 
@@ -868,14 +860,14 @@ impl Tui {
             return Vec::new();
         };
         let ask = |(n, (_, name)): (usize, &(String, String))| {
-            (Choice::AskOther(n), format!("Ask {name}, this once"))
+            (Choice::AskOther(n), self.lang.pic.ask_once(&name))
         };
         let mut out: Vec<_> = u.eyes.others.iter().enumerate().map(ask).collect();
         if !self.bare_words(&u.words).is_empty() {
-            let without = "Send it without the picture".to_owned();
+            let without = self.lang.pic.without.to_owned();
             out.push((Choice::Unpictured, without));
         }
-        out.push((Choice::Rework, "Change it".to_owned()));
+        out.push((Choice::Rework, self.lang.pic.change.to_owned()));
         out
     }
 

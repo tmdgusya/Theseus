@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use serde_json::Value;
+use theseus_lang::{Lang, Phrase};
 use theseus_ledger::{
     ActOption, Budgets, Cap, EntryId, ExecutionId, Origin, Part, PetitionId, Proposal, ProposalId,
     Ref, RunId, Seq, Spend, SpendOf, Status, TaskId, TaskStatus, Tokens,
@@ -130,17 +131,15 @@ impl Exec {
     }
 
     /// How a finished execution ended, in one line.
-    pub fn summary(&self) -> Option<String> {
+    pub fn summary(&self, lang: Lang) -> Option<String> {
         let o = self.outcome.as_ref()?;
         if let Some(r) = o.pointer("/completion/report") {
             let status = r["status"].as_str().unwrap_or("?");
-            return Some(format!(
-                "report {status} — {}",
-                r["summary"].as_str().unwrap_or("")
-            ));
+            let summary = r["summary"].as_str().unwrap_or("");
+            return Some(lang.why.report(&status, &summary));
         }
         if let Some(v) = o.pointer("/completion/return") {
-            return Some(format!("returned {}", short(&v.to_string(), 60)));
+            return Some(lang.why.returned(&short(&v.to_string(), 60)));
         }
         if let Some(e) = o.get("error") {
             let name = e["name"].as_str().unwrap_or("?");
@@ -155,7 +154,7 @@ pub struct Petition {
     pub id: PetitionId,
     pub execution: ExecutionId,
     pub seq: Seq,
-    pub question: String,
+    pub question: Phrase,
     pub answer: Option<String>,
     pub answered_at: Option<String>,
     /// It waits for an answer: it has none, and what asked was not stopped.
@@ -173,20 +172,30 @@ pub struct Task {
     pub created_at: String,
     /// The sovereign stopped it. Its status follows once its crew is back.
     pub stopped: bool,
+    /// It is a conversation, which has its own name on the screen.
+    pub talk: bool,
 }
 
 impl Task {
+    /// The name people know it by.
+    pub fn called(&self, lang: Lang) -> &str {
+        match self.talk {
+            true => lang.talk.yours,
+            false => &self.title,
+        }
+    }
+
     /// It ended undone because the sovereign stopped it.
     pub fn was_stopped(&self) -> bool {
         self.stopped && matches!(self.status, TaskStatus::Failed | TaskStatus::Blocked)
     }
 
     /// Where it stands, in a word.
-    pub fn stands(&self) -> &'static str {
+    pub fn stands(&self, lang: Lang) -> &'static str {
         match self.status {
-            TaskStatus::Active if self.stopped => "stopping",
-            _ if self.was_stopped() => "stopped",
-            status => status.as_str(),
+            TaskStatus::Active if self.stopped => lang.stand.stopping,
+            _ if self.was_stopped() => lang.stand.stopped,
+            status => status.said(lang),
         }
     }
 }
@@ -229,7 +238,7 @@ pub struct Try {
     pub started: Option<i64>,
     pub ended_at: Option<String>,
     /// What it reported at its end, or what ended it.
-    pub said: Option<String>,
+    pub said: Option<Phrase>,
 }
 
 /// Work that is over, however it ended.
@@ -238,7 +247,7 @@ pub struct Ended {
     pub task: TaskId,
     pub at: String,
     /// What it reported at its end, or what ended it.
-    pub said: Option<String>,
+    pub said: Option<Phrase>,
 }
 
 impl Ended {
@@ -352,7 +361,7 @@ pub enum Health {
     Ok,
     /// No ledger file yet: the engine has not run.
     Missing,
-    Error(String),
+    Error(Phrase),
 }
 
 pub struct Reader {
@@ -403,7 +412,7 @@ impl Reader {
                 self.conn = None;
                 self.seen = None;
                 self.health = if self.path.exists() {
-                    Health::Error(e.to_string())
+                    Health::Error(e.to_string().into())
                 } else {
                     Health::Missing
                 };
@@ -440,7 +449,7 @@ impl Reader {
         self.health = match health {
             Health::Ok => match self.open() {
                 Ok(()) => health,
-                Err(e) => Health::Error(e.to_string()),
+                Err(e) => Health::Error(e.to_string().into()),
             },
             _ => {
                 self.conn = None;
@@ -470,6 +479,28 @@ impl Reader {
         self.seen = seen;
         self.health = Health::Ok;
         Ok(Some(snap))
+    }
+
+    /// What the sovereign wrote in this project, the last `most` of it, oldest first.
+    pub fn written(&self, most: usize) -> Vec<String> {
+        let read = |conn: &Connection| -> rusqlite::Result<Vec<String>> {
+            let crews = match has_table(conn, "words")? {
+                true => "UNION ALL SELECT text, at FROM words",
+                false => "",
+            };
+            let mut all: Vec<String> = collect(
+                conn,
+                &format!(
+                    "SELECT text, at FROM talk WHERE kind = 'said' {crews}
+                     ORDER BY at DESC LIMIT ?1"
+                ),
+                [most as i64],
+                |r| r.get(0),
+            )?;
+            all.reverse();
+            Ok(all)
+        };
+        self.conn().and_then(|c| read(c).ok()).unwrap_or_default()
     }
 
     pub fn path(&self) -> &Path {
@@ -507,7 +538,10 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
         )?,
         petitions: Table::new(collect(
             &tx,
-            &format!("SELECT {PETITION_COLUMNS} FROM petitions ORDER BY id"),
+            &format!(
+                "SELECT {} FROM petitions ORDER BY id",
+                petition_columns(&tx)?
+            ),
             [],
             petition_row,
         )?),
@@ -548,7 +582,7 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
         snap.talks = ids.into_iter().collect();
         for t in snap.tasks.iter_mut() {
             if snap.talks.contains(&t.id) {
-                TALK.clone_into(&mut t.title);
+                t.talk = true;
             }
         }
     }
@@ -810,16 +844,21 @@ fn exec_row(r: &Row) -> rusqlite::Result<Exec> {
 }
 
 /// The last says whether it still waits: it has no answer, and what asked was not stopped.
-const PETITION_COLUMNS: &str = "id, execution_id, seq, question, answer, answered_at,
-     answer IS NULL AND EXISTS (
-       SELECT 1 FROM executions e WHERE e.id = execution_id AND e.status = 'parked')";
+fn petition_columns(conn: &Connection) -> rusqlite::Result<String> {
+    let words = theseus_ledger::words_column(conn, "petitions")?;
+    Ok(format!(
+        "id, execution_id, seq, question, answer, answered_at,
+         answer IS NULL AND EXISTS (
+           SELECT 1 FROM executions e WHERE e.id = execution_id AND e.status = 'parked'), {words}"
+    ))
+}
 
 fn petition_row(r: &Row) -> rusqlite::Result<Petition> {
     Ok(Petition {
         id: PetitionId(r.get(0)?),
         execution: ExecutionId(r.get(1)?),
         seq: r.get(2)?,
-        question: r.get(3)?,
+        question: Phrase::recorded(r.get(3)?, r.get::<_, Option<String>>(7)?.as_deref()),
         answer: r.get(4)?,
         answered_at: r.get(5)?,
         open: r.get(6)?,
@@ -857,10 +896,7 @@ fn entry_row(r: &Row) -> rusqlite::Result<Entry> {
     })
 }
 
-/// What the standing Task of a conversation is called on screen.
-pub(crate) const TALK: &str = "Your talk with Theseus";
-
-/// `tasks`, each under the name people know it by.
+/// `tasks`, each with what other tables know of it.
 fn called(conn: &Connection, mut tasks: Vec<Task>) -> rusqlite::Result<Vec<Task>> {
     let named_in = |table: &str| -> rusqlite::Result<BTreeSet<i64>> {
         if !has_table(conn, table)? {
@@ -875,7 +911,7 @@ fn called(conn: &Connection, mut tasks: Vec<Task>) -> rusqlite::Result<Vec<Task>
     for t in &mut tasks {
         t.stopped = stops.contains(&t.id.0);
         if talks.contains(&t.id.0) {
-            TALK.clone_into(&mut t.title);
+            t.talk = true;
         }
     }
     Ok(tasks)
@@ -890,6 +926,7 @@ fn task_row(r: &Row) -> rusqlite::Result<Task> {
         parent: r.get::<_, Option<i64>>(4)?.map(TaskId),
         created_at: r.get(5)?,
         stopped: false,
+        talk: false,
     })
 }
 
@@ -1031,8 +1068,9 @@ pub fn waits(conn: &Connection, id: ExecutionId) -> bool {
 
 /// The petition asked at call `seq` of execution `id`, if one was.
 pub fn petition_at(conn: &Connection, id: ExecutionId, seq: Seq) -> Option<Petition> {
+    let columns = petition_columns(conn).ok()?;
     conn.query_row(
-        &format!("SELECT {PETITION_COLUMNS} FROM petitions WHERE execution_id = ?1 AND seq = ?2"),
+        &format!("SELECT {columns} FROM petitions WHERE execution_id = ?1 AND seq = ?2"),
         params![id.0, seq],
         petition_row,
     )
@@ -1042,8 +1080,9 @@ pub fn petition_at(conn: &Connection, id: ExecutionId, seq: Seq) -> Option<Petit
 }
 
 pub fn petition(conn: &Connection, id: PetitionId) -> Option<Petition> {
+    let columns = petition_columns(conn).ok()?;
     conn.query_row(
-        &format!("SELECT {PETITION_COLUMNS} FROM petitions WHERE id = ?1"),
+        &format!("SELECT {columns} FROM petitions WHERE id = ?1"),
         [id.0],
         petition_row,
     )

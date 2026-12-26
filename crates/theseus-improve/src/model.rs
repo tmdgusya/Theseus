@@ -9,6 +9,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 use theseus_fantasy::{PracticeEvidence, Waking};
+use theseus_lang::Lang;
 use theseus_ledger::{ExecutionId, PetitionId, Ref};
 
 use crate::Error;
@@ -520,42 +521,48 @@ impl Stage {
 
 impl fmt::Display for Stage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.said(Lang::En))
+    }
+}
+
+impl Stage {
+    /// In the user's language.
+    pub fn said(&self, lang: Lang) -> String {
+        let t = &lang.lineage;
         match self {
-            Stage::Proposed(Gates::Pending) => f.write_str("proposed, gates not run"),
-            Stage::Proposed(Gates::Failed) => f.write_str("proposed, gates failed"),
-            Stage::Proposed(Gates::Passed { approval: None }) => {
-                f.write_str("proposed, gates passed")
-            }
-            Stage::Proposed(Gates::Passed { approval: Some(p) }) => {
-                write!(f, "proposed, gates passed, approved in {p}")
-            }
-            Stage::Rejected(Rejection::GateFailed) => f.write_str("rejected at the gate"),
-            Stage::Rejected(Rejection::Quarantined) => {
-                f.write_str("quarantined: an exam canary leaked into it")
-            }
-            Stage::Rejected(Rejection::Declined(p)) => {
-                write!(f, "declined by the sovereign in {p}")
-            }
+            Stage::Proposed(Gates::Pending) => t.gates_pending.into(),
+            Stage::Proposed(Gates::Failed) => t.gates_failed.into(),
+            Stage::Proposed(Gates::Passed { approval: None }) => t.gates_passed.into(),
+            Stage::Proposed(Gates::Passed { approval: Some(p) }) => t.gates_approved(p),
+            Stage::Rejected(Rejection::GateFailed) => t.at_gate.into(),
+            Stage::Rejected(Rejection::Quarantined) => t.quarantined.into(),
+            Stage::Rejected(Rejection::Declined(p)) => t.declined(p),
             Stage::Applied {
                 version,
                 mode,
                 health,
             } => {
-                write!(f, "applied as v{version} in {mode} mode, {health:?}")
+                let health = match health {
+                    Health::Watching => t.watching,
+                    Health::Kept => t.kept,
+                    Health::Regressed => t.unwell,
+                };
+                t.applied(version, mode, &health)
             }
             Stage::RolledBack {
                 version,
                 restored,
                 by,
             } => {
-                write!(f, "v{version} rolled back")?;
+                let mut out = t.rolled_back(version);
                 if let Some(r) = restored {
-                    write!(f, " by v{r}")?;
+                    out.push_str(&t.to(r));
                 }
                 match by {
-                    Roller::Theseus => f.write_str(", automatically"),
-                    Roller::Sovereign { petition } => write!(f, ", by the sovereign in {petition}"),
+                    Roller::Theseus => out.push_str(t.by_itself),
+                    Roller::Sovereign { petition } => out.push_str(&t.by_you(petition)),
                 }
+                out
             }
         }
     }

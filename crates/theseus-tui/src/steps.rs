@@ -3,10 +3,10 @@
 //! script has it and its hash is that of the call; otherwise the step says "a file" or "a command".
 
 use std::collections::HashMap;
-use std::fmt::Write as _;
 
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
+use theseus_lang::{Lang, Phrase};
 use theseus_ledger::{ExecutionId, Status, args_hash, changes_in, revealed};
 
 use crate::changed::named;
@@ -26,14 +26,23 @@ pub(crate) enum Did {
     Read(Option<String>),
     Looked,
     /// A file, and how much of it changed.
-    Changed(String, String),
+    Changed(String, Phrase),
     /// A command, and what is to be said of its end.
-    Ran(Option<String>, Option<String>),
+    Ran(Option<String>, Option<Phrase>),
     Knowledge,
     Proposed,
     Noted(String),
     /// A call that failed: what was tried, and what was in the way.
-    Could(&'static str, String),
+    Could(Tried, Phrase),
+}
+
+/// What a call that failed was for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Tried {
+    Read,
+    Look,
+    Change,
+    Run,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -42,9 +51,9 @@ pub(crate) struct Step {
     pub status: Status,
     pub did: Vec<Did>,
     /// What it is at now, and since when, in Unix seconds.
-    pub now: Option<(String, i64)>,
+    pub now: Option<(Phrase, i64)>,
     /// Why its script failed.
-    pub failed: Option<String>,
+    pub failed: Option<Phrase>,
     /// It asked, reported or split the work, which is told by itself.
     pub told: bool,
     /// It asked before it did anything else.
@@ -229,26 +238,23 @@ fn first(text: &str) -> String {
 fn did(
     call: &Call,
     words: &Words,
-    changed: &HashMap<String, String>,
+    changed: &HashMap<String, Phrase>,
     path: Option<&String>,
 ) -> Option<Did> {
     let word = || words.asked(call).map(|w| line(&w));
     let tried = match call.name.as_str() {
-        "fs.read" => "read a file",
-        "fs.list" => "look through the files",
-        "fs.write" | "fs.edit" => "change a file",
-        "sh" => "run a command",
-        _ => "",
+        "fs.read" => Some(Tried::Read),
+        "fs.list" => Some(Tried::Look),
+        "fs.write" | "fs.edit" => Some(Tried::Change),
+        "sh" => Some(Tried::Run),
+        _ => None,
     };
     if let Some((name, message)) = &call.error {
-        if tried.is_empty() {
-            return None;
-        }
         let why = match name.as_str() {
-            "NotGranted" | "Denied" => "it may not".to_owned(),
-            _ => first(message),
+            "NotGranted" | "Denied" => Phrase::of(|l| l.step.may_not),
+            _ => first(message).into(),
         };
-        return Some(Did::Could(tried, why));
+        return Some(Did::Could(tried?, why));
     }
     Some(match call.name.as_str() {
         "fs.read" => Did::Read(word()),
@@ -262,10 +268,10 @@ fn did(
         }
         "sh" => {
             let end = match (call.late, call.code) {
-                (true, _) => Some("it took too long".to_owned()),
+                (true, _) => Some(Phrase::of(|l| l.step.too_long)),
                 (_, Some(0)) => None,
-                (_, Some(n)) => Some(format!("ended with {n}")),
-                _ => Some("it was cut short".to_owned()),
+                (_, Some(n)) => Some(Phrase::of(|l| l.step.ended_with(&n))),
+                _ => Some(Phrase::of(|l| l.step.cut_short)),
             };
             Did::Ran(word(), end)
         }
@@ -341,7 +347,10 @@ pub(crate) fn read(conn: &Connection, id: ExecutionId) -> rusqlite::Result<Step>
         status,
         did: out,
         now: now.map(|c| (doing(c, &words), c.at)),
-        failed: error.map(|e| first(e["message"].as_str().unwrap_or("its script failed"))),
+        failed: error.map(|e| match e["message"].as_str() {
+            Some(message) => first(message).into(),
+            None => Phrase::of(|l| l.step.script_failed),
+        }),
         told: calls.iter().any(speaks)
             || outcome
                 .as_ref()
@@ -357,22 +366,26 @@ pub(crate) fn read(conn: &Connection, id: ExecutionId) -> rusqlite::Result<Step>
 }
 
 /// What a call that has not come back is at.
-fn doing(call: &Call, words: &Words) -> String {
+fn doing(call: &Call, words: &Words) -> Phrase {
     let word = words.asked(call).map(|w| short(&line(&w), COMMAND));
-    let with = |verb: &str, other: &str| format!("{verb} {}", word.as_deref().unwrap_or(other));
-    match call.name.as_str() {
-        "sh" => with("Running", "a command"),
-        "fs.read" => with("Reading", "a file"),
-        "fs.list" => "Looking through the files".into(),
-        "fs.write" | "fs.edit" => "Changing a file".into(),
-        "sleep" => "Waiting a moment".into(),
-        "petition.ask" => "Asking you".into(),
-        _ => "Working".into(),
-    }
+    Phrase::with(|lang| {
+        let t = &lang.step;
+        match (call.name.as_str(), &word) {
+            ("sh", Some(command)) => t.running(command),
+            ("sh", None) => t.running_one.to_owned(),
+            ("fs.read", Some(file)) => t.reading(file),
+            ("fs.read", None) => t.reading_one.to_owned(),
+            ("fs.list", _) => t.looking.to_owned(),
+            ("fs.write" | "fs.edit", _) => t.changing.to_owned(),
+            ("sleep", _) => t.waiting.to_owned(),
+            ("petition.ask", _) => t.asking.to_owned(),
+            _ => t.at_work.to_owned(),
+        }
+    })
 }
 
 /// `a, b and 3 more files`; those without a name are counted.
-fn files(names: &[Option<String>]) -> String {
+fn files(names: &[Option<String>], lang: Lang) -> String {
     let mut known: Vec<&String> = Vec::new();
     for name in names.iter().flatten() {
         if !known.contains(&name) {
@@ -383,17 +396,17 @@ fn files(names: &[Option<String>]) -> String {
     let all = known.len() + unknown;
     let some: Vec<&str> = known.iter().take(NAMES).map(|n| n.as_str()).collect();
     match (some.len(), all - some.len()) {
-        (0, 1) => "a file".to_owned(),
-        (0, n) => format!("{n} files"),
+        (0, 1) => lang.step.file.to_owned(),
+        (0, n) => lang.step.files(n),
         (_, 0) => some.join(", "),
-        (_, 1) => format!("{} and 1 more file", some.join(", ")),
-        (_, n) => format!("{} and {n} more files", some.join(", ")),
+        (_, n) => lang.step.and_files(&some.join(", "), n),
     }
 }
 
 impl Step {
     /// What it did, a phrase each: `read a.md, b.md`, `ran npm test: ended with 1`.
-    pub fn phrases(&self) -> Vec<String> {
+    pub fn phrases(&self, lang: Lang) -> Vec<String> {
+        let t = &lang.step;
         let mut out = Vec::new();
         let mut at = 0;
         while let Some(did) = self.did.get(at) {
@@ -407,55 +420,67 @@ impl Step {
                         Did::Read(name) => name.clone(),
                         _ => None,
                     });
-                    out.push(format!("read {}", files(&names.collect::<Vec<_>>())));
+                    let names = files(&names.collect::<Vec<_>>(), lang);
+                    out.push(t.read(&names));
                 }
-                Did::Looked => out.push("looked through the files".into()),
+                Did::Looked => out.push(t.looked.into()),
                 Did::Changed(..) => {
                     let names: Vec<String> = group
                         .iter()
                         .filter_map(|d| match d {
-                            Did::Changed(path, note) => Some(format!("{path} {note}")),
+                            Did::Changed(path, note) => Some(format!("{path} {}", note.is(lang))),
                             _ => None,
                         })
                         .collect();
                     let more = names.len().saturating_sub(NAMES);
-                    let mut text = format!("changed {}", names[..names.len() - more].join(", "));
-                    if more > 0 {
-                        let _ = write!(text, " and {more} more");
-                    }
-                    out.push(text.trim_end().to_owned());
+                    let some = names[..names.len() - more].join(", ");
+                    let some = some.trim_end();
+                    out.push(match more {
+                        0 => t.changed(&some),
+                        more => t.changed_more(&some, &more),
+                    });
                 }
                 Did::Ran(..) => out.extend(group.iter().filter_map(|d| match d {
-                    Did::Ran(command, end) => Some(ran(command.as_deref(), end.as_deref())),
+                    Did::Ran(command, end) => Some(ran(command.as_deref(), end.as_ref(), lang)),
                     _ => None,
                 })),
-                Did::Knowledge => out.push("looked up what I know about the project".into()),
-                Did::Proposed => out.push("proposed a change to what I know".into()),
+                Did::Knowledge => out.push(t.knowledge.into()),
+                Did::Proposed => out.push(t.proposed.into()),
                 Did::Noted(_) => out.extend(group.iter().filter_map(|d| match d {
-                    Did::Noted(text) => Some(format!("noted: {text}")),
+                    Did::Noted(text) => Some(t.noted(text)),
                     _ => None,
                 })),
                 Did::Could(..) => out.extend(group.iter().filter_map(|d| match d {
-                    Did::Could(what, why) => Some(format!("could not {what}: {why}")),
+                    Did::Could(what, why) => Some(could_not(*what, why, lang)),
                     _ => None,
                 })),
             }
         }
         if let Some(why) = &self.failed {
-            out.push(format!("its script failed: {why}"));
+            out.push(t.failed(&why.is(lang)));
         }
         if out.is_empty() && !self.told && self.now.is_none() && self.status == Status::Done {
-            out.push("worked something out".into());
+            out.push(t.worked_out.into());
         }
         out
     }
 }
 
-fn ran(command: Option<&str>, end: Option<&str>) -> String {
-    let command = command.map_or_else(|| "a command".to_owned(), |c| short(c, COMMAND));
+fn ran(command: Option<&str>, end: Option<&Phrase>, lang: Lang) -> String {
+    let command = command.map_or_else(|| lang.step.command.to_owned(), |c| short(c, COMMAND));
     match end {
-        Some(end) => format!("ran {command}: {end}"),
-        None => format!("ran {command}"),
+        Some(end) => lang.step.ran_until(&command, &end.is(lang)),
+        None => lang.step.ran(&command),
+    }
+}
+
+fn could_not(what: Tried, why: &Phrase, lang: Lang) -> String {
+    let (t, why) = (&lang.step, &why.is(lang));
+    match what {
+        Tried::Read => t.no_read(why),
+        Tried::Look => t.no_look(why),
+        Tried::Change => t.no_change(why),
+        Tried::Run => t.no_run(why),
     }
 }
 
@@ -463,7 +488,7 @@ fn ran(command: Option<&str>, end: Option<&str>) -> String {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Detail {
     /// What it did, whole.
-    Did(String),
+    Did(Phrase),
     /// A line a command printed.
     Printed(String),
     /// How much of it is left out.
@@ -487,18 +512,20 @@ pub(crate) fn details(conn: &Connection, step: &Step) -> rusqlite::Result<Vec<De
     let mut out = Vec::new();
     for c in calls(conn, step.id)?.iter().filter(|c| c.done) {
         if c.name == "fs.read" && c.error.is_none() {
-            let name = words
-                .asked(c)
-                .map_or_else(|| "a file".to_owned(), |w| line(&w));
-            out.push(Detail::Did(format!("read {name}")));
+            let name = words.asked(c).map(|w| line(&w));
+            out.push(Detail::Did(Phrase::of(|l| match &name {
+                Some(name) => l.step.read(name),
+                None => l.step.read(&l.step.file),
+            })));
         }
         let Some(text) = printed.get(&c.seq).filter(|_| c.name == "sh") else {
             continue;
         };
-        let command = words
-            .asked(c)
-            .map_or_else(|| "a command".to_owned(), |w| revealed(&w));
-        out.push(Detail::Did(format!("$ {}", command.trim())));
+        let command = match words.asked(c) {
+            Some(command) => format!("$ {}", revealed(&command).trim()).into(),
+            None => Phrase::of(|l| format!("$ {}", l.step.command)),
+        };
+        out.push(Detail::Did(command));
         let lines: Vec<&str> = text.trim_end().lines().collect();
         let (head, tail) = OUTPUT;
         let cut = lines.len().saturating_sub(head + tail);
@@ -511,21 +538,25 @@ pub(crate) fn details(conn: &Connection, step: &Step) -> rusqlite::Result<Vec<De
             }
         }
         if let Some(n) = c.code.filter(|n| *n != 0) {
-            out.push(Detail::Did(format!("it ended with {n}")));
+            out.push(Detail::Did(Phrase::of(|l| l.step.it_ended(&n))));
         }
     }
     for did in &step.did {
         out.extend(match did {
-            Did::Changed(path, note) => Some(Detail::Did(format!("changed {path} {note}"))),
-            Did::Could(what, why) => Some(Detail::Did(format!("could not {what}: {why}"))),
-            Did::Noted(text) => Some(Detail::Did(format!("noted: {text}"))),
+            Did::Changed(path, note) => Some(Detail::Did(Phrase::with(|lang| {
+                lang.step.changed(&format!("{path} {}", note.is(lang)))
+            }))),
+            Did::Could(what, why) => Some(Detail::Did(Phrase::with(|lang| {
+                could_not(*what, why, lang)
+            }))),
+            Did::Noted(text) => Some(Detail::Did(Phrase::of(|l| l.step.noted(text)))),
             _ => None,
         });
     }
     out.extend(
         step.failed
             .iter()
-            .map(|why| Detail::Did(format!("its script failed: {why}"))),
+            .map(|why| Detail::Did(Phrase::with(|lang| lang.step.failed(&why.is(lang))))),
     );
     Ok(out)
 }
@@ -566,7 +597,7 @@ mod tests {
             asked_first: false,
         };
         assert_eq!(
-            step.phrases(),
+            step.phrases(Lang::En),
             [
                 "read a, b, c and 1 more file",
                 "ran npm test: ended with 1",

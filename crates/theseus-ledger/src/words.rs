@@ -5,6 +5,7 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
+use theseus_lang::Phrase;
 
 use crate::brief::stands_in;
 use crate::proposals::has_table;
@@ -246,34 +247,29 @@ impl Ledger {
     /// they pasted. An error says why no crew will hear it.
     pub fn say_to(&self, task: TaskId, text: &str, pasted: &[String]) -> Result<WordId> {
         let text = text.trim();
-        let no = |why: String| Err(Error::Invalid(why));
+        let no = |why: Phrase| Err(Error::Told(why));
         if text.is_empty() {
-            return no("nothing was said".into());
+            return no(Phrase::of(|l| l.records.nothing_said).into());
         }
         let tx = self.write()?;
         let t = self.task(task)?;
         if !takes_words(&tx, task)? {
             return no(match t.status {
-                TaskStatus::Active => format!("nobody works on “{}” any more", t.title),
-                TaskStatus::Proposed => format!("“{}” has not started", t.title),
-                _ => format!("“{}” has ended", t.title),
+                TaskStatus::Active => Phrase::of(|l| l.records.nobody_works(&t.title)),
+                TaskStatus::Proposed => Phrase::of(|l| l.records.not_started(&t.title)),
+                _ => Phrase::of(|l| l.records.has_ended(&t.title)),
             });
         }
         let length = text.chars().count();
         if length > MAX_WORD {
-            return no(format!(
-                "that is {length} characters, and a crew at work hears at most {MAX_WORD} at once"
-            ));
+            return no(Phrase::of(|l| l.records.too_long(&length, &MAX_WORD)));
         }
         let before: usize = words_to(&tx, task)?
             .iter()
             .map(|w| w.text.chars().count())
             .sum();
         if before + length > MAX_WORDS {
-            return no(format!(
-                "“{}” was told as much as a crew can keep in mind while it works. Stop it, and offer it anew with what holds now",
-                t.title
-            ));
+            return no(Phrase::of(|l| l.records.told_enough(&t.title)));
         }
         let mut pasted: Vec<&String> = pasted.iter().filter(|p| stands_in(p, text)).collect();
         pasted.sort_by_key(|p| std::cmp::Reverse(p.len()));

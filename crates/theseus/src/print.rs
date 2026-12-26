@@ -8,6 +8,7 @@ use theseus_ai::{Message, ToolCallId};
 use theseus_crew::{Crew, CrewEvent, Role, Tally};
 use theseus_host::ledger::{DispatchDecision, Ledger, Petition, SpendOf, Talk, TaskId, plain};
 use theseus_host::{declarations, host_api_hash};
+use theseus_lang::{Lang, padded};
 use theseus_loop::{Exit, LoopEvent, StopReason};
 
 /// Prints as `println!` does, for people: what a model or a page wrote cannot move the cursor,
@@ -209,11 +210,11 @@ pub fn reply(
     }
     for task in ledger
         .offers(message.id)
-        .map_err(|e| theseus_crew::Failure(e.to_string()))?
+        .map_err(|e| theseus_crew::Failure::new(e.to_string()))?
     {
         let agreed = ledger
             .agreed(task.id)
-            .map_err(|e| theseus_crew::Failure(e.to_string()))?;
+            .map_err(|e| theseus_crew::Failure::new(e.to_string()))?;
         out.push_str(&format!("\n◇ {} {:?}\n", task.id, task.title));
         for q in &agreed.brief.said {
             let by = if q.pasted { " (pasted)" } else { "" };
@@ -226,11 +227,11 @@ pub fn reply(
     }
     let cards = ledger
         .act_offers(message.conversation)
-        .map_err(|e| theseus_crew::Failure(e.to_string()))?;
+        .map_err(|e| theseus_crew::Failure::new(e.to_string()))?;
     for card in cards.iter().filter(|c| c.message == message.id) {
         for o in &card.options {
-            out.push_str(&format!("\n◇ {}\n", o.says));
-            for line in o.note.lines() {
+            out.push_str(&format!("\n◇ {}\n", o.says.en()));
+            for line in o.note.en().lines() {
                 out.push_str(&format!("  {line}\n"));
             }
             if o.keeps.is_some() {
@@ -303,10 +304,10 @@ pub fn tally_lines(ledger: &Ledger, tally: &Tally) -> Vec<String> {
         tally.sailed.len()
     )];
     for (task, why) in &tally.ashore {
-        lines.push(format!("{task} stays in port: {why}"));
+        lines.push(format!("{task} stays in port: {}", why.en()));
     }
     for (task, why) in &tally.stuck {
-        lines.push(format!("{task} cannot go on yet: {why}"));
+        lines.push(format!("{task} cannot go on yet: {}", why.en()));
     }
     let waiting: Vec<String> = ledger
         .open_petitions()
@@ -327,7 +328,7 @@ pub fn tally_lines(ledger: &Ledger, tally: &Tally) -> Vec<String> {
 /// `host-api` hash is the plank every run of the role carries.
 pub fn crew_role(role: &Role) -> String {
     let mut out = String::new();
-    role_block(&mut out, role);
+    role_block(&mut out, role, Lang::En);
     let _ = writeln!(out, "  role-spec {}", role.digest());
     let _ = writeln!(out, "  host-api  {}\n", host_api_hash(&role.grant, true));
     out.push_str(&declarations(&role.grant, true));
@@ -335,56 +336,58 @@ pub fn crew_role(role: &Role) -> String {
 }
 
 /// `/crew <role>`: the role as [`crew`] lists it.
-pub fn crew_member(role: &Role) -> String {
+pub fn crew_member(role: &Role, lang: Lang) -> String {
     let mut out = String::new();
-    role_block(&mut out, role);
+    role_block(&mut out, role, lang);
     out
 }
 
 /// `/crew`: each role in three lines.
-pub fn crew_brief(crew: &Crew) -> String {
+pub fn crew_brief(crew: &Crew, lang: Lang) -> String {
+    let t = &lang.role;
     let mut out = String::new();
     for role in crew.roles() {
-        let _ = writeln!(out, "{} · {}", role.name, role.summary);
+        let _ = writeln!(out, "{} · {}", role.name, role.does(lang));
         let models: Vec<String> = role.chain().iter().map(|m| short_model(m)).collect();
-        let _ = writeln!(out, "  may {}", role.may("you"));
-        let _ = writeln!(out, "  on {}\n", models.join(", or else "));
+        let _ = writeln!(out, "  {}", t.may(&role.may_said(lang)));
+        let _ = writeln!(out, "  {}\n", t.on(&models.join(t.or_else)));
     }
-    out.push_str("/crew scout shows one of them in full.");
+    out.push_str(t.one_in_full);
     out
 }
 
-fn role_block(out: &mut String, role: &Role) {
+fn role_block(out: &mut String, role: &Role, lang: Lang) {
+    let t = &lang.role;
+    let field = |out: &mut String, name: &str, value: &str| {
+        let _ = writeln!(out, "  {}{value}", padded(name, 10));
+    };
     let _ = writeln!(out, "{} · {}", role.name, role.title);
     if !role.summary.is_empty() {
-        let _ = writeln!(out, "  {}", role.summary);
+        let _ = writeln!(out, "  {}", role.does(lang));
     }
     let models: Vec<String> = role.chain().iter().map(|m| short_model(m)).collect();
-    let _ = writeln!(out, "  may       {}", role.may("you"));
-    let _ = writeln!(out, "  models    {}", models.join(" → "));
-    let _ = writeln!(out, "  grant     {}", role.grant.functions().join(" "));
-    let _ = writeln!(out, "  budget    {} turns", role.turns);
+    field(out, t.l_may, &role.may_said(lang));
+    field(out, t.l_models, &models.join(" → "));
+    field(out, t.l_grant, &role.grant.functions().join(" "));
+    field(out, t.l_budget, &t.turns(&role.turns));
     if !role.keywords.is_empty() {
-        let _ = writeln!(out, "  keywords  {}", role.keywords.join(", "));
+        field(out, t.l_keywords, &role.keywords.join(", "));
     }
     if role.independent {
-        let _ = writeln!(
-            out,
-            "  reviews   independently: never on a provider of the work it reviews"
-        );
+        field(out, t.l_reviews, t.alone);
     }
-    let _ = writeln!(out, "  defined   {}", role.source.join(", then "));
+    field(out, t.l_defined, &role.source.join(t.then));
 }
 
 /// `theseus crew`: each role, what it may call, the models it tries, where it is defined.
 pub fn crew(crew: &Crew) -> String {
     let mut out = String::new();
     for role in crew.roles() {
-        role_block(&mut out, role);
+        role_block(&mut out, role, Lang::En);
         out.push('\n');
     }
     for problem in crew.problems() {
-        let _ = writeln!(out, "✗ left out: {problem}");
+        let _ = writeln!(out, "✗ left out: {}: {}", problem.0, problem.1.en());
     }
     let _ = writeln!(
         out,

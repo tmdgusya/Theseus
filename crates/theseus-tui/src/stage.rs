@@ -182,9 +182,7 @@ impl Tui {
             Woke::Event(Event::Resize(..), _) => self.touch(),
             Woke::Deaf(e) => return Err(e),
             Woke::Died(name) if ![LEDGER, ENGINE, PAGES].contains(&name) => {
-                return Err(io::Error::other(format!(
-                    "the part of the bridge that is for the {name} broke; open Theseus again"
-                )));
+                return Err(io::Error::other(self.lang.note.part_broke(&name)));
             }
             news => self.hear_of(news),
         }
@@ -330,13 +328,13 @@ mod tests {
                 thread::sleep(Duration::from_millis(5));
             }
             self.took.lock().unwrap().push(line.to_owned());
-            Ok(format!("took {line}"))
+            Ok(format!("took {line}").into())
         }
         fn answer_petition(&mut self, _: PetitionId, _: &str) -> Reply {
-            Ok(String::new())
+            Ok("".into())
         }
         fn request_correction(&mut self, _: EntryId, _: &str) -> Reply {
-            Ok(String::new())
+            Ok("".into())
         }
         fn ground(&mut self, doubt: bool) -> Option<Trouble> {
             let mut left = self.full.lock().unwrap();

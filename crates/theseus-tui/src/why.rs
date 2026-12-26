@@ -9,6 +9,7 @@ use rusqlite::Connection;
 use serde_json::Value;
 use theseus_canon::{ALL_WORK, Bundle, Concept, ThreadEnd};
 use theseus_genesis::UNDECIDED;
+use theseus_lang::Lang;
 use theseus_ledger::{
     Base, Cap, Decider, ExecutionId, Inscription, Measure, Origin, Overrun, Proposal, Ref, RunId,
     Seq, Spend, SpendOf, Verdict, revealed,
@@ -54,8 +55,14 @@ pub struct Line {
 
 /// The chain for one citation: its story, when it has one, then the records. Without a ledger
 /// connection only the citation itself is known.
-pub(crate) fn chain(conn: Option<&Connection>, worlds: Worlds<'_>, cite: &Cite) -> Vec<Line> {
+pub(crate) fn chain(
+    conn: Option<&Connection>,
+    worlds: Worlds<'_>,
+    cite: &Cite,
+    lang: Lang,
+) -> Vec<Line> {
     let mut w = Why {
+        lang,
         conn,
         bundle: worlds.now,
         worlds: Some(worlds),
@@ -63,18 +70,13 @@ pub(crate) fn chain(conn: Option<&Connection>, worlds: Worlds<'_>, cite: &Cite) 
         out: Vec::new(),
     };
     match conn {
-        None => w.push(
-            0,
-            Mark::Broken,
-            "",
-            format!("{cite} — the records cannot be read"),
-        ),
+        None => w.push(0, Mark::Broken, "", lang.why.unreadable(&cite)),
         Some(conn) => {
-            for (glyph, text) in story::story(conn, worlds, cite) {
-                w.push(0, Mark::Told(glyph), "", text);
+            for (mark, text) in story::story(conn, worlds, cite, lang) {
+                w.push(0, Mark::Told(mark.glyph), "", text);
             }
             if !w.out.is_empty() {
-                w.push(0, Mark::Records, "", "The records behind it");
+                w.push(0, Mark::Records, "", lang.why.records_behind);
             }
             w.cite(cite, 0);
         }
@@ -84,8 +86,9 @@ pub(crate) fn chain(conn: Option<&Connection>, worlds: Worlds<'_>, cite: &Cite) 
 
 /// The Canon alone: the path from concept `id` up to the Vision, or where it breaks. A rule says
 /// first what they said when they picked it, by the ledger.
-pub fn concept(bundle: &Bundle, rules: &Rules, id: &str) -> Vec<Line> {
+pub fn concept(bundle: &Bundle, rules: &Rules, id: &str, lang: Lang) -> Vec<Line> {
     let mut w = Why {
+        lang,
         conn: None,
         bundle,
         worlds: None,
@@ -95,7 +98,12 @@ pub fn concept(bundle: &Bundle, rules: &Rules, id: &str) -> Vec<Line> {
     if let Some(way) = rules.get(id).map(|rule| &rule.way) {
         let from = way.said_in.as_ref();
         let from = from.map_or_else(String::new, |m| format!(" · {m}"));
-        w.push(0, Mark::Field, "you said", format!("“{}”{from}", way.said));
+        w.push(
+            0,
+            Mark::Field,
+            lang.why.you_said,
+            format!("“{}”{from}", way.said),
+        );
     }
     w.thread(id, None, 0);
     w.out
@@ -118,10 +126,10 @@ pub fn called_type(ty: &str) -> &str {
 }
 
 /// Where a goal stands, when it is not simply under way.
-pub(crate) fn over(c: &Concept) -> Option<&'static str> {
+pub(crate) fn over(c: &Concept, lang: Lang) -> Option<&'static str> {
     match c.state.as_deref() {
-        Some("done") if c.is_over() => Some("reached"),
-        Some(_) if c.is_over() => Some("dropped"),
+        Some("done") if c.is_over() => Some(lang.why.reached),
+        Some(_) if c.is_over() => Some(lang.why.dropped),
         _ => None,
     }
 }
@@ -130,23 +138,22 @@ pub fn title(c: &Concept) -> &str {
     c.title.as_deref().unwrap_or(c.id.as_str())
 }
 
-/// What stands for a Vision that nobody has put into words yet.
-pub(crate) const OPEN: &str = "not decided yet";
-
 /// What `c` is called on a thread. The first goal lends its title to the World it began, so
-/// there the Vision goes by its words: the same sentence twice would say nothing.
-pub(crate) fn called(bundle: &Bundle, c: &Concept) -> String {
+/// there the Vision goes by its words: the same sentence twice would say nothing. `None`: nobody
+/// has put it into words yet.
+pub(crate) fn called(bundle: &Bundle, c: &Concept) -> Option<String> {
     let lent = |g: &Concept| g.id != c.id && g.is_type("Goal") && g.title == c.title;
     if !(c.is_vision() && c.title.is_some() && bundle.concepts().any(lent)) {
-        return title(c).to_owned();
+        return Some(title(c).to_owned());
     }
     match c.body().trim().lines().next() {
-        Some(words) if !words.is_empty() && !words.starts_with(UNDECIDED) => words.to_owned(),
-        _ => OPEN.into(),
+        Some(words) if !words.is_empty() && !words.starts_with(UNDECIDED) => Some(words.to_owned()),
+        _ => None,
     }
 }
 
 struct Why<'a> {
+    lang: Lang,
     conn: Option<&'a Connection>,
     bundle: &'a Bundle,
     /// The World as it was, for what is told of the past.
@@ -171,19 +178,9 @@ impl Why<'_> {
             Cite::Ref(r) => self.reference(*r, depth),
             Cite::Task(id) => match self.conn.and_then(|c| reader::task(c, *id)) {
                 Some(t) => self.task(&t, depth),
-                None => self.push(
-                    depth,
-                    Mark::Broken,
-                    "",
-                    format!("{id} — not on record here"),
-                ),
+                None => self.push(depth, Mark::Broken, "", self.lang.why.not_here(&id)),
             },
-            Cite::Other(s) => self.push(
-                depth,
-                Mark::Broken,
-                "",
-                format!("{s} — not a record kept here"),
-            ),
+            Cite::Other(s) => self.push(depth, Mark::Broken, "", self.lang.why.no_record(&s)),
         }
     }
 
@@ -194,101 +191,86 @@ impl Why<'_> {
             Ref::Call(id, seq) => self.execution(id, Some(seq), depth),
             Ref::Petition(id) => {
                 let Some(p) = self.conn.and_then(|c| reader::petition(c, id)) else {
-                    return self.push(
-                        depth,
-                        Mark::Broken,
-                        "",
-                        format!("{id} — not on record here"),
-                    );
+                    return self.push(depth, Mark::Broken, "", self.lang.why.not_here(&id));
                 };
                 let state = match &p.answered_at {
-                    Some(at) => format!("answered {}", clock(at)),
-                    None => "needs you".into(),
+                    Some(at) => self.lang.why.answered(&clock(at)),
+                    None => self.lang.why.needs_you.into(),
                 };
                 self.push(depth, Mark::Head, "", format!("{id} · {state}"));
-                self.push(depth, Mark::Field, "question", p.question.clone());
+                self.push(
+                    depth,
+                    Mark::Field,
+                    self.lang.why.question,
+                    p.question.is(self.lang),
+                );
                 if let Some(a) = &p.answer {
-                    self.push(depth, Mark::Field, "answer", a.clone());
+                    self.push(depth, Mark::Field, self.lang.why.answer, a.clone());
                 }
                 self.push(
                     depth,
                     Mark::Hop,
                     "",
-                    format!("asked by {}#{}", p.execution, p.seq),
+                    self.lang.why.asked_by(&p.execution, &p.seq),
                 );
                 self.execution(p.execution, Some(p.seq), depth + 1);
             }
             Ref::Proposal(id) => {
                 let found = |c| theseus_ledger::proposal(c, id).ok().flatten();
                 let Some(p) = self.conn.and_then(found) else {
-                    return self.push(
-                        depth,
-                        Mark::Broken,
-                        "",
-                        format!("{id} — not on record here"),
-                    );
+                    return self.push(depth, Mark::Broken, "", self.lang.why.not_here(&id));
                 };
                 self.proposal(&p, depth);
                 self.push(
                     depth,
                     Mark::Hop,
                     "",
-                    format!("proposed by {}#{}", p.execution, p.seq),
+                    self.lang.why.proposed_by(&p.execution, &p.seq),
                 );
                 self.execution(p.execution, Some(p.seq), depth + 1);
             }
             Ref::Word(id) => {
                 let found = |c| theseus_ledger::told_word(c, id).ok().flatten();
                 let Some(told) = self.conn.and_then(found) else {
-                    return self.push(
-                        depth,
-                        Mark::Broken,
-                        "",
-                        format!("{id} — not on record here"),
-                    );
+                    return self.push(depth, Mark::Broken, "", self.lang.why.not_here(&id));
                 };
                 let at = clock(&told.word.at);
-                self.push(depth, Mark::Head, "", format!("{id} · you said it at {at}"));
-                self.push(depth, Mark::Field, "words", told.word.text);
+                self.push(depth, Mark::Head, "", self.lang.why.said_at(&id, &at));
+                self.push(depth, Mark::Field, self.lang.why.words, told.word.text);
                 for h in &told.heard {
                     let how = match h.briefed {
-                        true => "in its briefing".to_owned(),
-                        false => format!("before step {}", h.step),
+                        true => self.lang.why.in_briefing.to_owned(),
+                        false => self.lang.why.before_step(&h.step),
                     };
-                    let of = format!("by {} of {} {how}, {}", h.run, h.task, clock(&h.at));
-                    self.push(depth, Mark::Field, "heard", of);
+                    let of = self.lang.why.heard_by(&h.run, &h.task, &how, &clock(&h.at));
+                    self.push(depth, Mark::Field, self.lang.why.heard, of);
                 }
                 let answer = |c| theseus_ledger::answer_to(c, id).ok();
                 let answer = self.conn.and_then(answer).unwrap_or_default();
                 if let Some(said) = answer.said {
-                    self.push(depth, Mark::Field, "it said", said);
+                    self.push(depth, Mark::Field, self.lang.why.it_said, said);
                 }
                 for exec in answer.did {
-                    self.push(depth, Mark::Hop, "", format!("then it ran {exec}"));
+                    self.push(depth, Mark::Hop, "", self.lang.why.then_ran(&exec));
                 }
                 if let Some(message) = told.passed {
-                    let to = format!("Theseus, as {message}");
-                    self.push(depth, Mark::Field, "went to", to);
+                    let to = self.lang.why.theseus_as(&message);
+                    self.push(depth, Mark::Field, self.lang.why.went_to, to);
                 }
-                self.push(depth, Mark::Hop, "", format!("said to {}", told.word.task));
+                self.push(depth, Mark::Hop, "", self.lang.why.said_to(&told.word.task));
                 self.cite(&Cite::Task(told.word.task), depth + 1);
             }
             Ref::Log(id) => {
                 if !self.seen.insert(id.to_string()) {
-                    return self.push(depth, Mark::Head, "", format!("{id} (above)"));
+                    return self.push(depth, Mark::Head, "", self.lang.why.above(&id));
                 }
                 let Some(e) = self.conn.and_then(|c| reader::entry(c, id)) else {
-                    return self.push(
-                        depth,
-                        Mark::Broken,
-                        "",
-                        format!("{id} — not on record here"),
-                    );
+                    return self.push(depth, Mark::Broken, "", self.lang.why.not_here(&id));
                 };
                 let watch = if e.watch == Watch::Night {
-                    "night watch"
+                    self.lang.why.night_watch
                 } else {
-                    "day watch"
+                    self.lang.why.day_watch
                 };
                 let signer = match &e.signer {
                     Signer::Captain => "Theseus".to_owned(),
@@ -306,12 +288,12 @@ impl Why<'_> {
                         e.kind
                     ),
                 );
-                self.push(depth, Mark::Field, "text", e.text.clone());
+                self.push(depth, Mark::Field, self.lang.why.text, e.text.clone());
                 if let Some(of) = e.corrects {
-                    self.push(depth, Mark::Field, "corrects", of.to_string());
+                    self.push(depth, Mark::Field, self.lang.why.corrects, of.to_string());
                 }
                 for c in &e.cites {
-                    self.push(depth, Mark::Hop, "", format!("cites {c}"));
+                    self.push(depth, Mark::Hop, "", self.lang.why.cites(&c));
                     self.cite(c, depth + 1);
                 }
             }
@@ -321,34 +303,50 @@ impl Why<'_> {
     /// A proposed change: what it asks for, what was decided, and how that went.
     fn proposal(&mut self, p: &Proposal, depth: u16) {
         let stands = match (&p.decision, &p.inscription) {
-            (None, _) => "needs you",
-            (Some(d), _) if d.verdict == Verdict::Rejected => "rejected",
-            (_, Some((Inscription::Applied { .. }, _))) => "in the World",
-            (_, Some((Inscription::Refused(_), _))) => "approved, then refused",
-            _ => "approved, not in the World yet",
+            (None, _) => self.lang.why.needs_you,
+            (Some(d), _) if d.verdict == Verdict::Rejected => self.lang.why.rejected,
+            (_, Some((Inscription::Applied { .. }, _))) => self.lang.why.in_world,
+            (_, Some((Inscription::Refused(_), _))) => self.lang.why.then_refused,
+            _ => self.lang.why.not_in_yet,
         };
-        let head = format!("{} · {} {} · {stands}", p.id, p.op(), p.target);
+        let t = &self.lang.change;
+        let op = match p.op() {
+            "create" => t.op_add,
+            "update" => t.op_change,
+            "deprecate" => t.op_retire,
+            other => other,
+        };
+        let head = format!("{} · {op} {} · {stands}", p.id, p.target);
         self.push(depth, Mark::Head, "", head);
-        self.push(depth, Mark::Field, "because", p.rationale.clone());
+        self.push(
+            depth,
+            Mark::Field,
+            self.lang.why.because,
+            p.rationale.clone(),
+        );
         self.header(p, depth);
         if let Some(d) = &p.decision {
             let by = match d.by {
-                Decider::Human => "you",
+                Decider::Human => self.lang.why.you,
                 Decider::Captain => "Theseus",
             };
             let why = d
                 .reason
                 .as_ref()
                 .map_or(String::new(), |r| format!(": {r}"));
-            let said = format!("{} by {by} {}{why}", d.verdict, clock(&d.at));
-            self.push(depth, Mark::Field, "decided", said);
+            let verdict = match d.verdict {
+                Verdict::Approved => self.lang.why.approved,
+                Verdict::Rejected => self.lang.why.rejected,
+            };
+            let said = self.lang.why.decided_by(&verdict, &by, &clock(&d.at), &why);
+            self.push(depth, Mark::Field, self.lang.why.decided, said);
         }
         match &p.inscription {
             Some((Inscription::Applied { commit }, _)) => {
-                self.push(depth, Mark::Field, "commit", commit.clone());
+                self.push(depth, Mark::Field, self.lang.why.commit, commit.clone());
             }
             Some((Inscription::Refused(why) | Inscription::Failed(why), _)) => {
-                self.push(depth, Mark::Field, "stopped", why.clone());
+                self.push(depth, Mark::Field, self.lang.why.stopped, why.is(self.lang));
             }
             _ => {}
         }
@@ -366,27 +364,23 @@ impl Why<'_> {
         };
         let was = crate::header::parts(base).1;
         let will = crate::header::parts(&change.after(base)).1;
+        let lang = self.lang;
         let mut show = |label: &str, header: &str| {
             for (n, line) in header.lines().enumerate() {
                 let label = if n == 0 { label } else { " " };
                 self.push(depth, Mark::Field, label, revealed(line));
             }
         };
-        show("header", &will);
+        show(lang.why.header, &will);
         if !was.is_empty() && was != will {
-            show("before", &was);
+            show(lang.why.before, &was);
         }
     }
 
     fn execution(&mut self, id: ExecutionId, seq: Option<Seq>, depth: u16) {
         let Some(conn) = self.conn else { return };
         let Some(e) = reader::execution(conn, id) else {
-            return self.push(
-                depth,
-                Mark::Broken,
-                "",
-                format!("{id} — not on record here"),
-            );
+            return self.push(depth, Mark::Broken, "", self.lang.why.not_here(&id));
         };
         if let Some(seq) = seq {
             match reader::call(conn, id, seq) {
@@ -407,27 +401,27 @@ impl Why<'_> {
                 }
                 None => {
                     let held = match reader::petition_at(conn, id, seq) {
-                        Some(p) if p.open => "held until you answer; it has not run",
-                        Some(p) if p.answer.is_none() => "never answered; the work was stopped",
-                        Some(_) => "answered; it runs when the step goes on",
-                        None => "not in the journal yet",
+                        Some(p) if p.open => self.lang.why.held,
+                        Some(p) if p.answer.is_none() => self.lang.why.never_answered,
+                        Some(_) => self.lang.why.runs_later,
+                        None => self.lang.why.not_in_journal,
                     };
                     self.push(depth, Mark::Head, "", format!("{id}#{seq} · {held}"));
                 }
             }
         }
         if !self.seen.insert(id.to_string()) {
-            return self.push(depth, Mark::Head, "", format!("{id} (above)"));
+            return self.push(depth, Mark::Head, "", self.lang.why.above(&id));
         }
         let waits = reader::waits(conn, id);
         let state = if waits {
-            "needs you".to_owned()
+            self.lang.why.needs_you.to_owned()
         } else {
-            e.status.to_string()
+            e.status.said(self.lang).to_owned()
         };
         let origin = match e.origin {
-            Origin::Dream => " · ☾ dream",
-            Origin::Gate => " · gate",
+            Origin::Dream => self.lang.why.of_dream,
+            Origin::Gate => self.lang.why.of_gate,
             Origin::Waking => "",
         };
         let crew = match &e.model {
@@ -436,7 +430,7 @@ impl Why<'_> {
         };
         let when = match e.ended_at.as_deref() {
             Some(end) => format!("{} → {}", clock(&e.started_at), clock(end)),
-            None => format!("since {}", clock(&e.started_at)),
+            None => self.lang.why.since(&clock(&e.started_at)),
         };
         self.push(
             depth,
@@ -445,11 +439,15 @@ impl Why<'_> {
             } else {
                 Mark::Head
             },
-            if seq.is_some() { "exec" } else { "" },
+            if seq.is_some() {
+                self.lang.why.exec
+            } else {
+                ""
+            },
             format!("{id} · {state}{origin} · {crew} · {when}"),
         );
-        if let Some(s) = e.summary() {
-            self.push(depth, Mark::Field, "outcome", s);
+        if let Some(s) = e.summary(self.lang) {
+            self.push(depth, Mark::Field, self.lang.why.outcome, s);
         }
         self.spend(depth, SpendOf::Execution(id), Cap::default());
         let planks: Vec<String> = e
@@ -460,7 +458,7 @@ impl Why<'_> {
         self.push(
             depth,
             Mark::Field,
-            "planks",
+            self.lang.why.planks,
             if planks.is_empty() {
                 "—".into()
             } else {
@@ -475,32 +473,35 @@ impl Why<'_> {
             .collect();
         let more = calls.len().saturating_sub(6);
         let more = if more > 0 {
-            format!(" · {more} more")
+            self.lang.why.more(&more)
         } else {
             String::new()
         };
         self.push(
             depth,
             Mark::Field,
-            "journal",
+            self.lang.why.journal,
             match calls.len() {
-                0 => "no calls yet".to_owned(),
-                1 => format!("1 call · {}", shown.join(" · ")),
-                n => format!("{n} calls · {}{more}", shown.join(" · ")),
+                0 => self.lang.why.no_calls.to_owned(),
+                n => self
+                    .lang
+                    .why
+                    .calls(n, &format!("{}{more}", shown.join(" · "))),
             },
         );
-        for card in acts::told(conn, id) {
-            self.push(depth, Mark::Field, "card", card);
+        for card in acts::told(conn, id, self.lang) {
+            self.push(depth, Mark::Field, self.lang.why.card, card);
         }
         match reader::run_of(conn, id) {
             Some((run, task)) => {
                 let state = match (&run.stop, run.ended) {
-                    (Some(stop), _) => {
-                        format!("ended ({})", stop["reason"].as_str().unwrap_or("?"))
-                    }
-                    (None, true) => "ended".into(),
-                    (None, false) if waits => "needs you".into(),
-                    (None, false) => "running".into(),
+                    (Some(stop), _) => self
+                        .lang
+                        .why
+                        .ended_as(&ending(stop["reason"].as_str(), self.lang)),
+                    (None, true) => self.lang.why.ended.into(),
+                    (None, false) if waits => self.lang.why.needs_you.into(),
+                    (None, false) => self.lang.why.running.into(),
                 };
                 self.push(
                     depth,
@@ -510,31 +511,30 @@ impl Why<'_> {
                 );
                 if let Some((id, text)) = talk::message_of(conn, run.id) {
                     let said = format!("{id} “{}”", reader::short(&text, 80));
-                    self.push(depth, Mark::Field, "answers", said);
+                    self.push(depth, Mark::Field, self.lang.why.answers, said);
                 }
                 let cap = reader::budgets(conn).run;
                 self.spend(depth, SpendOf::Run(RunId(run.id)), cap);
-                if let Some((text, overrun)) = run.stop.as_ref().and_then(budget_stop) {
+                if let Some((text, overrun)) = run
+                    .stop
+                    .as_ref()
+                    .and_then(|stop| budget_stop(stop, self.lang))
+                {
                     let mark = if overrun { Mark::Overrun } else { Mark::Field };
-                    self.push(depth, mark, "stopped", text);
+                    self.push(depth, mark, self.lang.why.stopped, text);
                 }
                 if let Some(world) = run.world.as_deref().filter(|w| !same_dir(w, self.bundle)) {
                     let shown = self.bundle.root().display().to_string();
                     self.push(
                         depth,
                         Mark::Field,
-                        "world",
-                        format!("the run read {world}; shown against {shown}"),
+                        self.lang.why.world,
+                        self.lang.why.other_world(&world, &shown),
                     );
                 }
                 self.task(&task, depth);
             }
-            None => self.push(
-                depth,
-                Mark::Broken,
-                "",
-                format!("{id} ran outside a run: it serves no Task, and the thread stops here"),
-            ),
+            None => self.push(depth, Mark::Broken, "", self.lang.why.no_run(&id)),
         }
     }
 
@@ -543,34 +543,41 @@ impl Why<'_> {
             depth,
             Mark::Task,
             "",
-            format!("Task {} · {} · {}", t.title, t.stands(), t.id),
+            self.lang
+                .why
+                .task(&t.called(self.lang), &t.stands(self.lang), &t.id),
         );
         if let Some(conn) = self.conn {
             self.spend(depth, SpendOf::Task(t.id), reader::budgets(conn).task);
             self.origin(conn, t, depth);
             if let Some(role) = talk::role(conn, t.id) {
-                self.push(depth, Mark::Field, "role", role);
+                self.push(depth, Mark::Field, self.lang.why.role, role);
             }
             let held = theseus_ledger::held_to(conn, t.id).unwrap_or_default();
             if let Some(held) = held {
                 for rule in &held.rules {
-                    self.push(depth, Mark::Field, "held to", rule.reason(ALL_WORK));
+                    self.push(
+                        depth,
+                        Mark::Field,
+                        self.lang.why.held_to,
+                        rule.reason(ALL_WORK),
+                    );
                 }
                 if let Some(commit) = &held.commit {
                     let commit = commit.get(..10).unwrap_or(commit);
                     self.push(
                         depth,
                         Mark::Field,
-                        "world",
-                        format!("as of commit {commit}"),
+                        self.lang.why.world,
+                        self.lang.why.as_of(&commit),
                     );
                 }
             }
-            if let Some(said) = talk::by_order(conn, t.id) {
-                self.push(depth, Mark::Field, "order", said);
+            if let Some(said) = talk::by_order(conn, t.id, self.lang) {
+                self.push(depth, Mark::Field, self.lang.why.order, said);
             }
-            if let Some(said) = talk::by_pick(conn, t.id) {
-                self.push(depth, Mark::Field, "started", said);
+            if let Some(said) = talk::by_pick(conn, t.id, self.lang) {
+                self.push(depth, Mark::Field, self.lang.why.started, said);
             }
         }
         let stood = self.worlds.map(|worlds| worlds.of(self.conn, t.id));
@@ -578,19 +585,19 @@ impl Why<'_> {
             Some(Stood::Then(Past::World(then))) => {
                 self.thread_in(&then, &t.serves, Some("serves"), depth);
                 let title = then.read(&t.serves).map(title);
-                let since = title.and_then(|title| since(self.bundle, &t.serves, title));
+                let since = title.and_then(|title| since(self.bundle, &t.serves, title, self.lang));
                 if let Some(since) = since {
-                    self.push(depth, Mark::Field, "since", since);
+                    self.push(depth, Mark::Field, self.lang.why.since_then, since);
                 }
             }
             Some(Stood::Then(Past::Reading)) => {
-                let text = format!("serves {}", t.serves);
+                let text = self.lang.why.serves(&t.serves);
                 self.push(depth, Mark::Hop, "", text);
             }
             Some(Stood::Then(Past::Lost)) => {
                 self.thread(&t.serves, Some("serves"), depth);
-                let by = "by today's names: git no longer has that commit";
-                self.push(depth, Mark::Field, "names", by);
+                let by = self.lang.why.names_today;
+                self.push(depth, Mark::Field, self.lang.why.names, by);
             }
             Some(Stood::Now) | None => self.thread(&t.serves, Some("serves"), depth),
         }
@@ -604,47 +611,64 @@ impl Why<'_> {
             let by = run.map_or_else(String::new, |run| format!(" · run/{run}"));
             if let Some((id, text)) = run.and_then(|run| talk::message_of(conn, run)) {
                 let said = format!("{id} “{}”", short(&text, 80));
-                self.push(depth, Mark::Field, "asked", said);
+                self.push(depth, Mark::Field, self.lang.why.asked, said);
             }
-            self.push(depth, Mark::Field, "offered", format!("{exec}#{seq}{by}"));
+            self.push(
+                depth,
+                Mark::Field,
+                self.lang.why.offered,
+                format!("{exec}#{seq}{by}"),
+            );
         }
         let agreed = theseus_ledger::agreed(conn, t.id).unwrap_or_default();
         for q in agreed.brief.said {
             self.push(
                 depth,
                 Mark::Field,
-                "you said",
+                self.lang.why.you_said,
                 format!("“{}” · {}", q.words, q.message),
             );
         }
-        let added = agreed.brief.added.into_iter().map(|l| ("added", l));
-        for (label, line) in added.chain(agreed.planned.into_iter().map(|l| ("planned", l))) {
+        let lang = self.lang;
+        let said = &lang.why;
+        let added = agreed.brief.added.into_iter().map(|l| (said.added, l));
+        let planned = agreed.planned.into_iter().map(|l| (said.planned, l));
+        for (label, line) in added.chain(planned) {
             self.push(depth, Mark::Field, label, line);
         }
         for d in story::decisions(conn, t.id) {
-            let label = if d.started { "started" } else { "not yet" };
-            let by = if d.standing {
-                "a standing order"
+            let label = if d.started {
+                self.lang.why.started
             } else {
-                "you"
+                self.lang.why.not_yet
             };
-            let text = format!("talk/{} · {} · by {by}", d.message, moment(&d.at));
+            let by = if d.standing {
+                self.lang.why.standing_order
+            } else {
+                self.lang.why.you
+            };
+            let text = self.lang.why.talk_by(&d.message, &moment(&d.at), &by);
             self.push(depth, Mark::Field, label, text);
         }
         if let Some(at) = story::stopped(conn, t.id) {
             self.push(
                 depth,
                 Mark::Field,
-                "stopped",
-                format!("{} · by you", moment(&at)),
+                self.lang.why.stopped,
+                self.lang.why.by_you(&moment(&at)),
             );
         }
         if let Some(of) = story::tries(conn, t.id) {
-            self.push(depth, Mark::Field, "tries", format!("{of} again"));
+            self.push(
+                depth,
+                Mark::Field,
+                self.lang.why.tries,
+                self.lang.why.again(&of),
+            );
         }
         if let Some(p) = t.parent.and_then(|p| reader::task(conn, p)) {
-            let text = format!("{} “{}”", p.id, p.title);
-            self.push(depth, Mark::Field, "part of", text);
+            let text = format!("{} “{}”", p.id, p.called(self.lang));
+            self.push(depth, Mark::Field, self.lang.why.part_of, text);
         }
     }
 
@@ -653,7 +677,12 @@ impl Why<'_> {
         let Some(conn) = self.conn else { return };
         let s = reader::spend(conn, of);
         if s.requests > 0 {
-            self.push(depth, Mark::Field, "spend", spent(&s, &cap));
+            self.push(
+                depth,
+                Mark::Field,
+                self.lang.why.spend,
+                spent(&s, &cap, self.lang),
+            );
         }
     }
 
@@ -666,16 +695,9 @@ impl Why<'_> {
     fn thread_in(&mut self, bundle: &Bundle, start: &str, rel: Option<&'static str>, depth: u16) {
         let Some(first) = bundle.read(start) else {
             if crate::model::before_a_world(bundle, start) {
-                return self.push(depth, Mark::Hop, "", "there is no goal yet");
+                return self.push(depth, Mark::Hop, "", self.lang.why.no_goal_yet);
             }
-            return self.push(
-                depth,
-                Mark::Broken,
-                "",
-                format!(
-                    "{start} is not a concept in this World: the thread breaks at its first knot"
-                ),
-            );
+            return self.push(depth, Mark::Broken, "", self.lang.why.no_concept(&start));
         };
         let why = bundle.why(start).expect("the concept exists");
         let mut knots: Vec<_> = rel.map(|r| (r, first)).into_iter().collect();
@@ -684,6 +706,7 @@ impl Why<'_> {
                 .iter()
                 .filter_map(|h| bundle.read(h.to.as_str()).map(|c| (h.rel.as_str(), c))),
         );
+        let open = self.lang.why.open;
         for (rel, c) in knots {
             let mark = if c.is_vision() {
                 Mark::Vision
@@ -694,7 +717,12 @@ impl Why<'_> {
                 depth,
                 mark,
                 "",
-                format!("{rel} {} {} · {}", kind(c), called(bundle, c), c.id),
+                format!(
+                    "{rel} {} {} · {}",
+                    kind(c),
+                    called(bundle, c).as_deref().unwrap_or(open),
+                    c.id
+                ),
             );
         }
         match why.end {
@@ -709,20 +737,11 @@ impl Why<'_> {
                     depth,
                     Mark::Broken,
                     "",
-                    format!(
-                        "the thread breaks: nothing above {} leads to the Vision ({})",
-                        why.top(),
-                        visions.join(", ")
-                    ),
+                    self.lang.why.breaks(&why.top(), &visions.join(", ")),
                 );
             }
             ThreadEnd::NoVision => {
-                self.push(
-                    depth,
-                    Mark::Broken,
-                    "",
-                    format!("there is no Vision yet: the thread stops at {}", why.top()),
-                );
+                self.push(depth, Mark::Broken, "", self.lang.why.no_vision(&why.top()));
             }
         }
     }
@@ -733,69 +752,74 @@ fn same_dir(path: &str, bundle: &Bundle) -> bool {
     canon(std::path::Path::new(path)).is_some_and(|a| Some(a) == canon(bundle.root()))
 }
 
+/// How a loop ended, by the name its record has for it.
+fn ending(reason: Option<&str>, lang: Lang) -> &str {
+    let t = &lang.why;
+    match reason {
+        Some("stop") => t.end_stop,
+        Some("concluded") => t.end_concluded,
+        Some("budget") => t.end_budget,
+        Some("aborted") => t.end_aborted,
+        Some("error") => t.end_error,
+        other => other.unwrap_or("?"),
+    }
+}
+
 /// Why a run stopped for budget, and whether a spend budget ran out (rather than its turns);
 /// `None` when it stopped for anything else.
-fn budget_stop(stop: &Value) -> Option<(String, bool)> {
+fn budget_stop(stop: &Value, lang: Lang) -> Option<(String, bool)> {
     if stop["reason"] != "budget" {
         return None;
     }
     let turns = stop["turns"].as_u64().unwrap_or_default();
     let Some(spend) = stop.get("spend") else {
-        return Some((
-            format!("the turn budget ran out after {turns} turns"),
-            false,
-        ));
+        return Some((lang.why.turns_out(&turns), false));
     };
     let text = match serde_json::from_value::<Overrun>(spend.clone()) {
         Ok(Overrun {
             budget,
             measure: Measure::Tokens { limit, spent },
-        }) => format!(
-            "the {budget} token budget ran out: {} of {} tokens, after {turns} turns",
-            tokens(spent),
-            tokens(limit)
-        ),
+        }) => lang
+            .why
+            .tokens_out(&budget.said(lang), &tokens(spent), &tokens(limit), &turns),
         Ok(Overrun {
             budget,
             measure: Measure::Cost { limit, spent },
-        }) => format!(
-            "the {budget} cost budget ran out: {} of {}, after {turns} turns",
-            usd(spent),
-            usd(limit)
-        ),
-        Err(_) => format!("a spend budget ran out after {turns} turns: {spend}"),
+        }) => lang
+            .why
+            .cost_out(&budget.said(lang), &usd(spent), &usd(limit), &turns),
+        Err(_) => lang.why.spend_out(&turns, &spend),
     };
     Some((text, true))
 }
 
 /// `42k / 50k tokens (84%) · $0.31 · 6 requests`: a spend, against `cap` where it caps.
-pub fn spent(s: &Spend, cap: &Cap) -> String {
+pub fn spent(s: &Spend, cap: &Cap, lang: Lang) -> String {
+    let mut parts = spent_on(s, cap, lang);
+    parts.push(lang.why.requests(s.requests as usize));
+    parts.join(" · ")
+}
+
+/// The same without the requests.
+pub(crate) fn spent_on(s: &Spend, cap: &Cap, lang: Lang) -> Vec<String> {
     let t = s.tokens.total();
     let mut parts = vec![match cap.tokens {
-        Some(l) => format!(
-            "{} / {} tokens ({}%)",
-            tokens(t),
-            tokens(l),
-            percent(t as f64, l as f64)
-        ),
-        None => format!("{} tokens", tokens(t)),
+        Some(l) => lang
+            .why
+            .tokens_of(&tokens(t), &tokens(l), &percent(t as f64, l as f64)),
+        None => lang.why.tokens(&tokens(t)),
     }];
     let priced = s.requests - s.unpriced;
     parts.push(match (priced, cap.cost) {
-        (0, _) => "no price".into(),
+        (0, _) => lang.why.no_price.into(),
         (_, Some(l)) => format!("{} / {} ({}%)", usd(s.cost), usd(l), percent(s.cost, l)),
         (_, None) => usd(s.cost),
     });
     if priced > 0 && s.unpriced > 0 {
         let last = parts.pop().unwrap_or_default();
-        parts.push(format!("{last} + {} unpriced", s.unpriced));
+        parts.push(lang.why.unpriced(&last, &s.unpriced));
     }
-    parts.push(format!(
-        "{} request{}",
-        s.requests,
-        if s.requests == 1 { "" } else { "s" }
-    ));
-    parts.join(" · ")
+    parts
 }
 
 /// `820`, `8.2k`, `820k`, `1M`, `1.02M`: tokens in three significant digits, never rounded up.

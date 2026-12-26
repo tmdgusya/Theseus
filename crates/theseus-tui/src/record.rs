@@ -2,7 +2,8 @@
 //! stays as it was written: its ids stand beside it, and `/why log/N` has it word for word.
 
 use theseus_canon::Bundle;
-use theseus_ledger::{ProposalId, Ref};
+use theseus_lang::Lang;
+use theseus_ledger::{ALTERED, ProposalId, Ref};
 
 use crate::reader::{Cite, Entry, Signer, Snapshot};
 use crate::why;
@@ -18,7 +19,7 @@ pub(crate) struct Plain {
 }
 
 /// `e` in plain words, if the engine wrote it about something the user decided.
-pub(crate) fn plainly(e: &Entry, snap: &Snapshot, bundle: &Bundle) -> Option<Plain> {
+pub(crate) fn plainly(e: &Entry, snap: &Snapshot, bundle: &Bundle, lang: Lang) -> Option<Plain> {
     let engine = match &e.signer {
         Signer::Captain => true,
         Signer::Crew(who) => who == OPERATOR,
@@ -36,16 +37,19 @@ pub(crate) fn plainly(e: &Entry, snap: &Snapshot, bundle: &Bundle) -> Option<Pla
             let p = snap.petition(*id)?;
             let answer = p.answer.as_deref()?;
             Some(Plain {
-                text: format!("You answered “{}”: {answer}", p.question.trim()),
+                text: lang.record.answered(&p.question.is(lang).trim(), &answer),
                 yours: true,
             })
         }
-        Ref::Proposal(id) => change(*id, &e.text, &|page| {
-            let own = snap.titles.get(id).filter(|(target, _)| target == page);
-            let own = own.and_then(|(_, title)| title.as_deref());
-            own.or_else(|| Some(why::title(bundle.read(page)?)))
-                .map(|title| format!("“{title}”"))
-        }),
+        Ref::Proposal(id) => {
+            let called = |page: &str| {
+                let own = snap.titles.get(id).filter(|(target, _)| target == page);
+                let own = own.and_then(|(_, title)| title.as_deref());
+                own.or_else(|| Some(why::title(bundle.read(page)?)))
+                    .map(|title| format!("“{title}”"))
+            };
+            change(*id, &e.text, &called, lang)
+        }
         _ => None,
     }
 }
@@ -57,105 +61,167 @@ fn split(what: &str) -> Option<(&str, &str, &str)> {
     Some((op, &rest[..end], &rest[end..]))
 }
 
+/// What was decided of a change, or done with it.
+enum Act {
+    Agreed,
+    Refused,
+    Retried,
+    Failed,
+    Came,
+}
+
+/// The change to `page` that `op` is, and `rest`: what more there is to say of it.
+fn of(act: Act, op: &str, page: &str, rest: &str, lang: Lang) -> String {
+    let t = &lang.record;
+    let (page, rest) = (&page, &rest);
+    match (act, op) {
+        (Act::Agreed, "create") => t.agreed_add(page, rest),
+        (Act::Agreed, "deprecate") => t.agreed_retire(page, rest),
+        (Act::Agreed, _) => t.agreed_change(page, rest),
+        (Act::Refused, "create") => t.refused_add(page, rest),
+        (Act::Refused, "deprecate") => t.refused_retire(page, rest),
+        (Act::Refused, _) => t.refused_change(page, rest),
+        (Act::Retried, "create") => t.retried_add(page, rest),
+        (Act::Retried, "deprecate") => t.retried_retire(page, rest),
+        (Act::Retried, _) => t.retried_change(page, rest),
+        (Act::Failed, "create") => t.failed_add(page, rest),
+        (Act::Failed, "deprecate") => t.failed_retire(page, rest),
+        (Act::Failed, _) => t.failed_change(page, rest),
+        (Act::Came, "create") => t.came_add(page, rest),
+        (Act::Came, "deprecate") => t.came_retire(page, rest),
+        (Act::Came, _) => t.came_change(page, rest),
+    }
+}
+
+/// How a line of the logbook goes on after the page it is about, in `lang`. The record is in
+/// English, and reads there as it was written.
+fn rest_of(rest: &str, lang: Lang) -> String {
+    let rest = without_hash(rest);
+    if lang == Lang::En {
+        return rest;
+    }
+    let t = &lang.record;
+    let said = rest.trim_start_matches(['.', ',', ' ']);
+    let known = [
+        (IT_IS_IN, t.it_is_in),
+        (IS_IN, t.is_in),
+        (NOT_APPLIED, t.not_applied),
+        (NOT_YET, t.not_in_yet),
+    ];
+    let Some((words, more)) =
+        (known.iter()).find_map(|(head, words)| Some((words, said.strip_prefix(head)?)))
+    else {
+        return if said.is_empty() { String::new() } else { rest };
+    };
+    let more = match more.trim_matches(['.', ' ']) {
+        "" => String::new(),
+        more if more.starts_with(ALTERED) => format!(". {}", t.altered),
+        more if more.starts_with(':') => more.to_owned(),
+        more => format!(". {more}"),
+    };
+    format!(" · {words}{more}")
+}
+
+/// What the engine writes of a change's way into the World.
+const IS_IN: &str = "is in the World";
+const IT_IS_IN: &str = "It is in the World";
+const NOT_APPLIED: &str = "was not applied";
+const NOT_YET: &str = "is not in the World yet";
+
 /// What `text` says of the change proposed as `id`. `called` knows a page by its title; one it
 /// does not know goes by its path.
-fn change(id: ProposalId, text: &str, called: &dyn Fn(&str) -> Option<String>) -> Option<Plain> {
+fn change(
+    id: ProposalId,
+    text: &str,
+    called: &dyn Fn(&str) -> Option<String>,
+    lang: Lang,
+) -> Option<Plain> {
     let called = |page: &str| called(page).unwrap_or_else(|| page.to_owned());
-    let yours = |text: String| Plain {
-        text: without_hash(&text),
-        yours: true,
-    };
-    let came = |text: String| Plain {
-        text: without_hash(&text),
-        yours: false,
-    };
-    let done = |op: &str| match op {
-        "create" => ("add", "adding", "added"),
-        "deprecate" => ("retire", "retiring", "retired"),
-        _ => ("change", "changing", "changed"),
-    };
-    let agreed = |did: &str, what: &str| {
+    let told = |text: String, yours: bool| Some(Plain { text, yours });
+    let decided = |act: Act, what: &str| {
         let (op, page, rest) = split(what)?;
-        Some(yours(format!(
-            "{did} to {} {}{rest}",
-            done(op).0,
-            called(page)
-        )))
-    };
-    let refused = |what: &str, why: &str| {
-        let (op, page, rest) = split(what)?;
-        Some(yours(format!(
-            "You said no to {} {}{rest}{why}",
-            done(op).1,
-            called(page)
-        )))
+        told(of(act, op, &called(page), &rest_of(rest, lang), lang), true)
     };
     // the captain's own line, to be read with what came of it
     if let Some(rest) = text.strip_prefix(&format!("Captain's decision on {id} (")) {
         let (what, verdict) = rest.split_once("): ")?;
         return match verdict.strip_prefix("rejected") {
-            Some(why) => refused(what, why),
-            None => agreed("You agreed", what),
+            Some(why) => {
+                let (op, page, _) = split(what)?;
+                told(of(Act::Refused, op, &called(page), why, lang), true)
+            }
+            None => decided(Act::Agreed, what),
         };
     }
     if let Some(rest) = text.strip_prefix(&format!("{id}, ")) {
         let (op, page, rest) = split(rest)?;
         let (page, rest) = (called(page), rest.strip_prefix(", ")?);
-        let failed = rest.strip_prefix("was not applied");
-        return Some(came(match (failed, op) {
-            (Some(why), _) => format!("{page} was not {}{why}", done(op).2),
-            (None, "create") => format!("{page} {rest}"),
-            (None, "deprecate") => format!("The retiring of {page} {rest}"),
-            (None, _) => format!("The change to {page} {rest}"),
-        }));
+        return match rest.strip_prefix(NOT_APPLIED) {
+            Some(why) => told(of(Act::Failed, op, &page, why, lang), false),
+            None => {
+                let rest = rest_of(rest, lang);
+                let rest = rest.trim_start_matches([' ', '·']);
+                told(of(Act::Came, op, &page, rest, lang), false)
+            }
+        };
     }
     // `goals/a.md, is in the World` or `goals/a.md. It is in the World`
     let goal = |rest: &str| {
         let end = rest.find(".md")? + ".md".len();
-        Some(format!("{}{}", called(&rest[..end]), &rest[end..]))
+        Some(called(&rest[..end]) + &rest_of(&rest[end..], lang))
     };
+    let t = &lang.record;
     if let Some(rest) = text.strip_prefix("The goal the sovereign ") {
         let (did, rest) = rest.split_once(", ")?;
-        return Some(came(format!("The goal you {did}, {}", goal(rest)?)));
+        let goal = &goal(rest)?;
+        return told(
+            match did {
+                "said is reached" => t.goal_reached(goal),
+                "dropped" => t.goal_dropped(goal),
+                "took up again" => t.goal_reopened(goal),
+                _ => t.goal_set(goal),
+            },
+            false,
+        );
     }
     // one line for both, as it was written before
-    for did in [
-        "set a goal",
-        "said a goal is reached",
-        "dropped a goal",
-        "took up a goal again",
-    ] {
-        if let Some(rest) = text.strip_prefix(&format!("The sovereign {did}: ")) {
-            return Some(yours(format!("You {did}: {}", goal(rest)?)));
+    if let Some(rest) = text.strip_prefix("The sovereign ")
+        && let Some((did, rest)) = rest.split_once(": ")
+    {
+        let of_goal = match did {
+            "set a goal" => Some(t.you_set(&goal(rest)?)),
+            "said a goal is reached" => Some(t.you_reached(&goal(rest)?)),
+            "dropped a goal" => Some(t.you_dropped(&goal(rest)?)),
+            "took up a goal again" => Some(t.you_reopened(&goal(rest)?)),
+            _ => None,
+        };
+        if let Some(said) = of_goal {
+            return told(said, true);
         }
     }
     if let Some(rest) = text.strip_prefix("The page ") {
         let (page, _) = rest.split_once(&format!(
             " reads again as the sovereign decided it in {id}, "
         ))?;
-        return Some(yours(format!(
-            "You had the page of {} put back",
-            called(page)
-        )));
+        return told(t.put_back(&called(page)), true);
     }
-    let of = |head: &str| text.strip_prefix(head)?.strip_prefix(&format!("{id}, "));
-    if let Some(what) = of("The sovereign approved ") {
-        return agreed("You agreed", what);
+    let what = |head: &str| text.strip_prefix(head)?.strip_prefix(&format!("{id}, "));
+    if let Some(what) = what("The sovereign approved ") {
+        return decided(Act::Agreed, what);
     }
-    if let Some(what) = of("The sovereign rejected ") {
-        return refused(what, "");
+    if let Some(what) = what("The sovereign rejected ") {
+        return decided(Act::Refused, what);
     }
-    agreed("You had it tried again", of("Tried again: ")?)
+    decided(Act::Retried, what("Tried again: ")?)
 }
 
 /// `text` without the hash of the commit the change is in.
 fn without_hash(text: &str) -> String {
-    const IN: &str = "is in the World";
-    let Some((before, after)) = text.split_once(&format!("{IN}: commit ")) else {
+    let Some((before, after)) = text.split_once(&format!("{IS_IN}: commit ")) else {
         return text.to_owned();
     };
     let rest = after.trim_start_matches(|c: char| c.is_ascii_hexdigit());
-    format!("{before}{IN}{rest}")
+    format!("{before}{IS_IN}{rest}")
 }
 
 #[cfg(test)]
@@ -235,13 +301,47 @@ mod tests {
         ];
         for (cases, by) in [(&yours[..], true), (&came[..], false)] {
             for (stored, told) in cases {
-                let plain = change(ProposalId(1), stored, &called).unwrap();
+                let plain = change(ProposalId(1), stored, &called, Lang::En).unwrap();
                 assert_eq!((plain.text.as_str(), plain.yours), (*told, by));
             }
         }
         assert!(
-            change(ProposalId(2), yours[0].0, &called).is_none(),
+            change(ProposalId(2), yours[0].0, &called, Lang::En).is_none(),
             "another change"
         );
+    }
+
+    #[test]
+    fn the_record_is_in_english_and_is_told_in_korean() {
+        let called = |page: &str| (page == "goals/a.md").then(|| "“정리”".to_owned());
+        for (stored, told) in [
+            (
+                "Captain's decision on proposal/1 (to create goals/a.md): approved",
+                "“정리” 추가에 동의하셨어요",
+            ),
+            (
+                "Captain's decision on proposal/1 (to update goals/a.md): rejected: too long",
+                "“정리” 변경을 거절하셨어요: too long",
+            ),
+            (
+                "proposal/1, to update goals/a.md, is in the World: commit 0123456789.",
+                "“정리” 변경: World에 반영됐어요",
+            ),
+            (
+                "proposal/1, to create goals/a.md, was not applied: it moved.",
+                "“정리”를 추가하지 못했어요: it moved.",
+            ),
+            (
+                "The sovereign dropped a goal: goals/a.md. It is in the World: commit 0123456789.",
+                "목표를 그만두셨어요: “정리” · World에 반영됐어요",
+            ),
+            (
+                "The goal the sovereign set, goals/a.md, is in the World: commit 0123456789.",
+                "정하신 목표 “정리” · World에 반영됐어요",
+            ),
+        ] {
+            let plain = change(ProposalId(1), stored, &called, Lang::Ko).unwrap();
+            assert_eq!(plain.text, told);
+        }
     }
 }

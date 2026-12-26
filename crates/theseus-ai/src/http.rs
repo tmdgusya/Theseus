@@ -307,7 +307,8 @@ fn status_error(status: u16, body: &str, retry_after: Option<Duration>) -> AiErr
                 .and_then(Value::as_str)
                 .map(str::to_owned)
         })
-        .unwrap_or_else(|| body.chars().take(500).collect());
+        .unwrap_or_else(|| body.chars().take(500).collect::<String>())
+        .into();
     match status {
         401 | 403 => AiError::Auth { message },
         429 => AiError::RateLimited {

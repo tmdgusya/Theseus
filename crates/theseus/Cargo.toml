@@ -14,6 +14,7 @@ theseus-fantasy = { path = "../theseus-fantasy" }
 theseus-genesis = { path = "../theseus-genesis" }
 theseus-host = { path = "../theseus-host" }
 theseus-improve = { path = "../theseus-improve" }
+theseus-lang = { path = "../theseus-lang" }
 theseus-loop = { path = "../theseus-loop" }
 theseus-night = { path = "../theseus-night" }
 theseus-tui = { path = "../theseus-tui" }

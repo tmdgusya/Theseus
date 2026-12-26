@@ -9,12 +9,14 @@ use std::thread;
 use clap::{Args, Subcommand};
 use serde_json::json;
 use theseus_ai::{CancellationToken, Catalog, Provider, Question, Secret, SignInEvent};
+use theseus_lang::Phrase;
 use theseus_tui::Filter;
 use tokio::sync::oneshot;
 
-use super::{ALIASES, Connector, price, provider, takes_key};
+use super::{ALIASES, Connector, Lack, price, provider, takes_key};
+use crate::words::Wrong;
 
-type Result<T> = std::result::Result<T, String>;
+type Result<T> = std::result::Result<T, Wrong>;
 
 #[derive(Args)]
 pub struct From {
@@ -87,7 +89,7 @@ pub fn run(command: Command) -> Result<()> {
                 (Some(alias), Some(model)) => {
                     let set = connector
                         .set_alias(&alias, &model)
-                        .map_err(|trouble| trouble.on_the_command_line())?;
+                        .map_err(|trouble| trouble.with_command())?;
                     say(&format!("{alias} is {model}\n"));
                     for other in &set[1..] {
                         say(&format!("{other} had none and is it too\n"));
@@ -129,7 +131,7 @@ pub fn run(command: Command) -> Result<()> {
                 false => format!("nothing was stored for {name}\n"),
             });
             if let Ok(source) = connector.standing(provider) {
-                say(&format!("it can still be called: {source}\n"));
+                say(&format!("it can still be called: {}\n", source.en()));
             }
             Ok(())
         }
@@ -192,7 +194,7 @@ fn models(
                     "max_output": model.max_output,
                     "price": price(model).map(|(input, output)| json!({"input": input, "output": output})),
                     "ready": standing.is_ok(),
-                    "standing": standing.as_ref().map_or_else(ToString::to_string, Clone::clone),
+                    "standing": standing.as_ref().map_or_else(Lack::words, Clone::clone).en(),
                 })
             })
             .collect();
@@ -219,10 +221,10 @@ fn models(
     Ok(())
 }
 
-fn shown(standing: &std::result::Result<String, super::Lack>) -> String {
+fn shown(standing: &std::result::Result<Phrase, Lack>) -> String {
     match standing {
-        Ok(source) => format!("ready · {source}"),
-        Err(lack) => lack.to_string(),
+        Ok(source) => super::ready(source).en().to_owned(),
+        Err(lack) => lack.words().en().to_owned(),
     }
 }
 
@@ -235,7 +237,7 @@ fn aliases(connector: &Connector) -> Result<()> {
         let model = catalog.resolve(name).ok();
         let trouble = connector.trouble(name);
         let standing = match (&trouble, model) {
-            (Some(trouble), _) => trouble.words(),
+            (Some(trouble), _) => trouble.words().en().to_owned(),
             (None, Some(model)) => {
                 shown(&connector.standing(provider(&catalog, &model.provider.0)?))
             }
@@ -245,7 +247,7 @@ fn aliases(connector: &Connector) -> Result<()> {
             Some(model) => say(&format!("{name:<6} {model}  {standing}\n")),
             None => say(&format!("{name:<6} {standing}\n")),
         }
-        troubles.extend(trouble.map(|trouble| trouble.on_the_command_line()));
+        troubles.extend(trouble.map(|trouble| trouble.with_command()));
     }
     for trouble in troubles {
         say(&format!("{trouble}\n"));
@@ -276,16 +278,17 @@ fn login(connector: &Connector, provider: &Provider, key: bool) -> Result<()> {
         return sign_in(connector, provider);
     }
     if !takes_key(provider) {
-        return Err(match provider.endpoint.login {
+        let why = match provider.endpoint.login {
             Some(_) => format!("{} takes no key, only its sign-in", provider.name),
             None => format!("{} needs no key", provider.name),
-        });
+        };
+        return Err(why.into());
     }
     let mut settings = Vec::new();
     for name in connector.keyring.settings(provider) {
         let value = ask(&format!("{name}: "), false)?.unwrap_or_default();
         if value.is_empty() {
-            return Err(format!("{} needs {name}", provider.name));
+            return Err(format!("{} needs {name}", provider.name).into());
         }
         settings.push((name, value));
     }
@@ -295,7 +298,7 @@ fn login(connector: &Connector, provider: &Provider, key: bool) -> Result<()> {
     }
     let cancel = CancellationToken::new();
     let storing = connector.store_key(&provider.id, Secret::new(key), settings, &cancel);
-    block_on(storing)?
+    Ok(block_on(storing)??)
 }
 
 /// One line from the terminal, not echoed if it is `hidden`; or the next line of stdin where that
@@ -341,19 +344,19 @@ fn sign_in(connector: &Connector, provider: &Provider) -> Result<()> {
                 "Open {url} on any device and enter the code {code}\n"
             ));
         }
-        SignInEvent::Notice { message } => say(&format!("{message}\n")),
+        SignInEvent::Notice { message } => say(&format!("{}\n", message.en())),
         SignInEvent::Ask { question, answer } => {
             let _ = questions.send((question, answer));
         }
     });
-    block_on(signing_in)?
+    Ok(block_on(signing_in)??)
 }
 
 /// Puts a question to the user. `None`: there will be no answer.
 fn put(question: &Question) -> Option<String> {
-    crate::print::complain!("{}", question.message);
+    crate::print::complain!("{}", question.message.en());
     for (n, (_, label)) in question.options.iter().enumerate() {
-        crate::print::complain!("  {}  {label}", n + 1);
+        crate::print::complain!("  {}  {}", n + 1, label.en());
     }
     let answer = ask("> ", question.secret).ok()??;
     let picked = answer

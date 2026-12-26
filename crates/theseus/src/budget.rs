@@ -7,17 +7,19 @@ use std::fmt::Write as _;
 use serde_json::Value;
 use theseus_dream::{Allowance, DreamConfig};
 use theseus_host::ledger::{
-    Budgets, Cap, Ledger, Overrun, Remaining, Spend, SpendGroup, SpendOf, SpendRow, Spender,
+    self, Budgets, Cap, Ledger, Overrun, Remaining, Spend, SpendGroup, SpendOf, SpendRow, Spender,
 };
+use theseus_lang::{Lang, Phrase};
 
-use crate::config::{Config, typed};
+use crate::config::{Config, Found, typed};
+use crate::words::Wrong;
 
 /// What the configuration says about spending: the budgets and where they were read, and what
 /// dreams may use of them.
 #[derive(Clone)]
 pub struct Limits {
     pub budgets: Budgets,
-    pub source: String,
+    pub source: Found,
     pub dream: DreamConfig,
 }
 
@@ -32,13 +34,13 @@ impl Limits {
     }
 
     /// The budgets that hold over the records of `ledger`.
-    pub fn holding(&self, ledger: &Ledger) -> Result<Budgets, String> {
+    pub fn holding(&self, ledger: &Ledger) -> Result<Budgets, ledger::Error> {
         Ok(holding(ledger, self.budgets, &self.source)?.0)
     }
 }
 
 /// The `[budget]` table and where it was read. Without one nothing is capped.
-fn read(config: &Config) -> Result<(Budgets, String), String> {
+fn read(config: &Config) -> Result<(Budgets, Found), String> {
     /// The configuration, as far as it is read here.
     #[derive(serde::Deserialize)]
     struct File {
@@ -54,42 +56,41 @@ const PICKED: &str = "you, on the bridge";
 
 /// The budgets that hold, and where they come from: whichever was changed last, the configuration
 /// or what the user picked on the bridge.
-fn holding(ledger: &Ledger, budgets: Budgets, source: &str) -> Result<(Budgets, String), String> {
-    let e = |e: theseus_host::ledger::Error| e.to_string();
-    if let Some(set) = ledger.budgets_set().map_err(e)?
+fn holding(
+    ledger: &Ledger,
+    budgets: Budgets,
+    source: &Found,
+) -> Result<(Budgets, String), ledger::Error> {
+    if let Some(set) = ledger.budgets_set()?
         && set.source == PICKED
-        && ledger.budgets_not_from(PICKED).map_err(e)? == budgets
+        && ledger.budgets_not_from(PICKED)? == budgets
     {
         return Ok((set.budgets, set.source));
     }
-    Ok((budgets, source.to_owned()))
+    Ok((budgets, source.to_string()))
 }
 
 /// Puts the budgets that hold in force. The ledger keeps every change and where it came from.
-pub fn apply(ledger: &Ledger, config: &Config) -> Result<(), String> {
+pub fn apply(ledger: &Ledger, config: &Config) -> Result<(), Wrong> {
     let (budgets, source) = read(config).map_err(crate::config::mend)?;
     let (budgets, source) = holding(ledger, budgets, &source)?;
-    ledger
-        .set_budgets(&budgets, &source)
-        .map_err(|e| e.to_string())?;
+    ledger.set_budgets(&budgets, &source)?;
     Ok(())
 }
 
 /// The user picked what a day may cost, in dollars; `None`: as much as it takes. The other limits
 /// stay.
-pub fn pick_day(ledger: &Ledger, cost: Option<f64>) -> Result<String, String> {
-    let e = |e: theseus_host::ledger::Error| e.to_string();
-    let mut budgets = ledger.budgets().map_err(e)?;
+pub fn pick_day(ledger: &Ledger, cost: Option<f64>) -> Result<Phrase, ledger::Error> {
+    let mut budgets = ledger.budgets()?;
     budgets.daily.cost = cost;
-    ledger.set_budgets(&budgets, PICKED).map_err(e)?;
+    ledger.set_budgets(&budgets, PICKED)?;
     let Some(cost) = cost else {
-        return Ok("A day has no limit in dollars now.".into());
+        return Ok(Phrase::of(|l| l.budget.no_day_limit));
     };
-    let spent = ledger.spend(SpendOf::Day(None)).map_err(e)?;
-    Ok(format!(
-        "The limit is ${cost:.2} a day now. Spent today: {}.",
-        brief(&spent)
-    ))
+    let spent = ledger.spend(SpendOf::Day(None))?;
+    Ok(Phrase::with(|lang| {
+        lang.budget.day_limit(cost, &brief(&spent, lang))
+    }))
 }
 
 fn caps(b: &Budgets) -> String {
@@ -106,9 +107,9 @@ fn caps(b: &Budgets) -> String {
 /// picked on the bridge since: the next work puts them on record, and until then `ledger` only
 /// supposes them. It writes nothing.
 pub fn report(ledger: Ledger, day: Option<&str>, limits: &Limits) -> Result<String, String> {
-    let e = |e: theseus_host::ledger::Error| e.to_string();
+    let e = |e: ledger::Error| e.to_string();
     let set = ledger.budgets_set().map_err(e)?;
-    let (budgets, source) = holding(&ledger, limits.budgets, &limits.source)?;
+    let (budgets, source) = holding(&ledger, limits.budgets, &limits.source).map_err(e)?;
     let ledger = &ledger.supposing(budgets);
     let dream = &limits.dream;
     let day = ledger.day(day).map_err(e)?;
@@ -123,7 +124,8 @@ pub fn report(ledger: Ledger, day: Option<&str>, limits: &Limits) -> Result<Stri
     let _ = writeln!(out, "{day} (UTC)\n         spent {}", spend(&spent));
     if day == ledger.day(None).map_err(e)? {
         let left = ledger.remaining(None).map_err(e)?;
-        let _ = writeln!(out, "         left today {}", remaining(&left));
+        let left = remaining(&left, Lang::En).unwrap_or_else(|| "unlimited".into());
+        let _ = writeln!(out, "         left today {left}");
         let allowance = Allowance::today(ledger, dream).map_err(|e| e.to_string())?;
         let _ = writeln!(out, "         {}", dreams(&allowance, dream.budget_share));
     }
@@ -146,87 +148,92 @@ pub fn report(ledger: Ledger, day: Option<&str>, limits: &Limits) -> Result<Stri
 }
 
 /// `/budget` on the bridge: today in short lines and plain words. It writes nothing.
-pub fn today(ledger: Option<&Ledger>, limits: &Limits) -> Result<String, String> {
-    let e = |e: theseus_host::ledger::Error| e.to_string();
-    let budgets = match ledger {
-        Some(l) => l.budgets().map_err(e)?,
-        None => limits.budgets,
+pub fn today(ledger: Option<&Ledger>, limits: &Limits) -> Result<Phrase, Wrong> {
+    let day = match ledger {
+        Some(l) => Some(Day {
+            spent: l.spend(SpendOf::Day(None))?,
+            left: l.remaining(None)?,
+            by_role: l.spend_by(None, SpendGroup::Role)?,
+            dreams: Allowance::today(l, &limits.dream)?,
+            budgets: l.budgets()?,
+            picked: l.budgets_set()?.is_some_and(|s| s.source == PICKED),
+        }),
+        None => None,
     };
-    let mut out = match ledger {
-        None => vec!["Spent today: nothing".to_owned()],
-        Some(l) => vec![
-            format!(
-                "Spent today: {}",
-                brief(&l.spend(SpendOf::Day(None)).map_err(e)?)
-            ),
-            match l.remaining(None).map_err(e)? {
-                left if left.tokens.is_none() && left.cost.is_none() => {
-                    "Left today: no limit is set".to_owned()
-                }
-                left => format!("Left today: {}", remaining(&left)),
+    Ok(Phrase::with(|lang| told(day.as_ref(), limits, lang)))
+}
+
+/// A day as the ledger has it.
+struct Day {
+    spent: Spend,
+    left: Remaining,
+    by_role: Vec<(String, Spend)>,
+    dreams: Allowance,
+    budgets: Budgets,
+    /// The user picked its limit on the bridge.
+    picked: bool,
+}
+
+fn told(day: Option<&Day>, limits: &Limits, lang: Lang) -> String {
+    let t = &lang.budget;
+    let mut out = match day {
+        None => vec![t.spent_today(&t.nothing)],
+        Some(day) => vec![
+            t.spent_today(&brief(&day.spent, lang)),
+            match remaining(&day.left, lang) {
+                Some(left) => t.left(&left),
+                None => t.left_none.into(),
             },
         ],
     };
-    let rows = match ledger {
-        Some(l) => l.spend_by(None, SpendGroup::Role).map_err(e)?,
-        None => Vec::new(),
-    };
-    if !rows.is_empty() {
-        out.extend([String::new(), "Who spent it".to_owned()]);
-        out.extend(rows.iter().map(|(who, s)| format!("  {who}: {}", brief(s))));
-    }
-    if let Some(l) = ledger {
-        let a = Allowance::today(l, &limits.dream).map_err(|e| e.to_string())?;
+    if let Some(day) = day {
+        if !day.by_role.is_empty() {
+            out.extend([String::new(), t.who_spent.to_owned()]);
+            let each = day.by_role.iter();
+            out.extend(each.map(|(who, s)| format!("  {who}: {}", brief(s, lang))));
+        }
+        let a = &day.dreams;
         if a.spent.requests > 0 {
-            out.push(format!(
-                "  of it dreams: {} of the {} tokens they may use",
-                grouped(a.spent.tokens.total()),
-                grouped(a.tokens)
-            ));
+            out.push(t.of_dreams(&grouped(a.spent.tokens.total()), &grouped(a.tokens)));
         }
     }
-    out.extend([String::new(), "Limits".to_owned()]);
-    for (of, c) in [
-        ("a day", &budgets.daily),
-        ("a task", &budgets.task),
-        ("a run", &budgets.run),
-    ] {
-        out.push(format!("  {of}: {}", cap(c)));
-    }
-    out.push(String::new());
-    out.push(format!(
-        "A day begins at {} on your clock.",
-        theseus_host::bridge::day_begins()
-    ));
-    let picked = match ledger {
-        Some(l) => l
-            .budgets_set()
-            .map_err(e)?
-            .is_some_and(|s| s.source == PICKED),
-        None => false,
-    };
+    let budgets = day.map_or(&limits.budgets, |day| &day.budgets);
+    out.extend([
+        String::new(),
+        t.limits.to_owned(),
+        t.a_day(&most(&budgets.daily, lang)),
+        t.a_task(&most(&budgets.task, lang)),
+        t.a_run(&most(&budgets.run, lang)),
+        String::new(),
+        t.day_begins(&theseus_host::bridge::day_begins()),
+    ]);
+    let picked = day.is_some_and(|day| day.picked);
     if picked {
-        out.push("You set the limit of a day here. To change it, say so.".to_owned());
+        out.push(t.picked.to_owned());
     }
-    let (how, file) = match limits.source.strip_suffix(" does not exist") {
-        Some(file) if picked => ("For a task or a run, write one under [budget] in", file),
-        Some(file) => ("To set a limit, write it under [budget] in", file),
-        None => ("The limits are under [budget] in", limits.source.as_str()),
-    };
-    out.extend([how.to_owned(), file.to_owned()]);
-    Ok(out.join("\n"))
+    out.push(match &limits.source {
+        Found::In(files) => {
+            let mut files = files.iter().map(|f| f.display().to_string());
+            let first = files.next().unwrap_or_default();
+            t.limits_in(&files.fold(first, |all, next| t.over(&all, &next)))
+        }
+        Found::Without(file, _) | Found::NoFile(file) if picked => t.other_limits(&file.display()),
+        Found::Without(file, _) | Found::NoFile(file) => t.to_limit(&file.display()),
+    });
+    out.join("\n")
 }
 
 /// A spend in a few words.
-fn brief(s: &Spend) -> String {
+fn brief(s: &Spend, lang: Lang) -> String {
+    let t = &lang.budget;
     if s.requests == 0 {
-        return "nothing".into();
+        return t.nothing.into();
     }
     let tokens = grouped(s.tokens.total());
     match (s.cost, s.unpriced) {
-        (c, 0) => format!("{tokens} tokens, ${c:.2}"),
-        (c, _) if c > 0.0 => format!("{tokens} tokens, at least ${c:.2}"),
-        _ => format!("{tokens} tokens, price not known"),
+        (c, 0) => t.tokens_cost(&tokens, c),
+        (c, _) if c > 0.0 => t.tokens_at_least(&tokens, c),
+        _ => t.tokens_unpriced(&tokens),
     }
 }
 
@@ -301,21 +308,29 @@ pub fn stopped(turns: u64, spend: Option<&Value>) -> String {
     }
 }
 
+/// What `theseus budget` says of a limit.
 fn cap(c: &Cap) -> String {
+    most(c, Lang::En)
+}
+
+fn most(c: &Cap, lang: Lang) -> String {
+    let t = &lang.budget;
     match (c.tokens, c.cost) {
-        (None, None) => "none".into(),
-        (Some(t), None) => format!("{} tokens", grouped(t)),
+        (None, None) => t.none.into(),
+        (Some(n), None) => t.tokens(&grouped(n)),
         (None, Some(m)) => format!("${m:.2}"),
-        (Some(t), Some(m)) => format!("{} tokens or ${m:.2}", grouped(t)),
+        (Some(n), Some(m)) => t.tokens_or(&grouped(n), m),
     }
 }
 
-fn remaining(r: &Remaining) -> String {
+/// `None`: there is no limit.
+fn remaining(r: &Remaining, lang: Lang) -> Option<String> {
+    let t = &lang.budget;
     match (r.tokens, r.cost) {
-        (None, None) => "unlimited".into(),
-        (Some(t), None) => format!("{} tokens", grouped(t)),
-        (None, Some(m)) => format!("${m:.4}"),
-        (Some(t), Some(m)) => format!("{} tokens · ${m:.4}", grouped(t)),
+        (None, None) => None,
+        (Some(n), None) => Some(t.tokens(&grouped(n))),
+        (None, Some(m)) => Some(format!("${m:.4}")),
+        (Some(n), Some(m)) => Some(t.tokens_and(&grouped(n), m)),
     }
 }
 

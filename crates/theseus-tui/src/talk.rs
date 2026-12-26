@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::Value;
+use theseus_lang::{Lang, Phrase};
 use theseus_ledger::{
     Attachment, Brief, MessageId, ModeChangeId, PetitionId, ProposalId, Ref, RunId, TalkKind,
     TaskId, TaskStatus, agreed, newer_offer, newly_left_out, newly_sent_again, pictures_of,
@@ -50,7 +51,7 @@ pub enum What {
         /// The pictures that went with it.
         pictures: Vec<Attachment>,
         /// What is news about the pictures sent before it: that they go along, or no longer do.
-        earlier: Vec<String>,
+        earlier: Vec<Phrase>,
     },
     /// Work the sovereign ordered outright, without an offer (Conversation.tla `Order`).
     Ordered(Offer),
@@ -61,7 +62,7 @@ pub enum What {
         status: TaskStatus,
         /// The sovereign stopped it.
         stopped: bool,
-        report: Option<String>,
+        report: Option<Phrase>,
         /// It is being tried again, or was.
         again: bool,
     },
@@ -79,7 +80,7 @@ pub enum Reply {
     /// sovereign stopped it there.
     Given {
         text: String,
-        failed: Option<String>,
+        failed: Option<Phrase>,
         stopped: bool,
     },
 }
@@ -104,11 +105,11 @@ pub struct Offer {
     /// stands further down in the same talk.
     pub replaced: Option<(String, bool)>,
     /// While it is not done: what its crew said when it came back.
-    pub said: Option<String>,
+    pub said: Option<Phrase>,
     /// What was agreed about it. Its crew is told these lines.
     pub brief: Brief,
     /// The pictures its crew is shown, and those it is not, a line each.
-    pub pictures: Vec<String>,
+    pub pictures: Vec<Phrase>,
     /// Where the World stood when its crew was last told what it is for.
     pub told_at: Option<String>,
 }
@@ -377,7 +378,7 @@ pub(crate) fn talks_of_work(conn: &Connection) -> bool {
 
 /// What is news about the pictures sent before a message, from the attempts at its answer, `first`
 /// and its retries: that they go along, which is paid for again, or that they no longer do.
-fn earlier_pictures(conn: &Connection, runs: &str, first: i64) -> Vec<String> {
+fn earlier_pictures(conn: &Connection, runs: &str, first: i64) -> Vec<Phrase> {
     let last = format!("{runs} SELECT id FROM line ORDER BY id");
     let runs = collect(conn, &last, [first], |r| r.get(0).map(RunId)).unwrap_or_default();
     let again = runs
@@ -388,31 +389,32 @@ fn earlier_pictures(conn: &Connection, runs: &str, first: i64) -> Vec<String> {
         .iter()
         .flat_map(|run| newly_left_out(conn, *run).unwrap_or_default());
     // one line for each reason
-    let mut by_reason: Vec<(String, Vec<String>)> = Vec::new();
+    let mut by_reason: Vec<(Phrase, Vec<String>)> = Vec::new();
     for (picture, why) in news {
         match by_reason.iter_mut().find(|(w, _)| *w == why) {
             Some((_, tags)) => tags.push(picture.tag()),
             None => by_reason.push((why, vec![picture.tag()])),
         }
     }
-    let line = |tags: &[String], one: &str, many: &str, why: &str| match tags {
-        [tag] => format!("{tag}, sent earlier, {one}: {why}"),
-        tags => format!("{} pictures sent earlier {many}: {why}", tags.len()),
-    };
     let mut out = Vec::new();
     if !again.is_empty() {
-        let why = format!("a picture goes with the {LATER} messages after its own");
-        out.push(line(&again, "goes along again", "go along again", &why));
+        out.push(Phrase::of(|l| match again.as_slice() {
+            [tag] => l.picture.again_one(tag, LATER),
+            tags => l.picture.again_many(tags.len(), LATER),
+        }));
     }
-    let gone = |(why, tags): (String, Vec<String>)| {
-        line(&tags, "is not shown again", "are not shown again", &why)
+    let gone = |(why, tags): (Phrase, Vec<String>)| {
+        Phrase::with(|lang| match tags.as_slice() {
+            [tag] => lang.picture.gone_one(tag, &why.is(lang)),
+            tags => lang.picture.gone_many(tags.len(), &why.is(lang)),
+        })
     };
     out.extend(by_reason.into_iter().map(gone));
     out
 }
 
 /// What the card of `task` says about pictures: those its crew gets, or is given without.
-fn pictures_with(conn: &Connection, task: TaskId) -> Vec<String> {
+fn pictures_with(conn: &Connection, task: TaskId) -> Vec<Phrase> {
     let along = pictures_offered(conn, task).unwrap_or_default();
     if along.is_empty() {
         return Vec::new();
@@ -433,7 +435,9 @@ fn pictures_with(conn: &Connection, task: TaskId) -> Vec<String> {
     for p in &along {
         let send = sends.iter().find(|s| s.attachment == p.id);
         match send.and_then(|s| s.left_out.as_ref()) {
-            Some(why) => out.push(format!("without {}: {why}", p.tag())),
+            Some(why) => out.push(Phrase::with(|lang| {
+                lang.picture.without(&p.tag(), &why.is(lang))
+            })),
             None => with.push(p.tag()),
         }
     }
@@ -442,10 +446,10 @@ fn pictures_with(conn: &Connection, task: TaskId) -> Vec<String> {
         // which model its crew will have is not settled before it sails
         out.insert(
             0,
-            match last {
-                Some(_) => format!("with {tags}"),
-                None => format!("with {tags}, if its model takes pictures"),
-            },
+            Phrase::of(|l| match last {
+                Some(_) => l.picture.with(&tags),
+                None => l.picture.with_if(&tags),
+            }),
         );
     }
     out
@@ -470,7 +474,7 @@ pub fn message_of(conn: &Connection, run: i64) -> Option<(MessageId, String)> {
 
 /// How `task` came to start without a word from the sovereign: the standing order it was started
 /// or sent out under, and how they gave it. `None`: they started it themselves, or nobody did.
-pub fn by_order(conn: &Connection, task: TaskId) -> Option<String> {
+pub fn by_order(conn: &Connection, task: TaskId, lang: Lang) -> Option<String> {
     if !has_table(conn, "mode_changes").ok()? {
         return None;
     }
@@ -481,12 +485,11 @@ pub fn by_order(conn: &Connection, task: TaskId) -> Option<String> {
          ORDER BY m.id LIMIT 1",
         [task.0],
         |r| {
-            Ok(format!(
-                "you set {} at {} with {} ({})",
-                r.get::<_, String>(1)?,
-                crate::when::clock(&r.get::<_, String>(3)?),
-                r.get::<_, String>(2)?,
-                ModeChangeId(r.get(0)?),
+            Ok(lang.why.standing(
+                &r.get::<_, String>(1)?,
+                &crate::when::clock(&r.get::<_, String>(3)?),
+                &r.get::<_, String>(2)?,
+                &ModeChangeId(r.get(0)?),
             ))
         },
     )
@@ -494,7 +497,7 @@ pub fn by_order(conn: &Connection, task: TaskId) -> Option<String> {
 }
 
 /// The pick that a part of started work was sent out under, and when. `None`: it was not.
-pub fn by_pick(conn: &Connection, task: TaskId) -> Option<String> {
+pub fn by_pick(conn: &Connection, task: TaskId, lang: Lang) -> Option<String> {
     if !has_table(conn, "part_picks").ok()? {
         return None;
     }
@@ -505,8 +508,8 @@ pub fn by_pick(conn: &Connection, task: TaskId) -> Option<String> {
         |r| {
             let (work, at) = (TaskId(r.get(1)?), crate::when::clock(&r.get::<_, String>(2)?));
             Ok(match r.get(0)? {
-                true => format!("you started this part of {work} at {at}"),
-                false => format!("you started {work} and what it plans at {at}"),
+                true => lang.why.started_part(&work, &at),
+                false => lang.why.started_plan(&work, &at),
             })
         },
     )
@@ -546,7 +549,7 @@ fn ended(conn: &Connection, task: i64, how: &str) -> rusqlite::Result<What> {
 }
 
 /// What the crew that worked on `task` last said about it, or how it ended without saying it.
-pub(crate) fn report(conn: &Connection, task: i64) -> rusqlite::Result<Option<String>> {
+pub(crate) fn report(conn: &Connection, task: i64) -> rusqlite::Result<Option<Phrase>> {
     let last: Option<(i64, Option<String>)> = conn
         .query_row(
             "SELECT id, stop FROM runs WHERE task_id = ?1 ORDER BY id DESC LIMIT 1",
@@ -564,13 +567,13 @@ pub(crate) fn report(conn: &Connection, task: i64) -> rusqlite::Result<Option<St
 }
 
 /// What `run` said when it ended, what ended it, or its last words when it just stopped.
-pub(crate) fn told(conn: &Connection, run: i64, stop: &Value) -> rusqlite::Result<Option<String>> {
+pub(crate) fn told(conn: &Connection, run: i64, stop: &Value) -> rusqlite::Result<Option<Phrase>> {
     if let Some(report) = stop.pointer("/value/report") {
         let summary = report["summary"].as_str().unwrap_or_default().trim();
         return Ok(match summary {
             "" if report["status"] == "done" => None,
-            "" => Some("it gave no reason".to_owned()),
-            said => Some(said.to_owned()),
+            "" => Some(Phrase::of(|l| l.ended.no_reason)),
+            said => Some(said.into()),
         });
     }
     if stop["reason"] != "stop" {
@@ -584,9 +587,7 @@ pub(crate) fn told(conn: &Connection, run: i64, stop: &Value) -> rusqlite::Resul
     )?;
     if let Some(last) = said.iter().find(|t| !t.is_empty()) {
         let last = short(last, LAST_WORDS);
-        return Ok(Some(format!(
-            "it ended without a report. Its last words: “{last}”"
-        )));
+        return Ok(Some(Phrase::of(|l| l.ended.last_words(&last))));
     }
     let outcome: Option<Option<String>> = conn
         .query_row(
@@ -601,8 +602,8 @@ pub(crate) fn told(conn: &Connection, run: i64, stop: &Value) -> rusqlite::Resul
         Some(short(said, LAST_WORDS))
     });
     Ok(Some(match error {
-        Some(error) => format!("it ended without a report. Its last step failed: {error}"),
-        None => "it ended without a report, and without a word".to_owned(),
+        Some(error) => Phrase::of(|l| l.ended.last_step(&error)),
+        None => Phrase::of(|l| l.ended.without_a_word),
     }))
 }
 
@@ -679,20 +680,24 @@ pub(crate) fn assistant_text(message: &Value) -> String {
 }
 
 /// Why a run ended without what was asked of it, in words.
-pub(crate) fn failure(stop: &Value) -> Option<String> {
+pub(crate) fn failure(stop: &Value) -> Option<Phrase> {
     match stop["reason"].as_str()? {
         "error" => {
             let e = &stop["error"];
-            let said = serde_json::from_value::<theseus_ai::AiError>(e.clone())
-                .map_or_else(|_| e.to_string(), |e| e.to_string());
+            let said = serde_json::from_value::<theseus_ai::AiError>(e.clone()).map_or_else(
+                |_| e.to_string().into(),
+                |e| Phrase::with(|lang| e.said(lang)),
+            );
             Some(said)
         }
         "budget" if stop.get("spend").is_some_and(|s| !s.is_null()) => Some(
-            serde_json::from_value::<theseus_ledger::Overrun>(stop["spend"].clone())
-                .map_or_else(|_| "a budget ran out".into(), |o| o.to_string()),
+            serde_json::from_value::<theseus_ledger::Overrun>(stop["spend"].clone()).map_or_else(
+                |_| Phrase::of(|l| l.ended.budget_out),
+                |o| Phrase::with(|lang| o.said(lang)),
+            ),
         ),
-        "budget" => Some(format!("it took all {} turns it may take", stop["turns"])),
-        "aborted" => Some("stopped".into()),
+        "budget" => Some(Phrase::of(|l| l.ended.turns_out(&stop["turns"]))),
+        "aborted" => Some(Phrase::of(|l| l.stand.stopped)),
         _ => None,
     }
 }

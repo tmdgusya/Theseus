@@ -11,6 +11,7 @@
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use theseus_lang::Lang;
 
 use crate::app::{Choice, DeckKey, Listed, Prompt, Tui, View};
 
@@ -21,6 +22,8 @@ const REACTS: Duration = Duration::from_millis(250);
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Aim {
     view: View,
+    /// What the buttons are written in.
+    lang: Lang,
     pages: usize,
     prompt: Prompt,
     /// The step of `/models`, and the row under its cursor.
@@ -47,7 +50,7 @@ impl Aim {
             )*};
         }
         each!(
-            view, pages, prompt, connect, row, pick, goal, choices, arrow, about
+            view, lang, pages, prompt, connect, row, pick, goal, choices, arrow, about
         );
     }
 }
@@ -92,6 +95,7 @@ impl Tui {
         let goal = first_goal.map(|f| format!("{:?} {:?} {:?}", f.g.stage, f.g.asking(), f.pick));
         Aim {
             view: self.view,
+            lang: self.lang,
             pages: self.pages_open(),
             prompt: self.console.prompt,
             connect: self.connect.is_open().then(|| {
@@ -226,14 +230,14 @@ impl Tui {
             (&a.connect, a.prompt, &a.goal) == (&b.connect, b.prompt, &b.goal)
                 // with words in the box Enter sends them, whatever else is on the screen
                 && (self.typing()
-                    || (a.view, a.pages, a.row, a.pick, &a.about)
-                        == (b.view, b.pages, b.row, b.pick, &b.about))
+                    || (a.view, a.lang, a.pages, a.row, a.pick, &a.about)
+                        == (b.view, b.lang, b.pages, b.row, b.pick, &b.about))
         };
         same(from, now)
     }
 
     pub(crate) fn missed(&mut self) -> bool {
-        self.notice = Some(("that changed just now · press it again".into(), false));
+        self.notice = Some((self.lang.note.changed_now.into(), false));
         self.touch();
         true
     }
@@ -262,17 +266,17 @@ mod tests {
     impl Bridge for Heard {
         fn submit(&mut self, line: &str) -> Reply {
             self.0.borrow_mut().push(line.to_owned());
-            Ok(String::new())
+            Ok("".into())
         }
         fn decide(&mut self, offer: TaskId, start: bool, _: bool) -> Reply {
             self.0.borrow_mut().push(format!("{start} {offer}"));
-            Ok(String::new())
+            Ok("".into())
         }
         fn answer_petition(&mut self, _: PetitionId, _: &str) -> Reply {
-            Ok(String::new())
+            Ok("".into())
         }
         fn request_correction(&mut self, _: EntryId, _: &str) -> Reply {
-            Ok(String::new())
+            Ok("".into())
         }
     }
 
@@ -295,6 +299,7 @@ mod tests {
             let world = concat!(env!("CARGO_MANIFEST_DIR"), "/../../world");
             let mut opts = TuiOptions::new(&db, world, Box::new(heard.clone()));
             opts.motion = false;
+            opts.language = theseus_lang::Setting::Auto;
             Ship {
                 l,
                 talk,
@@ -386,6 +391,39 @@ mod tests {
         let read = Instant::now() + ms(1000);
         s.press(KeyCode::Enter, read);
         assert_eq!(s.heard(), [format!("true {new}")]);
+    }
+
+    /// Enter counts only for words that were on the screen, and with another language there are
+    /// others on every button.
+    #[test]
+    fn a_change_of_language_takes_the_cursor_off_what_was_picked() {
+        let mut s = Ship::new();
+        let ship = s.offers("Sell the ship");
+        s.hears();
+        let read = Instant::now() + ms(1000);
+        s.press(KeyCode::Null, read);
+        s.press(KeyCode::Right, read);
+        assert_eq!(s.tui.picked_here(), Some(Choice::Start(ship)));
+        s.shows();
+        assert!(s.term.backend().to_string().contains(Lang::En.act.start_it));
+
+        // somewhere else they write to Theseus in Korean
+        s.tui
+            .outside(|tui| tui.hear_writing("먼저 돛을 고쳐 주세요"));
+        s.shows();
+        let shown = s.term.backend().to_string();
+        assert!(shown.contains(Lang::Ko.act.start_it), "{shown}");
+        assert!(!shown.contains(Lang::En.act.start_it), "{shown}");
+        assert_eq!(s.tui.picked_here(), None);
+        s.press(KeyCode::Enter, Instant::now());
+        assert_eq!(s.heard(), [""; 0]);
+
+        // read and picked again, it is meant
+        let read = Instant::now() + ms(2000);
+        s.press(KeyCode::Null, read);
+        s.press(KeyCode::Right, read);
+        s.press(KeyCode::Enter, read);
+        assert_eq!(s.heard(), [format!("true {ship}")]);
     }
 
     #[test]

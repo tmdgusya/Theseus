@@ -13,12 +13,20 @@ impl Tui {
         let mut last = match &self.fonts.said {
             None | Some(Fonts::Card { .. }) => Vec::new(),
             Some(Fonts::Offer { text, short, yes }) => {
-                vec![self.offer_line(text, short, yes, room, s)]
+                vec![self.offer_line(
+                    text.is(self.lang),
+                    short.is(self.lang),
+                    yes.is(self.lang),
+                    room,
+                    s,
+                )]
             }
-            Some(Fonts::Busy(said) | Fonts::Over(Ok(said) | Err(said))) => wrap(said, room)
-                .into_iter()
-                .map(|row| Line::from(vec![span("  ", s.dim), span(row, s.dim)]))
-                .collect(),
+            Some(Fonts::Busy(said) | Fonts::Over(Ok(said) | Err(said))) => {
+                wrap(said.is(self.lang), room)
+                    .into_iter()
+                    .map(|row| Line::from(vec![span("  ", s.dim), span(row, s.dim)]))
+                    .collect()
+            }
         };
         self.fonts.rows = last.len();
         let examples = self
@@ -45,11 +53,15 @@ impl Tui {
         let Some((text, more, yes)) = self.font_card() else {
             return;
         };
+        let [text, more, yes] = [text, more, yes].map(|p| p.is(self.lang));
         self.block(out, span("◇", s.base), text, s.bold, w, s);
         if !more.is_empty() {
             self.block(out, span("│", s.dim), more, s.base, w, s);
         }
-        let choices = [(Choice::Font(true), yes), (Choice::Font(false), "Not now")];
+        let choices = [
+            (Choice::Font(true), yes),
+            (Choice::Font(false), self.lang.card.not_now),
+        ];
         out.push(self.choice_row(&choices, s));
         out.push(bare(s));
     }
@@ -64,7 +76,7 @@ impl Tui {
             span(format!(" {word} "), style)
         };
         let yes = button(yes, !self.fonts.no);
-        let no = button("Not now", self.fonts.no);
+        let no = button(self.lang.card.not_now, self.fonts.no);
         let left = room.saturating_sub(yes.width() + no.width());
         // what can be picked is never what is cut
         let (text, gap) = match width(text) + 4 <= left {

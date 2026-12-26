@@ -4,6 +4,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use theseus_lang::{Lang, Phrase};
 
 use crate::Brief;
 
@@ -92,6 +93,19 @@ string_enum!(Status {
     Diverged = "diverged",
 });
 
+impl Status {
+    pub fn said(self, lang: Lang) -> &'static str {
+        let t = &lang.status;
+        match self {
+            Status::Running => lang.why.running,
+            Status::Parked => t.parked,
+            Status::Done => t.done,
+            Status::Failed => t.failed,
+            Status::Diverged => t.diverged,
+        }
+    }
+}
+
 // A Task's state. `proposed`: registered by a script, not yet taken up. `active`: a run serves it.
 // `replaced`: offered, and a newer offer took its place before it was started; it never is.
 // The rest mirror the report that ended the run serving it.
@@ -104,6 +118,21 @@ string_enum!(TaskStatus {
     Blocked = "blocked",
     Failed = "failed",
 });
+
+impl TaskStatus {
+    pub fn said(self, lang: Lang) -> &'static str {
+        let t = &lang.status;
+        match self {
+            TaskStatus::Proposed => t.proposed,
+            TaskStatus::Replaced => t.replaced,
+            TaskStatus::Active => t.active,
+            TaskStatus::Done => t.done,
+            TaskStatus::Partial => t.partial,
+            TaskStatus::Blocked => t.blocked,
+            TaskStatus::Failed => t.failed,
+        }
+    }
+}
 
 // A run is `ended` once its transcript holds an end entry; the ledger flips it in that write.
 string_enum!(RunStatus { Running = "running", Ended = "ended" });
@@ -304,7 +333,7 @@ pub struct Petition {
     pub id: PetitionId,
     pub execution: ExecutionId,
     pub seq: Seq,
-    pub question: String,
+    pub question: Phrase,
     pub answer: Option<String>,
     pub answered_at: Option<String>,
     /// The answers it offers, if any. The sovereign may give another.
@@ -459,7 +488,7 @@ pub struct NewDispatch {
     pub rule: String,
     pub decision: DispatchDecision,
     /// In words: why this decision. Never empty.
-    pub reason: String,
+    pub reason: Phrase,
     /// The execution the dispatcher ran to ask the sovereign or to propose a Voyage.
     pub gate: Option<ExecutionId>,
     /// The standing order it was sent under, without a word from the sovereign.
@@ -479,7 +508,7 @@ pub struct Dispatch {
     pub role: String,
     pub rule: String,
     pub decision: DispatchDecision,
-    pub reason: String,
+    pub reason: Phrase,
     pub gate: Option<ExecutionId>,
     pub at: String,
     pub standing: Option<ModeChangeId>,
@@ -628,6 +657,16 @@ pub struct BudgetsSet {
 
 string_enum!(Scope { Daily = "daily", Task = "task", Run = "run" });
 
+impl Scope {
+    pub fn said(self, lang: Lang) -> &'static str {
+        match self {
+            Scope::Daily => lang.budget.daily,
+            Scope::Task => lang.budget.task,
+            Scope::Run => lang.budget.run,
+        }
+    }
+}
+
 /// A budget that ran out: which one, and the measure that reached its cap.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Overrun {
@@ -650,20 +689,23 @@ pub enum Measure {
     },
 }
 
+impl Overrun {
+    pub fn said(&self, lang: Lang) -> String {
+        let t = &lang.budget;
+        match (self.budget, self.measure) {
+            (Scope::Daily, Measure::Tokens { limit, spent }) => t.daily_tokens(spent, limit),
+            (Scope::Task, Measure::Tokens { limit, spent }) => t.task_tokens(spent, limit),
+            (Scope::Run, Measure::Tokens { limit, spent }) => t.run_tokens(spent, limit),
+            (Scope::Daily, Measure::Cost { limit, spent }) => t.daily_cost(spent, limit),
+            (Scope::Task, Measure::Cost { limit, spent }) => t.task_cost(spent, limit),
+            (Scope::Run, Measure::Cost { limit, spent }) => t.run_cost(spent, limit),
+        }
+    }
+}
+
 impl fmt::Display for Overrun {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.measure {
-            Measure::Tokens { limit, spent } => write!(
-                f,
-                "the {} token budget ran out: {spent} of {limit} tokens spent",
-                self.budget
-            ),
-            Measure::Cost { limit, spent } => write!(
-                f,
-                "the {} cost budget ran out: ${spent:.4} of ${limit:.4} spent",
-                self.budget
-            ),
-        }
+        f.write_str(&self.said(Lang::En))
     }
 }
 
@@ -713,12 +755,12 @@ pub struct ActOption {
     /// The command it stands for, as the sovereign would type it.
     pub line: String,
     /// The words on the button.
-    pub button: String,
+    pub button: Phrase,
     /// What will happen, in plain words.
-    pub says: String,
+    pub says: Phrase,
     /// What to know before choosing it; may be empty.
     #[serde(default)]
-    pub note: String,
+    pub note: Phrase,
     /// It only shows something.
     #[serde(default)]
     pub look: bool,
@@ -773,5 +815,5 @@ pub struct ActChoice {
     pub at: String,
     /// What came of it, `Err` when it was refused or failed. `None` for an option chosen: the
     /// process ended before it could say.
-    pub came: Option<Result<String, String>>,
+    pub came: Option<Result<Phrase, Phrase>>,
 }

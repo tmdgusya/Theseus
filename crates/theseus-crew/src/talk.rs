@@ -21,19 +21,20 @@ use theseus_host::ledger::{
     ModeChangeId, Origin, Petition, Proposal, Ref, RunId, RunStatus, Talk, TalkKind, Task, TaskId,
     TaskStatus, WordId, held,
 };
+use theseus_lang::Phrase;
 use theseus_loop::Exit;
 use theseus_pictures::LATER;
 
 use crate::dispatch::{finished, plan_for};
 use crate::first_talk::{company, goal_note, no_world};
 use crate::model::{canonical_spec, resolve};
-use crate::pictures::{OLD, PAST, SPENT, Shown, aged, blind_words};
+use crate::pictures::{Shown, aged, blind_words};
 use crate::role::{Crew, Role, VOICE};
 use crate::sail::{
     Order, Plan, WORLD, attempt, attempts, chart, connected, open_world, report_of, retry_due,
     role_chain, said_before_the_end, sail_planned, unreported, usable, vision,
 };
-use crate::{Failure, Setup, fail, settle};
+use crate::{Failure, Setup, Unreachable, fail, settle};
 
 /// Most of the conversation sent back to the model, in bytes of JSON.
 const HISTORY: usize = 240_000;
@@ -163,7 +164,7 @@ fn plan(setup: &Setup, world: &Path, model: Option<&str>) -> Result<Plan, Failur
     };
     let (_, crew) = company(&world)?;
     let chain = match model {
-        Some(spec) => vec![canonical_spec(spec, Path::new(".")).map_err(Failure)?],
+        Some(spec) => vec![canonical_spec(spec, Path::new(".")).map_err(Failure::new)?],
         None => role_chain(crew.role(VOICE)?, &world)?,
     };
     // One model that can be called is enough to answer: whatever is wrong with the others is no
@@ -184,14 +185,14 @@ fn plan(setup: &Setup, world: &Path, model: Option<&str>) -> Result<Plan, Failur
 }
 
 fn canonical(world: &Path) -> Result<PathBuf, Failure> {
-    std::fs::canonicalize(world).map_err(|e| Failure(format!("{}: {e}", world.display())))
+    std::fs::canonicalize(world).map_err(|e| Failure::new(Phrase::at(world.display(), e)))
 }
 
-fn unanswered(why: Failure) -> Failure {
-    if why.0.starts_with("no model is connected") {
-        return why;
+fn unanswered(e: Unreachable) -> Failure {
+    match e.none {
+        true => e.into(),
+        false => Failure::new(Phrase::with(|lang| lang.talk.no_model(&e.why.is(lang)))),
     }
-    Failure(format!("no model is connected. {why}"))
 }
 
 /// A model that could answer a message now.
@@ -213,7 +214,7 @@ pub fn eyes(setup: &Setup, world: &Path, model: Option<&str>) -> Result<Vec<Eyes
 /// [`Eyes`] of one model, by its name.
 pub fn eyes_of(setup: &Setup, spec: &str) -> Result<Eyes, Failure> {
     let model = resolve(spec, setup.catalog.as_deref(), 0)
-        .map_err(Failure)?
+        .map_err(Failure::new)?
         .model;
     Ok(Eyes {
         spec: spec.to_owned(),
@@ -246,10 +247,10 @@ fn plan_for_message(
     }
     if can.is_empty() {
         let name = blind.unwrap_or_default();
-        return Err(Failure(format!(
-            "your message has a picture, and {}; it is answered once a model that does is connected",
-            blind_words(&name)
-        )));
+        let blind = blind_words(&name);
+        return Err(Failure::new(Phrase::with(|lang| {
+            lang.talk.picture_waits(&blind.is(lang))
+        })));
     }
     plan.chain = can;
     Ok(plan)
@@ -298,7 +299,7 @@ impl Talker {
         let mut name = setup.db.file_name().unwrap_or_default().to_owned();
         name.push(".talk");
         let path = setup.db.with_file_name(name);
-        let shown = |e: std::io::Error| Failure(format!("{}: {e}", path.display()));
+        let shown = |e: std::io::Error| Failure::new(Phrase::at(path.display(), e));
         let file = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -367,7 +368,7 @@ impl Talker {
         let message = ledger
             .message_of(run)
             .map_err(fail)?
-            .ok_or_else(|| Failure(format!("{run} answers no message")))?;
+            .ok_or_else(|| Failure::new(format!("{run} answers no message")))?;
         Ok(Some((message.id, exit)))
     }
 }
@@ -385,7 +386,7 @@ pub fn answer(ledger: &Ledger, message: &Talk) -> Result<String, Failure> {
         .map(|m| {
             serde_json::from_value::<AssistantMessage>(m)
                 .map(|a| a.text().trim().to_owned())
-                .map_err(|e| Failure(format!("{last}: unreadable transcript entry: {e}")))
+                .map_err(|e| Failure::new(format!("{last}: unreadable transcript entry: {e}")))
         })
         .collect::<Result<Vec<_>, _>>()?
         .into_iter()
@@ -429,14 +430,13 @@ fn offer_plan(
     for &dep in &task.after {
         let d = ledger.task(dep).map_err(fail)?;
         if d.status != TaskStatus::Done {
-            let then = match finished(d.status) {
-                true => "; that has to be done first",
-                false => "",
-            };
-            return Err(Failure(format!(
-                "{} waits for {dep} \"{}\", which is {}{then}",
-                task.id, d.title, d.status
-            )));
+            return Err(Failure::new(Phrase::with(|lang| {
+                let how = d.status.said(lang);
+                match finished(d.status) {
+                    true => lang.talk.waits_first(&task.id, &dep, &d.title, &how),
+                    false => lang.talk.waits_on(&task.id, &dep, &d.title, &how),
+                }
+            })));
         }
     }
     plan_for(setup, &canonical(world)?, task, model)
@@ -472,7 +472,10 @@ pub fn start_with_plans(
 /// have models that can be called; a dispatcher then sends the crews. Returns the Tasks that go.
 pub fn start_parts(setup: &Setup, world: &Path, parts: &[TaskId]) -> Result<Vec<TaskId>, Failure> {
     let ledger = Ledger::open(&setup.db).map_err(fail)?;
-    let mut named = ledger.startable(parts).map_err(fail)?.map_err(Failure)?;
+    let mut named = ledger
+        .startable(parts)
+        .map_err(fail)?
+        .map_err(Failure::new)?;
     named.sort_by_key(|p| p.work);
     let first = named.first().map_or(TaskId(0), |p| p.work);
     let world = canonical(world)?;
@@ -480,13 +483,14 @@ pub fn start_parts(setup: &Setup, world: &Path, parts: &[TaskId]) -> Result<Vec<
     for part in ledger::picked_with(&named) {
         let task = ledger.task(part).map_err(fail)?;
         let (role, _) = crew.assign(&task);
-        connected(setup, &world, &role, None)
-            .map_err(|e| Failure(format!("“{}” cannot start: {e}", task.title)))?;
+        connected(setup, &world, &role, None).map_err(|e| {
+            Failure::new(Phrase::with(|lang| {
+                lang.talk.cannot_start(&task.title, &e.why.is(lang))
+            }))
+        })?;
     }
     if named.iter().any(|p| p.work != first) {
-        return Err(Failure(
-            "they are parts of different work; start those of one at a time".into(),
-        ));
+        return Err(Failure::new(Phrase::of(|l| l.talk.parts_apart)));
     }
     ledger.start_parts(first, parts).map_err(fail)
 }
@@ -518,13 +522,10 @@ pub fn start_by_order(
 fn replaced(ledger: &Ledger, task: &Task) -> Result<Failure, Failure> {
     let newer = ledger.newer_offer(task.id).map_err(fail)?;
     let newer = newer.map(|n| ledger.task(n)).transpose().map_err(fail)?;
-    Ok(Failure(match newer {
-        Some(n) => format!(
-            "“{}” was replaced by the newer card “{}” ({}), so it does not start",
-            task.title, n.title, n.id
-        ),
-        None => format!("“{}” was replaced by a newer card", task.title),
-    }))
+    Ok(Failure::new(Phrase::of(|l| match &newer {
+        Some(n) => l.talk.newer_card(&task.title, &n.title, &n.id),
+        None => l.talk.newer(&task.title),
+    })))
 }
 
 /// The ledger, once it is sure that a crew can take up `task` if it is still an offer.
@@ -559,31 +560,29 @@ pub fn try_again(
     let ledger = Ledger::open(&setup.db).map_err(fail)?;
     let old = ledger
         .task(task)
-        .map_err(|_| Failure(format!("there is no {task}")))?;
+        .map_err(|_| Failure::new(Phrase::of(|l| l.talk.no_task(&task))))?;
     let title = &old.title;
     let offered = match old.parent {
         Some(parent) => ledger.is_conversation(parent).map_err(fail)?,
         None => false,
     };
     if !offered {
-        return Err(Failure(format!(
-            "“{title}” was not offered in a conversation; /task {title} gives it to a crew anew"
-        )));
+        return Err(Failure::new(Phrase::of(|l| l.talk.not_offered(title))));
     }
     match old.status {
         TaskStatus::Proposed => {
-            return Err(Failure(format!(
-                "“{title}” has not started yet; /start {task} starts it"
-            )));
+            return Err(Failure::new(Phrase::of(|l| {
+                l.talk.not_started(title, &task)
+            })));
         }
-        TaskStatus::Active => return Err(Failure(format!("“{title}” has not ended yet"))),
+        TaskStatus::Active => return Err(Failure::new(Phrase::of(|l| l.talk.not_ended(title)))),
         TaskStatus::Replaced => return Err(replaced(&ledger, &old)?),
         _ => {}
     }
     offer_plan(setup, &ledger, world, &old, model)?;
     ledger
         .try_again(task, plans)
-        .map_err(|e| Failure(format!("“{title}” cannot be tried again: {e}")))
+        .map_err(|e| Failure::new(Phrase::of(|l| l.talk.not_again(title, &e))))
 }
 
 /// Takes up what a process that died left of started offers. One whose last run had ended is
@@ -669,12 +668,12 @@ pub(crate) fn history(
     let (mut kept, mut pictures) = (Vec::new(), Vec::new());
     for (i, (_, messages, of_it)) in exchanges.into_iter().enumerate() {
         let why = match () {
-            () if i < cut => Some(PAST),
-            () if i < spent => Some(SPENT),
-            () if i < aged => Some(OLD),
+            () if i < cut => Some(Phrase::of(|l| l.picture.past)),
+            () if i < spent => Some(Phrase::of(|l| l.picture.spent(LATER))),
+            () if i < aged => Some(Phrase::of(|l| l.picture.old)),
             () => None,
         };
-        pictures.extend(of_it.into_iter().map(|p| (p, why.map(str::to_owned))));
+        pictures.extend(of_it.into_iter().map(|p| (p, why.clone())));
         if i >= cut {
             kept.extend(messages);
         }
@@ -746,7 +745,7 @@ fn outcome(ledger: &Ledger, task: &Task, status: &str) -> Result<String, Failure
     }
     let said = match (report, &last) {
         (Some((_, summary)), _) => format!("reported: {}", short(&summary, 600)),
-        (None, Some(run)) => unreported(ledger, run),
+        (None, Some(run)) => unreported(ledger, run).en().to_owned(),
         (None, None) => "without a report".to_owned(),
     };
     Ok(format!(
@@ -903,7 +902,7 @@ pub(crate) fn brief(
             out.push_str(&format!(
                 "[They are talking over {id}, asked by {}: \"{}\"{}. It stays open until they pick an answer on its card.]\n",
                 p.execution,
-                p.question,
+                p.question.en(),
                 offers(&p)
             ));
         }
@@ -1084,7 +1083,7 @@ fn change_note(p: &Proposal) -> String {
 /// What the sovereign decided about a card, and what came of it.
 fn decision(db: &Path, offer: &ActOffer) -> String {
     let Some(chosen) = offer.chosen() else {
-        let all: Vec<&str> = offer.options.iter().map(|o| o.says.as_str()).collect();
+        let all: Vec<&str> = offer.options.iter().map(|o| o.says.en()).collect();
         return format!(
             "the sovereign said not now to the card \"{}\"",
             all.join("\" or \"")
@@ -1092,12 +1091,12 @@ fn decision(db: &Path, offer: &ActOffer) -> String {
     };
     let came = match offer.choice.as_ref().and_then(|c| c.came.as_ref()) {
         Some(Ok(said)) if said.is_empty() => "it was done".to_owned(),
-        Some(Ok(said)) => format!("the bridge said: {}", short(said, 400)),
-        Some(Err(why)) => format!("it was refused or failed: {}", short(why, 400)),
+        Some(Ok(said)) => format!("the bridge said: {}", short(said.en(), 400)),
+        Some(Err(why)) => format!("it was refused or failed: {}", short(why.en(), 400)),
         None if held(db, &offer.id).is_some() => "it is under way".into(),
         None => "the bridge stopped before it could say what came of it".into(),
     };
-    format!("the sovereign chose \"{}\", and {came}", chosen.says)
+    format!("the sovereign chose \"{}\", and {came}", chosen.says.en())
 }
 
 fn list(out: &mut String, title: &str, lines: &[String], max: usize) {
@@ -1167,7 +1166,7 @@ fn ship(setup: &Setup, ledger: &Ledger, message: &Talk) -> Result<Vec<String>, F
         out.push(format!(
             "{} waits for the sovereign: \"{}\"{}",
             p.id,
-            short(&p.question, 300),
+            short(p.question.en(), 300),
             offers(&p)
         ));
     }
@@ -1401,6 +1400,7 @@ mod tests {
             reach: None,
             cancel: Default::default(),
             fleet: Default::default(),
+            speaks: Default::default(),
         };
         let brief = brief(&setup, &ledger, &message(second), None, None).unwrap();
         let note = "your last answer did not finish: the sovereign stopped it, \

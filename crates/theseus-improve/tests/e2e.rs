@@ -561,9 +561,10 @@ fn a_hull_change_in_sovereign_mode_becomes_a_petition_and_lands_only_when_approv
     let open = yard.store.ledger().open_petitions().unwrap();
     assert_eq!(open.iter().map(|p| p.id).collect::<Vec<_>>(), [petition]);
     assert!(
-        open[0].question.contains(&format!("{id}")) && open[0].question.contains("approve"),
+        open[0].question.en().contains(&format!("{id}"))
+            && open[0].question.en().contains("approve"),
         "{}",
-        open[0].question
+        open[0].question.en()
     );
     let repo = Repo::new(&w.repo, LINE);
     assert_eq!(repo.head().unwrap(), base);
@@ -760,7 +761,11 @@ fn a_candidate_carrying_an_exam_canary_is_quarantined() {
     // The sovereign is asked to replace the item that leaked; only the petition names it.
     let open = yard.store.ledger().open_petitions().unwrap();
     assert_eq!(open.len(), 1);
-    assert!(open[0].question.contains(item), "{}", open[0].question);
+    assert!(
+        open[0].question.en().contains(item),
+        "{}",
+        open[0].question.en()
+    );
     assert!(
         yard.store
             .improvement(id)
@@ -994,7 +999,7 @@ fn a_crash_while_asking_to_replace_a_leaked_exam_item_leaves_one_petition() {
                 step.unwrap();
             }
             let petition = only_petition(&yard, &case);
-            assert!(petition.question.contains(item), "{case}");
+            assert!(petition.question.en().contains(item), "{case}");
             assert_eq!(
                 yard.store
                     .improvement(id)

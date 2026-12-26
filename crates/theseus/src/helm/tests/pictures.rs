@@ -257,10 +257,10 @@ fn asked_after_a_picture_that_never_was_it_says_so() {
     std::fs::remove_file(d.join("ledger.db")).unwrap_or(());
     let mut ask = || helm.trace("picture/1").unwrap().unwrap_err();
     assert_eq!(
-        ask(),
+        ask().en(),
         "nothing was said here yet, so there is no picture/1 here"
     );
     assert!(!d.join("ledger.db").exists(), "asking keeps nothing");
     ledger(d);
-    assert_eq!(ask(), "there is no picture/1 here");
+    assert_eq!(ask().en(), "there is no picture/1 here");
 }

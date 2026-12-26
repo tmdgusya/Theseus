@@ -9,10 +9,11 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use theseus_genesis::{
     Answer, Asks, Event, Genesis, Line, STARTER, Ship, Stage, asks, place, planks,
 };
+use theseus_lang::{Lang, Phrase};
 
 use crate::app::{CAST_OFF, Choice, Prompt, Speaker, Tui, View};
 use crate::connect::Typed;
-use crate::opener::{EARLIER, Opener, YES};
+use crate::opener::Opener;
 use crate::questions::agrees;
 pub(crate) use crate::questions::plain;
 use crate::talk::What;
@@ -29,50 +30,107 @@ const LEAVE: Duration = Duration::from_millis(900);
 /// How long a stream of dots is on its way, with the frame after it that clears the last one.
 const FLIGHT: Duration = Duration::from_millis(2600);
 
-const AGREE: &str = "Looks right, start";
-const SKIP: &str = "Skip";
-const AGAIN: &str = "Try again";
-const OVER: &str = "Start over";
-pub(crate) const CONNECT: &str = "Connect a model";
-/// The agreement while no model could take the work: it waits for one, and then goes on by itself.
-const CONNECT_FIRST: &str = "Looks right, connect a model and start";
-const TALK: &str = "None, just talking";
-/// What a line of the card can be told, once it is picked.
-const REWORD: &str = "Change the words";
-const WIDEN: &str = "Hold it for all work here from now on";
-const NARROW: &str = "Hold it for this goal only";
-const KEEP: &str = "Leave it as it is";
-/// The card, while what was said since has its place.
-const SHOW: &str = "Show the card";
-/// Words that may answer the question that is open, or may ask something.
-const MEANT: &str = "It is my answer";
-const ASKED: &str = "I am asking you";
+/// What can be picked about the first goal, or about the words that may be one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GoalPick {
+    /// The words that were typed are the goal.
+    Yes,
+    /// It is what was typed before them.
+    Earlier,
+    /// They were talk.
+    JustTalk,
+    Connect,
+    /// Words that may answer the question that is open are its answer.
+    Meant,
+    /// They ask something.
+    Asked,
+    /// One of the answers that stand under a question.
+    Suggested(Line, usize),
+    Skip,
+    Over,
+    /// A line of the card, to be told something.
+    Line(Line),
+    Agree,
+    /// The agreement while no model could take the work: it waits for one, and then goes on by
+    /// itself.
+    ConnectFirst,
+    /// The card, while what was said since has its place.
+    Show,
+    Reword,
+    Widen,
+    Narrow,
+    Keep,
+    /// Words typed on the card are for none of its lines.
+    NoLine,
+    Again,
+}
+
+impl GoalPick {
+    /// It takes the words above it, so that they must have been on the screen.
+    fn takes_words(self) -> bool {
+        use GoalPick::{Agree, ConnectFirst, Earlier, Meant, Yes};
+        matches!(self, Yes | Earlier | Agree | ConnectFirst | Meant)
+    }
+
+    fn agrees(self) -> bool {
+        matches!(self, GoalPick::Agree | GoalPick::ConnectFirst)
+    }
+
+    /// The words on its button.
+    fn word(self, g: Option<&Genesis>, lang: Lang) -> &'static str {
+        let t = &lang.first;
+        match self {
+            GoalPick::Yes => t.yes,
+            GoalPick::Earlier => t.earlier,
+            GoalPick::JustTalk => t.just_talk,
+            GoalPick::Connect => t.connect,
+            GoalPick::Meant => t.meant,
+            GoalPick::Asked => t.asked,
+            GoalPick::Suggested(q, i) => {
+                let own = g.map_or(&[][..], |g| suggestions(g, q));
+                own.get(i).map_or("", |say| say(lang))
+            }
+            GoalPick::Skip => t.skip,
+            GoalPick::Over => t.over,
+            GoalPick::Line(line) => g.map_or("", |g| g.question(line, lang)),
+            GoalPick::Agree => t.agree,
+            GoalPick::ConnectFirst => t.connect_first,
+            GoalPick::Show => t.show,
+            GoalPick::Reword => t.reword,
+            GoalPick::Widen => t.widen,
+            GoalPick::Narrow => t.narrow,
+            GoalPick::Keep => t.keep,
+            GoalPick::NoLine => t.no_line,
+            GoalPick::Again => t.again,
+        }
+    }
+
+    /// Somebody typed the words on its button, in whichever language.
+    fn is_named(self, g: Option<&Genesis>, text: &str) -> bool {
+        let text = plain(text);
+        let named = |lang: &Lang| plain(self.word(g, *lang)) == text;
+        Lang::ALL.iter().any(named)
+    }
+}
 
 /// Why a question is asked, for whoever asks back.
-fn reason(q: Line) -> &'static str {
+fn reason(q: Line, lang: Lang) -> &'static str {
     match q {
-        Line::Who => "Whoever it is for decides what \"good enough\" means.",
-        Line::Why => {
-            "I check every later step against this, so I can drop work that does not help."
-        }
-        Line::Rule => "I hold the work to it, and need not ask you about each small choice.",
+        Line::Who => lang.first.why_who,
+        Line::Why => lang.first.why_why,
+        Line::Rule => lang.first.why_rule,
         Line::Goal => "",
     }
 }
 
-fn suggestions(g: &Genesis, q: Line) -> &'static [&'static str] {
+/// The answers under a question.
+fn suggestions(g: &Genesis, q: Line) -> &'static [fn(Lang) -> &'static str] {
     match q {
-        Line::Who => &["Just me", "My team", "Other people"],
-        Line::Why => &["It saves time", "It earns money", "It makes somebody happy"],
+        Line::Who => &[|l| l.first.just_me, |l| l.first.my_team, |l| l.first.others],
+        Line::Why => &[|l| l.first.saves_time, |l| l.first.earns, |l| l.first.happy],
         // a goal from before was asked what wins
-        Line::Rule if g.project.is_none() => &[
-            "Easy to use, over doing more",
-            "Doing more, over easy to use",
-        ],
-        Line::Rule => &[
-            "Keep it short and simple",
-            "Leave what is there already as it is",
-        ],
+        Line::Rule if g.project.is_none() => &[|l| l.first.easy_wins, |l| l.first.more_wins],
+        Line::Rule => &[|l| l.first.simple, |l| l.first.as_is],
         Line::Goal => &[],
     }
 }
@@ -81,13 +139,13 @@ fn suggestions(g: &Genesis, q: Line) -> &'static [&'static str] {
 pub(crate) const CARD: [Line; 4] = [Line::Why, Line::Rule, Line::Who, Line::Goal];
 
 /// What a line is called on the card that was agreed to, where there is no room for the question.
-pub(crate) fn label(g: &Genesis, line: Line) -> &'static str {
+pub(crate) fn label(g: &Genesis, line: Line, lang: Lang) -> &'static str {
     match line {
-        Line::Why => "Why it matters",
-        Line::Rule if g.project.is_none() => "What wins",
-        Line::Rule => "What to keep to",
-        Line::Who => "Who it is for",
-        Line::Goal => "First goal",
+        Line::Why => lang.first.label_why,
+        Line::Rule if g.project.is_none() => lang.first.label_wins,
+        Line::Rule => lang.first.label_rule,
+        Line::Who => lang.first.label_who,
+        Line::Goal => lang.first.label_goal,
     }
 }
 
@@ -99,11 +157,11 @@ pub(crate) fn line(g: &Genesis, l: Line) -> Option<&str> {
 }
 
 /// What an answer on the card holds for; nothing for the goal itself or an open question.
-pub(crate) fn scope(g: &Genesis, l: Line) -> Option<&'static str> {
+pub(crate) fn scope(g: &Genesis, l: Line, lang: Lang) -> Option<&'static str> {
     g.answer_of(l)?;
     Some(match g.is_wide(l) {
-        true => "for all work here from now on",
-        false => "for this goal only",
+        true => lang.first.wide,
+        false => lang.first.narrow_only,
     })
 }
 
@@ -294,23 +352,20 @@ impl Tui {
         let world = self.world_root.display().to_string();
         let adrift = self.git.kept() && self.git.branch().is_none();
         let kept = match Ship::in_git(&self.world_root) {
-            true if adrift => {
-                "commit them to git, on no branch, for you have a single commit checked out"
-            }
-            true => "commit them to git, on the branch you are on",
-            false => "keep every earlier version of them there, with git",
+            true if adrift => self.lang.first.kept_adrift,
+            true => self.lang.first.kept_branch,
+            false => self.lang.first.kept_alone,
         };
         let [first, second] = place::WORLDS;
         let beside = self.world_root.with_file_name(first);
         let why = (self.world_root.ends_with(second))
             .then(|| place::room(&beside).err())
             .flatten();
-        let why = why.map_or_else(String::new, |why| format!(" ({first}/ {why})"));
-        format!(
-            "Once you agree, I write this as {} short pages in {}/{why} and {kept}. Then the work starts.",
-            planks(g).count(),
-            world.trim_end_matches('/'),
-        )
+        let why = why.map_or_else(String::new, |why| {
+            format!(" ({})", why.of(first, self.lang))
+        });
+        let (pages, world) = (planks(g).count(), world.trim_end_matches('/'));
+        self.lang.first.writes(pages, &world, &why, &kept)
     }
 
     /// Takes in where the first goal stands now.
@@ -404,10 +459,7 @@ impl Tui {
         f.g = g;
         f.tell(asides, last);
         if is == Stage::Yielded {
-            self.hear(Ok(
-                "You wrote your project's page yourself, so I follow that. What shall we work on?"
-                    .into(),
-            ));
+            self.hear(Ok(self.lang.first.yielded.into()));
         }
         self.dirty();
     }
@@ -449,8 +501,7 @@ impl Tui {
         self.chat.top = None;
         // after a step back from the first question it waits to be confirmed again
         if self.opener.is_none() {
-            let text =
-                "I dropped it, and nothing is saved in your project. Tell me your first goal.";
+            let text = self.lang.first.dropped;
             self.hear(Ok(text.into()));
         }
         self.dirty();
@@ -458,7 +509,7 @@ impl Tui {
 
     /// Esc leads back to what was on screen before.
     pub(crate) fn can_step_back(&self) -> bool {
-        self.goal_choices() != [AGAIN]
+        self.goal_choices() != [GoalPick::Again]
     }
 
     /// The question that waits for an answer, or the card for an agreement, is on screen.
@@ -468,38 +519,48 @@ impl Tui {
     }
 
     /// What can be picked now.
-    pub(crate) fn goal_choices(&self) -> Vec<&'static str> {
+    pub(crate) fn goal_choices(&self) -> Vec<GoalPick> {
         if self.opener.is_some() {
             return self.opener_choices();
         }
         let Some(f) = self.first_goal_open() else {
             return Vec::new();
         };
-        let lines = CARD.map(|l| f.g.question(l)).into_iter();
+        let lines = CARD.map(GoalPick::Line).into_iter();
         match (f.g.stage, f.g.asking()) {
-            (Stage::Asking, Some(_)) if f.doubt.is_some() => vec![MEANT, ASKED],
+            (Stage::Asking, Some(_)) if f.doubt.is_some() => vec![GoalPick::Meant, GoalPick::Asked],
             (Stage::Asking, Some(q)) => {
-                let own = suggestions(&f.g, q).iter().copied();
-                own.chain([SKIP, OVER]).collect()
+                let own = (0..suggestions(&f.g, q).len()).map(|i| GoalPick::Suggested(q, i));
+                own.chain([GoalPick::Skip, GoalPick::Over]).collect()
             }
-            (Stage::Card, _) if f.reworded.is_some() => lines.chain([TALK]).collect(),
-            (Stage::Card, _) if f.folded => vec![SHOW],
+            (Stage::Card, _) if f.reworded.is_some() => lines.chain([GoalPick::NoLine]).collect(),
+            (Stage::Card, _) if f.folded => vec![GoalPick::Show],
             (Stage::Card, _) if let Some(l) = f.on => {
-                let other = if f.g.is_wide(l) { NARROW } else { WIDEN };
-                vec![REWORD, other, KEEP]
+                let other = match f.g.is_wide(l) {
+                    true => GoalPick::Narrow,
+                    false => GoalPick::Widen,
+                };
+                vec![GoalPick::Reword, other, GoalPick::Keep]
             }
             // each line is a choice where it stands: picking it changes it
-            (Stage::Card, _) => {
-                let agree = match self.blocked() {
-                    Some(_) => CONNECT_FIRST,
-                    None => AGREE,
-                };
-                lines.chain([agree, OVER]).collect()
-            }
+            (Stage::Card, _) => lines.chain([self.agreement(), GoalPick::Over]).collect(),
             // agreed, and nobody is at it: what went wrong was said above
-            (Stage::Agreed, _) if self.bridge.at_sea() == 0 => vec![AGAIN],
+            (Stage::Agreed, _) if self.bridge.at_sea() == 0 => vec![GoalPick::Again],
             _ => Vec::new(),
         }
+    }
+
+    /// The pick that agrees to the card.
+    fn agreement(&self) -> GoalPick {
+        match self.blocked() {
+            Some(_) => GoalPick::ConnectFirst,
+            None => GoalPick::Agree,
+        }
+    }
+
+    /// The words on the button of `pick`.
+    pub(crate) fn goal_word(&self, pick: GoalPick) -> &'static str {
+        pick.word(self.first_goal.as_ref().map(|f| &f.g), self.lang)
     }
 
     /// What is asked about the first goal now, among the cards of the talk: another once anything
@@ -517,7 +578,6 @@ impl Tui {
 
     /// Whether what is picked takes the words above it, so that they must have been on the screen.
     pub(crate) fn pick_takes_words(&self) -> bool {
-        const TAKE: [&str; 5] = [YES, EARLIER, AGREE, CONNECT_FIRST, MEANT];
         let choices = self.goal_choices();
         if choices.is_empty() {
             return self.chat.pick.is_some_and(Choice::takes_words);
@@ -526,7 +586,7 @@ impl Tui {
             Some(o) => o.pick,
             None => self.first_goal.as_ref().and_then(|f| f.pick),
         };
-        pick.is_some_and(|i| TAKE.contains(&choices[i.min(choices.len() - 1)]))
+        pick.is_some_and(|i| choices[i.min(choices.len() - 1)].takes_words())
     }
 
     pub(crate) fn first_goal_hint(&self) -> Option<&'static str> {
@@ -535,21 +595,21 @@ impl Tui {
         }
         if let Some(o) = &self.opener {
             return Some(match o.offered {
-                true => "Type a message, or ↑ ↓ to choose",
-                false => "↑ ↓ to choose, or say it another way",
+                true => self.lang.first.type_or_choose,
+                false => self.lang.first.choose_or_reword,
             });
         }
         let f = self.first_goal.as_ref()?;
         match f.g.stage {
             _ if f.g.is_over() => None,
-            _ if f.holds() => Some("Type a message"),
-            Stage::Asking if f.doubt.is_some() => Some("↑ ↓ to choose, or say it another way"),
-            Stage::Asking => Some("↑ ↓ to choose, or type your own"),
-            Stage::Card if f.folded => Some("Enter shows the card again, or type a message"),
+            _ if f.holds() => Some(self.lang.first.type_message),
+            Stage::Asking if f.doubt.is_some() => Some(self.lang.first.choose_or_reword),
+            Stage::Asking => Some(self.lang.first.choose_or_own),
+            Stage::Card if f.folded => Some(self.lang.first.enter_shows),
             Stage::Card if f.on.is_some() || f.reworded.is_some() => {
-                Some("↑ ↓ to choose, or type a message")
+                Some(self.lang.first.choose_or_type)
             }
-            Stage::Card => Some("↑ a line to change it · ↓ to agree"),
+            Stage::Card => Some(self.lang.first.change_or_agree),
             _ => None,
         }
     }
@@ -558,16 +618,16 @@ impl Tui {
     fn first_goal_elsewhere(&self) -> Option<&'static str> {
         if let Some(o) = &self.opener {
             return Some(match o.offered {
-                true => "Type a message",
-                false => "A question waits for you in Chat",
+                true => self.lang.first.type_message,
+                false => self.lang.first.question_in_chat,
             });
         }
         let f = self.first_goal.as_ref()?;
         match f.g.stage {
             _ if f.g.is_over() => None,
-            _ if f.holds() => Some("Type a message"),
-            Stage::Asking => Some("A question waits for you in Chat"),
-            Stage::Card => Some("What I understood waits for you in Chat"),
+            _ if f.holds() => Some(self.lang.first.type_message),
+            Stage::Asking => Some(self.lang.first.question_in_chat),
+            Stage::Card => Some(self.lang.first.card_in_chat),
             _ => None,
         }
     }
@@ -611,16 +671,14 @@ impl Tui {
         };
         let last = choices.len() - 1;
         // on the card the arrows begin between its lines and the agreement
-        let agree = choices
-            .iter()
-            .position(|c| [AGREE, CONNECT_FIRST].contains(c));
+        let agree = choices.iter().position(|c| c.agrees());
         let (down, up) = agree.map_or((0, last), |i| (i, i - 1));
         self.chat.reveal = true;
         match (k.code, *pick) {
             (Down | Right, at) => *pick = Some(at.map_or(down, |i| (i + 1).min(last))),
             (Up | Left, at) => *pick = Some(at.map_or(up, |i| i.saturating_sub(1))),
-            (Enter, None) if choices == [SHOW] => self.choose_goal(SHOW),
-            (Enter, None) => self.notice = Some(("pick with ↑ ↓ first".into(), false)),
+            (Enter, None) if choices == [GoalPick::Show] => self.choose_goal(GoalPick::Show),
+            (Enter, None) => self.notice = Some((self.lang.first.pick_first.into(), false)),
             (Enter, Some(_)) if !seen => {}
             (Enter, Some(i)) if self.opener.is_some() => self.choose_opener(choices[i.min(last)]),
             (Enter, Some(i)) => self.choose_goal(choices[i.min(last)]),
@@ -647,7 +705,7 @@ impl Tui {
             return;
         }
         if f.folded {
-            return self.choose_goal(SHOW);
+            return self.choose_goal(GoalPick::Show);
         }
         if !f.g.is_open() {
             return self.card_changed();
@@ -667,10 +725,13 @@ impl Tui {
         else {
             return;
         };
-        let was = answer.text().unwrap_or(SKIP);
-        f.pick = choices.iter().position(|c| *c == was);
+        let was = |c: &GoalPick| match answer.text() {
+            Some(text) => matches!(c, GoalPick::Suggested(..)) && c.is_named(Some(&f.g), text),
+            None => *c == GoalPick::Skip,
+        };
+        f.pick = choices.iter().position(was);
         if f.pick.is_none() {
-            self.console.line = Typed::new(was.to_owned());
+            self.console.line = Typed::new(answer.text().unwrap_or_default().to_owned());
         }
     }
 
@@ -709,28 +770,28 @@ impl Tui {
         f.folded
     }
 
-    fn choose_goal(&mut self, choice: &'static str) {
+    fn choose_goal(&mut self, choice: GoalPick) {
         let now = self.so_far();
         let Some(f) = &mut self.first_goal else {
             return;
         };
         let event = match (choice, f.g.asking()) {
-            (SHOW, None) => {
+            (GoalPick::Show, _) => {
                 (f.read, f.folded, f.pick) = (now, false, None);
                 self.chat.top = None;
                 return;
             }
-            (ASKED, Some(q)) => {
+            (GoalPick::Asked, Some(q)) => {
                 let words = f.doubt.take().unwrap_or_default();
                 f.pick = None;
                 return self.ask_back(&words, q);
             }
-            (MEANT, Some(question)) => Event::Answered {
+            (GoalPick::Meant, Some(question)) => Event::Answered {
                 question,
                 text: f.doubt.take(),
             },
-            (AGREE, _) => Event::Agreed { card: f.shown },
-            (CONNECT_FIRST, _) => {
+            (GoalPick::Agree, _) => Event::Agreed { card: f.shown },
+            (GoalPick::ConnectFirst, _) => {
                 let card = f.shown;
                 self.connect_one();
                 if let Some(f) = &mut self.first_goal {
@@ -738,45 +799,45 @@ impl Tui {
                 }
                 return;
             }
-            (OVER, _) => Event::StartedOver,
-            (TALK, _) => {
+            (GoalPick::Over, _) => Event::StartedOver,
+            (GoalPick::NoLine, _) => {
                 let words = f.reworded.take().unwrap_or_default();
                 f.pick = None;
                 if self.blocked().is_none() {
                     self.talk_of(&words);
                     return;
                 }
-                self.aside(Speaker::You, words);
+                self.aside(Speaker::You, words.into());
                 return self.hear(Ok(self.how_to_agree()));
             }
-            (AGAIN, _) => {
+            (GoalPick::Again, _) => {
                 f.pick = None;
                 let reply = self.submits("/genesis");
                 return self.hear(reply);
             }
-            (SKIP, Some(question)) => Event::Answered {
+            (GoalPick::Skip, Some(question)) => Event::Answered {
                 question,
                 text: None,
             },
-            (text, Some(question)) => Event::Answered {
-                question,
-                text: Some(text.into()),
-            },
-            (KEEP, None) => return self.step_back(),
-            (choice @ (WIDEN | NARROW), None) => {
+            (GoalPick::Suggested(..), Some(question)) => {
+                let text = choice.word(Some(&f.g), self.lang);
+                Event::Answered {
+                    question,
+                    text: Some(text.into()),
+                }
+            }
+            (GoalPick::Keep, None) => return self.step_back(),
+            (GoalPick::Widen | GoalPick::Narrow, None) => {
                 let Some(line) = f.on.take() else { return };
-                let everywhere = choice == WIDEN;
+                let everywhere = choice == GoalPick::Widen;
                 Event::Held { line, everywhere }
             }
-            (REWORD, None) => {
+            (GoalPick::Reword, None) => {
                 let Some(line) = f.on.take() else { return };
                 f.pick = None;
                 return self.ask(Prompt::Change(line), None);
             }
-            (text, None) => {
-                let Some(line) = CARD.into_iter().find(|l| f.g.question(*l) == text) else {
-                    return;
-                };
+            (GoalPick::Line(line), None) => {
                 // what was typed goes into the box, to be trimmed to what the line shall say
                 if let Some(words) = f.reworded.take() {
                     f.pick = None;
@@ -788,6 +849,7 @@ impl Tui {
                 (f.on, f.pick) = (Some(line), Some(0));
                 return;
             }
+            _ => return,
         };
         self.tell(event);
     }
@@ -805,20 +867,18 @@ impl Tui {
             self.talk_of(words);
             return;
         }
-        self.aside(Speaker::You, words.to_owned());
-        self.hear(Ok(format!("{} You can also skip it.", reason(q))));
+        self.aside(Speaker::You, words.into());
+        self.hear(Ok(Phrase::with(|l| l.first.can_skip(&reason(q, l)))));
         self.chat.top = None;
     }
 
-    fn how_to_agree(&self) -> String {
-        let agree = match self.blocked() {
-            Some(_) => CONNECT_FIRST,
-            None => AGREE,
-        };
-        format!(
-            "Nothing is saved yet. Pick “{agree}” to agree, a line to change it, or “{OVER}” to \
-             drop it."
-        )
+    fn how_to_agree(&self) -> Phrase {
+        let agree = self.agreement();
+        let word = |pick: GoalPick, lang| pick.word(None, lang);
+        Phrase::with(|l| {
+            l.first
+                .how_to_agree(&word(agree, l), &word(GoalPick::Over, l))
+        })
     }
 
     /// `/models` closed. The agreement that waited for a model goes on, if there is one now.
@@ -835,25 +895,33 @@ impl Tui {
     /// Typed words that name a choice which decides nothing for good do what it does. An
     /// agreement is never typed.
     pub(crate) fn names_a_choice(&mut self, text: &str) -> bool {
-        let says = |choice: &str| plain(text) == plain(choice);
+        let g = self.first_goal.as_ref().map(|f| &f.g);
+        let says = |choice: GoalPick| choice.is_named(g, text);
         let choices = self.goal_choices();
-        if self.blocked().is_some() && says(CONNECT) {
+        // an agreement is no such choice, nor is an answer
+        let simple = |c: &GoalPick| {
+            use GoalPick::{Asked, Keep, Meant, Narrow, Over, Reword, Show, Skip, Widen};
+            matches!(
+                c,
+                Skip | Over | Show | Widen | Narrow | Keep | Reword | Meant | Asked
+            )
+        };
+        if self.blocked().is_some() && says(GoalPick::Connect) {
             self.clear_box();
             self.connect_one();
-        } else if let Some(choice) = [SKIP, OVER, SHOW, WIDEN, NARROW, KEEP, REWORD, MEANT, ASKED]
-            .into_iter()
-            .find(|c| says(c) && choices.contains(c))
-        {
+        } else if let Some(choice) = choices.iter().copied().find(|c| simple(c) && says(*c)) {
             self.clear_box();
             self.choose_goal(choice);
         } else if agrees(text) && !choices.is_empty() && !self.asks_first_goal() {
             self.clear_box();
-            let agree = |c: &&&str| [AGREE, CONNECT_FIRST].contains(*c);
-            let how = match choices.iter().find(agree) {
-                Some(choice) => format!("Pick “{choice}”: words alone decide nothing"),
-                None if choices == [SHOW] => return self.names_a_choice(SHOW),
-                None if self.opener.is_none() => "Pick one of these with ↑ ↓".into(),
-                None => format!("Pick “{}”: words alone decide nothing", choices[0]),
+            let how = match choices.iter().find(|c| c.agrees()) {
+                Some(choice) => self.lang.first.pick_this(&self.goal_word(*choice)),
+                None if choices == [GoalPick::Show] => {
+                    self.choose_goal(GoalPick::Show);
+                    return true;
+                }
+                None if self.opener.is_none() => self.lang.first.pick_one.into(),
+                None => self.lang.first.pick_this(&self.goal_word(choices[0])),
             };
             self.notice = Some((how, false));
         } else {
@@ -903,7 +971,7 @@ impl Tui {
         // the sovereign typed on: what was asked back about was neither
         let earlier = self.first_goal.as_mut().and_then(|f| f.doubt.take());
         if let Some(earlier) = earlier {
-            self.aside(Speaker::You, earlier);
+            self.aside(Speaker::You, earlier.into());
         }
         if elsewhere && asks(text) != Asks::Yes && self.answers_unseen(text) {
             return true;
@@ -939,12 +1007,10 @@ impl Tui {
                 });
                 return true;
             }
-            (Stage::Asking, Some(q)) => format!("{} You can also skip it.", reason(q)),
+            (Stage::Asking, Some(q)) => Phrase::with(|l| l.first.can_skip(&reason(q, l))),
             (Stage::Card, _) if asks => {
-                format!(
-                    "These lines guide every choice I make. {}",
-                    self.how_to_agree()
-                )
+                let how = self.how_to_agree();
+                Phrase::with(|l| l.first.guide(&how.is(l)))
             }
             (Stage::Card, _) => {
                 // the sovereign typed on: what came back before was talk
@@ -952,12 +1018,12 @@ impl Tui {
                 (f.pick, f.on, f.folded) = (None, None, false);
                 self.clear_box();
                 if let Some(earlier) = earlier {
-                    self.aside(Speaker::You, earlier);
+                    self.aside(Speaker::You, earlier.into());
                 }
                 self.chat.top = None;
                 return true;
             }
-            _ => "I am writing down what we agreed on. Tell me again in a moment.".into(),
+            _ => Phrase::of(|l| l.first.writing),
         };
         self.clear_box();
         self.aside(Speaker::You, text.into());
@@ -981,7 +1047,9 @@ impl Tui {
         self.clear_box();
         self.chat.top = None;
         self.notice = Some((
-            format!("Your words wait under the question · Enter picks “{MEANT}”"),
+            self.lang
+                .first
+                .under_question(&self.goal_word(GoalPick::Meant)),
             false,
         ));
         true

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use theseus_canon::{Approver, Author, Bundle, Canon, Change, Concept, ConceptId, Verifier, Vouch};
+use theseus_lang::Phrase;
 use theseus_ledger::{CONVERSATION, Ledger, TaskId, TaskStatus};
 
 use crate::machine::{Found, Genesis, Line, Plank, World, planks};
@@ -130,10 +131,9 @@ impl Ship {
             self.git(&["init", "--quiet"])?;
             identify(&self.world);
         } else if self.git(&["check-ignore", "--quiet", WORLD]).is_ok() {
-            return Err(Error::Other(format!(
-                "git ignores {}, and the World is kept in git",
-                self.world.join(WORLD).display()
-            )));
+            let page = self.world.join(WORLD);
+            let why = Phrase::of(|l| l.first.e_ignored(&page.display()));
+            return Err(Error::Told(why));
         }
         Ok(())
     }

@@ -12,7 +12,7 @@ use theseus_host::ledger::{
 
 use super::*;
 use crate::budget;
-use crate::config::Config;
+use crate::config::{Config, Found};
 
 /// A script that sleeps in a grandchild the first time and is done the second. The process it
 /// waits for is in the file `pid`.
@@ -58,7 +58,10 @@ fn work_is_stopped_with_everything_it_started_and_not_taken_up_again() {
     );
 
     let said = helm.submit("/stop task/2").unwrap();
-    assert_eq!(said, "Stopping “Sort the notes”. What it did so far stays.");
+    assert_eq!(
+        said.en(),
+        "Stopping “Sort the notes”. What it did so far stays."
+    );
     quiet(&helm);
     assert!(gone(&d.join("pid")), "the grandchild went too");
     let l = ledger(d);
@@ -75,19 +78,21 @@ fn work_is_stopped_with_everything_it_started_and_not_taken_up_again() {
     assert_eq!(runs[0].stop.as_ref().unwrap()["reason"], "aborted");
 
     let again = helm.submit("/stop 2").unwrap_err();
-    assert_eq!(again, "“Sort the notes” is stopped already");
+    assert_eq!(again.en(), "“Sort the notes” is stopped already");
     assert!(
         helm.submit("/resume")
             .unwrap()
+            .en()
             .starts_with("Nothing was cut off")
     );
     assert!(
         helm.submit("/resume task/2")
             .unwrap_err()
+            .en()
             .contains("has ended")
     );
     helm.submit("/dispatch").unwrap();
-    assert!(news(&mut helm).unwrap().contains("No work is ready"));
+    assert!(news(&mut helm).unwrap().en().contains("No work is ready"));
     assert_eq!(ledger(d).runs_of(TaskId(2)).unwrap().len(), 1);
 }
 
@@ -104,7 +109,7 @@ fn work_that_waits_for_an_answer_is_stopped_and_its_question_closed() {
     helm.submit("/task Sort the notes").unwrap();
     quiet(&helm);
     assert_eq!(
-        helm.submit("/stop task/2").unwrap(),
+        helm.submit("/stop task/2").unwrap().en(),
         "“Sort the notes” is stopped."
     );
     let l = ledger(d);
@@ -130,13 +135,13 @@ fn stopping_a_task_stops_the_parts_nobody_was_sent_to_yet() {
     assert_eq!(status(d, 2), TaskStatus::Active, "it waits for its part");
     let said = helm.submit("/stop task/2").unwrap();
     assert_eq!(
-        said,
+        said.en(),
         "“Sort the notes” is stopped. With it: “Sort the east shelf”."
     );
     assert_eq!(status(d, 3), TaskStatus::Blocked, "it never started");
     assert_eq!(status(d, 2), TaskStatus::Blocked, "its own part was done");
     helm.submit("/dispatch").unwrap();
-    assert!(news(&mut helm).unwrap().contains("No work is ready"));
+    assert!(news(&mut helm).unwrap().en().contains("No work is ready"));
     assert!(ledger(d).runs_of(TaskId(3)).unwrap().is_empty());
 }
 
@@ -158,12 +163,15 @@ fn stop_all_stops_the_crews_of_a_dispatch_and_sends_nobody_after_them() {
     );
     let mut helm = helm(d, Some(parent), Mode::Auto);
     assert_eq!(
-        helm.submit("/stop all").unwrap_err(),
+        helm.submit("/stop all").unwrap_err().en(),
         "nothing has been started here yet; tell me what you want done"
     );
     helm.submit("/task Sort the notes").unwrap();
     quiet(&helm);
-    assert_eq!(helm.submit("/stop all").unwrap(), "No work is under way.");
+    assert_eq!(
+        helm.submit("/stop all").unwrap().en(),
+        "No work is under way."
+    );
     helm.submit("/dispatch").unwrap();
     let pids = || -> Vec<PathBuf> {
         std::fs::read_dir(d)
@@ -176,7 +184,7 @@ fn stop_all_stops_the_crews_of_a_dispatch_and_sends_nobody_after_them() {
     until("two crews work, as many as may", || pids().len() == 2);
     let said = helm.submit("/stop all").unwrap();
     assert_eq!(
-        said,
+        said.en(),
         "Stopping “Shelf one” and “Shelf two”. What was done so far stays. “Shelf three” had not started: it waits until you start it."
     );
     news(&mut helm).unwrap();
@@ -234,18 +242,21 @@ fn cut_off_work_goes_on_when_the_bridge_opens_whatever_the_mode() {
         thread::sleep(Duration::from_millis(100));
         assert_eq!((second.at_sea(), second.news()), (0, vec![]), "{mode}");
         let nothing = second.submit("/resume").unwrap();
-        assert!(nothing.starts_with("Nothing was cut off"), "{nothing}");
+        assert!(
+            nothing.en().starts_with("Nothing was cut off"),
+            "{nothing:?}"
+        );
         let why = second.submit("/resume task/1").unwrap_err();
-        assert!(why.contains("is under way already"), "{why}");
+        assert!(why.en().contains("is under way already"), "{why:?}");
         drop((theirs, second));
 
         let mut helm = helm(d, None, mode).take_up();
         assert_eq!(
-            news(&mut helm).unwrap(),
+            news(&mut helm).unwrap().en(),
             "“Sort the notes” was cut off when Theseus last closed. It goes on from where it stopped."
         );
         let home = news(&mut helm).unwrap();
-        assert!(home.contains("is done: sorted"), "{home}");
+        assert!(home.en().contains("is done: sorted"), "{home:?}");
         quiet(&helm);
         assert_eq!(helm.news(), [], "said once");
         assert_eq!(status(d, 1), TaskStatus::Done);
@@ -268,7 +279,7 @@ fn work_that_had_ended_when_the_process_died_is_not_stopped_and_says_so_on_openi
     let mut first = helm(d, None, Mode::Pilot);
     assert_eq!(status(d, 1), TaskStatus::Active);
     let why = first.submit("/stop task/1").unwrap_err();
-    assert_eq!(why, "“Sort the notes” has ended already");
+    assert_eq!(why.en(), "“Sort the notes” has ended already");
     assert!(!l.is_stopped(TaskId(1)).unwrap());
     let _opened = helm(d, None, Mode::Pilot).take_up();
     assert_eq!(status(d, 1), TaskStatus::Done);
@@ -287,11 +298,14 @@ fn a_stop_reaches_another_process_and_is_seen_to_its_end() {
     let mut ours = helm(d, None, Mode::Pilot);
     let listed = ours.submit("/stop").unwrap_err();
     assert_eq!(
-        listed,
+        listed.en(),
         "I am not answering anything now. /stop task/1 stops “Sort the notes”."
     );
     let said = ours.submit("/stop task/1").unwrap();
-    assert_eq!(said, "Stopping “Sort the notes”. What it did so far stays.");
+    assert_eq!(
+        said.en(),
+        "Stopping “Sort the notes”. What it did so far stays."
+    );
     until("their crew heard it", || status(d, 1) == TaskStatus::Failed);
     quiet(&theirs);
     assert!(gone(&d.join("pid")));
@@ -345,7 +359,7 @@ fn stopped_work_is_told_in_the_conversation_and_can_be_tried_again_once() {
         (TalkKind::Ended, Some("stopped"), Some(offered))
     );
 
-    assert_eq!(helm.submit("/again task/2").unwrap(), "");
+    assert_eq!(helm.submit("/again task/2").unwrap().en(), "");
     quiet(&helm);
     let l = ledger(d);
     assert_eq!(l.tries(TaskId(3)).unwrap(), Some(offered));
@@ -365,29 +379,35 @@ fn budget_and_crew_answer_before_anything_is_started_and_write_nothing() {
     let d = dir.path();
     let mut helm = helm(d, None, Mode::Pilot).limits(Ok(Limits {
         budgets: Default::default(),
-        source: "config.toml".into(),
+        source: Found::In(vec!["config.toml".into()]),
         dream: Default::default(),
     }));
     let said = helm.submit("/budget").unwrap();
     assert!(
-        said.starts_with("Spent today: nothing\n") && said.contains("  a day: none\n"),
-        "{said}"
+        said.en().starts_with("Spent today: nothing\n") && said.en().contains("  a day: none\n"),
+        "{said:?}"
     );
-    assert!(said.lines().all(|l| l.chars().count() <= 60), "{said}");
+    assert!(
+        said.en().lines().all(|l| l.chars().count() <= 60),
+        "{said:?}"
+    );
     let all = helm.submit("/crew").unwrap();
     assert!(
-        all.contains("scout · ") && all.contains("mock:crew.json"),
-        "{all}"
+        all.en().contains("scout · ") && all.en().contains("mock:crew.json"),
+        "{all:?}"
     );
     assert!(
-        all.contains("  may read files, change files, run commands, ask you")
-            || all.contains("may read files, change files, run commands"),
-        "{all}"
+        all.en()
+            .contains("  may read files, change files, run commands, ask you")
+            || all
+                .en()
+                .contains("may read files, change files, run commands"),
+        "{all:?}"
     );
     let one = helm.submit("/crew scout").unwrap();
     assert!(
-        one.starts_with("scout · ") && !one.contains("shipwright"),
-        "{one}"
+        one.en().starts_with("scout · ") && !one.en().contains("shipwright"),
+        "{one:?}"
     );
     assert!(helm.submit("/crew nobody").is_err());
     assert!(!d.join("ledger.db").exists(), "looking creates no ledger");
@@ -410,7 +430,7 @@ fn the_limit_of_a_day_is_picked_here_and_outlives_the_bridge() {
         std::fs::write(&config.path, text).unwrap();
     };
     write(9_000);
-    let mut helm = helm(d, None, Mode::Yolo).limits(Limits::read(&config));
+    let mut helm = helm(d, None, Mode::Yolo).limits(Limits::read(&config).map_err(Wrong::from));
     helm.submit("dont spend more than 2 dollars a day").unwrap();
     quiet(&helm);
     let l = ledger(d);
@@ -422,18 +442,22 @@ fn the_limit_of_a_day_is_picked_here_and_outlives_the_bridge() {
         "yolo picks nothing"
     );
     let card = card(&l);
-    assert_eq!(card.options[0].says, "Spend at most $2.00 a day");
+    assert_eq!(card.options[0].says.en(), "Spend at most $2.00 a day");
     // the same clock as the line on top of the screen
     let until = format!("until {}, when", theseus_host::bridge::day_begins());
     let note = &card.options[0].note;
-    assert!(note.contains(&until) && !note.contains("UTC"), "{note}");
+    assert!(
+        note.en().contains(&until) && !note.en().contains("UTC"),
+        "{note:?}"
+    );
     helm.choose(card.id, Some(0)).unwrap();
     assert_eq!((day().cost, day().tokens), (Some(2.0), Some(9_000)));
-    assert_eq!(helm.moot("/budget day 2").unwrap(), "it is so already");
+    assert_eq!(helm.moot("/budget day 2").unwrap().en(), "it is so already");
     let said = helm.submit("/budget").unwrap();
     assert!(
-        said.contains("a day: 9,000 tokens or $2.00\n") && said.contains("You set the limit"),
-        "{said}"
+        said.en().contains("a day: 9,000 tokens or $2.00\n")
+            && said.en().contains("You set the limit"),
+        "{said:?}"
     );
     // the next start reads the same configuration again
     budget::apply(&l, &config).unwrap();
@@ -515,7 +539,7 @@ fn what_is_stopped_from_a_card_stays_stopped_in_yolo() {
     answered(&helm);
     let l = ledger(d);
     let stop = card(&l);
-    assert_eq!(stop.options[0].says, "Stop “Sort the notes”");
+    assert_eq!(stop.options[0].says.en(), "Stop “Sort the notes”");
     assert_eq!(status(d, 2), TaskStatus::Active, "yolo picks nothing");
     assert!(!gone(&d.join("pid")));
     assert_eq!(helm.moot("/stop task/2"), None);
@@ -524,13 +548,16 @@ fn what_is_stopped_from_a_card_stays_stopped_in_yolo() {
     quiet(&helm);
     assert!(gone(&d.join("pid")));
     assert_eq!(status(d, 2), TaskStatus::Failed);
-    assert_eq!(helm.moot("/stop task/2").unwrap(), "it is stopped already");
+    assert_eq!(
+        helm.moot("/stop task/2").unwrap().en(),
+        "it is stopped already"
+    );
     assert_eq!(
         helm.moot("/stop all"),
         None,
         "yolo would start what is offered next"
     );
-    assert_eq!(helm.moot("/resume").unwrap(), "nothing was cut off");
+    assert_eq!(helm.moot("/resume").unwrap().en(), "nothing was cut off");
 
     // whatever wakes yolo or a dispatcher now finds nothing to start
     helm.ctx.yolo(true);
@@ -548,7 +575,7 @@ fn what_is_stopped_from_a_card_stays_stopped_in_yolo() {
     quiet(&helm);
     assert_eq!(status(d, 3), TaskStatus::Done);
     assert_eq!(
-        helm.moot("/again task/2").unwrap(),
+        helm.moot("/again task/2").unwrap().en(),
         "it was tried again already"
     );
 }
@@ -578,7 +605,7 @@ fn stopping_all_work_in_yolo_leaves_yolo() {
     let order = helm.ctx.orders.autonomy.order().unwrap();
     let said = helm.submit("/stop all").unwrap();
     assert_eq!(
-        said,
+        said.en(),
         "Stopping “Sort the notes”. What was done so far stays. This is pilot mode now, so that nothing I offer starts by itself."
     );
     quiet(&helm);
@@ -792,8 +819,8 @@ fn a_cut_off_dispatch_goes_on_with_what_waited_for_it() {
         until("they are back", || {
             (2..=4).all(|t| status(d, t) == TaskStatus::Done)
         });
-        let heard: Vec<String> = helm.news().into_iter().map(Result::unwrap).collect();
-        assert!(heard.iter().any(|n| n == THREE_CUT), "{heard:?}");
+        let heard: Vec<Phrase> = helm.news().into_iter().map(Result::unwrap).collect();
+        assert!(heard.iter().any(|n| n.en() == THREE_CUT), "{heard:?}");
         if mode == Mode::Ask {
             quiet(&helm);
             assert_eq!(out(d), [2, 3, 4]);
@@ -817,18 +844,20 @@ fn what_a_standing_order_sent_goes_on_without_it_and_no_more() {
     yolo.record(&d.join("ledger.db")).unwrap();
     cut_off_dispatch(d, yolo.order());
     let mut helm = helm(d, None, Mode::Pilot).take_up();
-    assert_eq!(news(&mut helm).unwrap(), THREE_CUT);
+    assert_eq!(news(&mut helm).unwrap().en(), THREE_CUT);
     until("two crews are out, as many as may", || out(d).len() == 2);
     thread::sleep(Duration::from_millis(300));
     assert_eq!(out(d).len(), 2);
     let waits = helm.refused();
     let why = "it goes on when another crew is back";
-    assert_eq!(waits.into_values().collect::<Vec<_>>(), [why]);
+    let waits: Vec<Phrase> = waits.into_values().collect();
+    assert_eq!(waits.len(), 1);
+    assert_eq!(waits[0].en(), why);
     let third = TaskId([2, 3, 4].into_iter().find(|t| !out(d).contains(t)).unwrap());
     let twice = helm.submit(&format!("/resume {third}")).unwrap_err();
     assert!(
-        twice.ends_with("goes on when another crew is back"),
-        "{twice}"
+        twice.en().ends_with("goes on when another crew is back"),
+        "{twice:?}"
     );
     std::fs::write(d.join("go"), "").unwrap();
     quiet(&helm);

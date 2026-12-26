@@ -3,6 +3,7 @@
 //! for what stands in the way.
 
 use theseus_canon::{Change, ConceptId, DiffLine};
+
 use theseus_ledger::{
     ALTERED, Base, Inscription, Origin, Proposal, ProposalAuthor, ProposalId, Ref, Verdict,
     revealed,
@@ -12,7 +13,7 @@ use super::chat::{Said, bare};
 use super::*;
 use crate::app::Choice;
 use crate::header::{Fact, facts, parts};
-use crate::proposals::{Pick, change};
+use crate::proposals::{Pick, change, pick_word};
 use crate::reader::Entry;
 
 /// Most rows a card takes: the pane has the whole of it.
@@ -35,12 +36,13 @@ impl Tui {
         };
         let known = was.or_else(now);
         let known = known.as_deref();
-        let (verb, title) = match p.op() {
-            "create" => ("Add", p.title()),
-            "deprecate" => ("Retire", known),
-            _ => ("Change", known),
-        };
-        format!("{verb} “{}”", title.unwrap_or(&p.target))
+        let t = &self.lang.change;
+        let named = |title: Option<&str>| title.unwrap_or(&p.target).to_owned();
+        match p.op() {
+            "create" => t.add(&named(p.title())),
+            "deprecate" => t.retire(&named(known)),
+            _ => t.change(&named(known)),
+        }
     }
 
     /// What the box calls the change it is about.
@@ -54,21 +56,21 @@ impl Tui {
     pub(super) fn change_card(&self, out: &mut Vec<Said>, p: &Proposal, w: usize, s: Sty) {
         let mut known = vec![md::flat(&p.rationale)];
         if self.writing(p.id) {
-            known.push("You approved it. It is being written into the World".into());
+            known.push(self.lang.change.being_written.into());
         } else if p.decision.is_some() {
-            known.push("You approved it, but it is not in the World yet".into());
+            known.push(self.lang.change.not_in_yet.into());
         } else if p.sovereign {
-            known.push("Only you can change this".into());
+            known.push(self.lang.change.only_you.into());
         }
         let writing = self.writing(p.id);
         let all = self.snap.proposals.iter();
         match all.filter(|o| o.id != p.id && !self.writing(o.id)).count() {
             0 => {}
-            1 => known.push("1 more change waits".into()),
-            n => known.push(format!("{n} more changes wait")),
+            n => known.push(self.lang.change.more_wait(n)),
         }
-        let choices = [(Pick::Open, "Read it"), (Pick::Talk, "Talk it over")]
-            .map(|(pick, word)| (Choice::Change(p.id, pick), word.to_owned()));
+        let choices = [Pick::Open, Pick::Talk];
+        let word = |pick| pick_word(pick, self.lang).to_owned();
+        let choices = choices.map(|pick| (Choice::Change(p.id, pick), word(pick)));
         let head = self.proposal_title(p);
         let knot = if writing {
             span("◆", s.dim)
@@ -95,8 +97,8 @@ impl Tui {
                 .map_or_else(|| " ".to_owned(), String::from);
             let writing = self.writing(p.id);
             let whose = match p.sovereign {
-                _ if writing => "Being written into the World · ",
-                true => "Only you decide · ",
+                _ if writing => self.lang.change.tag_written,
+                true => self.lang.change.tag_only_you,
                 false => "",
             };
             let text = format!(
@@ -138,8 +140,8 @@ impl Tui {
         let mut out = Vec::new();
         if let Some(why) = self.rejecting(p.id) {
             let ask = match why {
-                "" => "Reject it, without a reason? It is final.".to_owned(),
-                why => format!("Reject it, because “{why}”? It is final."),
+                "" => self.lang.change.reject_bare.to_owned(),
+                why => self.lang.change.reject_because(&why),
             };
             let mut rows = wrap(&ask, w.saturating_sub(3));
             if rows.len() > CARD {
@@ -176,18 +178,19 @@ impl Tui {
                 .as_ref()
                 .is_some_and(|d| d.verdict == Verdict::Rejected);
             let (glyph, text) = match &p.inscription {
-                _ if rejected => ("✓", format!("rejected · {title}")),
+                _ if rejected => ("✓", self.lang.change.was_rejected(&title)),
                 Some((Inscription::Applied { .. }, _)) => {
                     let but = if self.altered(&p) {
-                        " · not word for word: a git hook or filter changed it"
+                        self.lang.change.altered
                     } else {
                         ""
                     };
-                    ("✓", format!("in the World{but} · {title}"))
+                    ("✓", self.lang.change.is_in(&but, &title))
                 }
-                Some((Inscription::Refused(why), _)) => {
-                    ("✗", format!("not applied: {why} · {title}"))
-                }
+                Some((Inscription::Refused(why), _)) => (
+                    "✗",
+                    self.lang.change.not_applied(&why.is(self.lang), &title),
+                ),
                 _ => continue,
             };
             for (k, part) in wrap(&text, w.saturating_sub(3)).into_iter().enumerate() {
@@ -261,8 +264,8 @@ impl Tui {
         }
         if h < height {
             let (more, key) = match last - at {
-                0 => (" ↑ all read · ".to_owned(), "PgUp "),
-                n => (format!(" ↓ {n} more · "), "PgDn "),
+                0 => (self.lang.change.all_read.to_owned(), "PgUp "),
+                n => (self.lang.change.more_below(n), "PgDn "),
             };
             let more = Line::from(vec![span(more, s.dim), span(key, s.bold)]);
             let mw = (more.width() as u16).min(area.width);
@@ -280,13 +283,10 @@ impl Tui {
         say(&self.proposal_title(p), s.bold);
         say(&p.target, s.dim);
         if let Some(Change::Deprecate { superseded_by, .. }) = change(p) {
-            say(&format!("replaced by {superseded_by}"), s.dim);
+            say(&self.lang.change.replaced_by(&superseded_by), s.dim);
         }
         if p.sovereign {
-            say(
-                "The project stands on this, and only you can change it",
-                s.bold,
-            );
+            say(self.lang.change.stands_on_it, s.bold);
         }
         out.push(Line::default());
         out.extend(md::lines(&revealed(&p.rationale), s.base, w, s));
@@ -297,26 +297,14 @@ impl Tui {
         };
         say(&self.proposer(p), s.dim);
         if self.writing(p.id) {
-            say(
-                "You approved it, and it is being written into the World. The hooks of its git may take a while.",
-                s.bold,
-            );
+            say(self.lang.change.writing, s.bold);
         } else if let Some((Inscription::Failed(why), _)) = &p.inscription {
-            say(
-                &format!("✗ Approved, but not in the World yet: {why}"),
-                s.red,
-            );
+            say(&self.lang.change.failed(&why.is(self.lang)), s.red);
         }
         if p.baseless() {
-            say(
-                "It is from before Theseus kept the text a change was made against, so nobody can tell whether the file changed since. It can only be rejected; have it proposed again.",
-                s.bold,
-            );
+            say(self.lang.change.baseless, s.bold);
         } else if self.is_stale(p) && !self.writing(p.id) {
-            say(
-                "The file changed after this was proposed, so approving it will be refused. Reject it, and ask for it again.",
-                s.bold,
-            );
+            say(self.lang.change.stale, s.bold);
         }
         out
     }
@@ -327,14 +315,14 @@ impl Tui {
         let task = self.snap.exec_task.get(&p.execution);
         let task = task.and_then(|t| self.snap.task(*t));
         match p.author {
-            ProposalAuthor::Human => "You asked for this".into(),
-            ProposalAuthor::Captain => "Theseus proposed this in your talk".into(),
+            ProposalAuthor::Human => self.lang.change.by_you.into(),
+            ProposalAuthor::Captain => self.lang.change.by_theseus.into(),
             ProposalAuthor::Crew if exec.is_some_and(|e| e.origin == Origin::Dream) => {
-                "Theseus thought of this while you were away".into()
+                self.lang.change.by_dream.into()
             }
             ProposalAuthor::Crew => match task {
-                Some(t) => format!("The crew at work on “{}” proposed this", t.title),
-                None => "A crew proposed this".into(),
+                Some(t) => self.lang.change.by_crew_at(&t.title),
+                None => self.lang.change.by_crew.into(),
             },
         }
     }
@@ -342,12 +330,12 @@ impl Tui {
     /// What `header` of the page a change is about says, on one line for each thing; `None`: it
     /// cannot be told in words.
     fn header_facts(&self, p: &Proposal, header: &str) -> Option<Vec<Fact>> {
-        facts(&self.bundle, &p.target, header)
+        facts(&self.bundle, &p.target, header, self.lang)
     }
 
     fn proposal_diff(&self, p: &Proposal, w: usize, s: Sty) -> Vec<Line<'static>> {
         let Some(change) = change(p) else {
-            return vec![Line::from(span("the change cannot be read", s.red))];
+            return vec![Line::from(span(self.lang.change.unreadable, s.red))];
         };
         // without a base, the file as it is now is the nearest thing to compare with
         let base = match &p.base {
@@ -366,7 +354,7 @@ impl Tui {
         }
         let texts = theseus_canon::diff(&was, &now);
         let whole = if base.is_empty() {
-            " · a new file"
+            self.lang.change.new_file
         } else {
             ""
         };
@@ -391,14 +379,14 @@ impl Tui {
                 };
                 (facts_was, facts_now) = (lines(was), lines(now));
                 if !base.is_empty() && facts_was == facts_now && head_was != head_now {
-                    usual = "It is written differently, and says the same. Why shows how.".into();
+                    usual = self.lang.change.same_said.into();
                 }
                 let mut differs = theseus_canon::diff(&facts_was, &facts_now);
                 differs.retain(|l| matches!(l, DiffLine::New(_) | DiffLine::Gone(_)));
-                ("About the page", differs)
+                (self.lang.change.about_page, differs)
             }
             None => (
-                "Its header, which I cannot put in words",
+                self.lang.change.its_header,
                 theseus_canon::diff(&raw_was, &raw_now),
             ),
         };
@@ -406,7 +394,7 @@ impl Tui {
         let (more, less) = theseus_canon::tally(&about);
         let (come, go) = (come + more, go + less);
         let mut out = vec![Line::from(vec![
-            span("What changes ", s.bold),
+            span(self.lang.change.what_changes, s.bold),
             span(format!("+{come} -{go}{whole}"), s.dim),
         ])];
         out.extend(diff_rows(&texts, w, s));
@@ -432,32 +420,42 @@ impl Tui {
         let read = self.proposals.read == Some(id);
         let rejecting = self.rejecting(id).is_some();
         let enter = picked.map(|pick| match pick {
-            Pick::Open => "read it",
-            Pick::Approve => "approve · it is final",
-            Pick::Again => "try again",
-            Pick::Reject => "read it once more, then reject",
-            Pick::Final => "reject · it is final",
-            Pick::Because | Pick::Talk => "write",
-            Pick::Keep => "leave it",
-            Pick::Why => "why",
+            Pick::Open => self.lang.keys.read_it,
+            Pick::Approve => self.lang.keys.approve,
+            Pick::Again => self.lang.keys.try_again,
+            Pick::Reject => self.lang.keys.reject_read,
+            Pick::Final => self.lang.keys.reject,
+            Pick::Because | Pick::Talk => self.lang.keys.write,
+            Pick::Keep => self.lang.keys.leave_it,
+            Pick::Why => self.lang.keys.why,
         });
-        let choose = ("←→", "choose");
+        let choose = ("←→", self.lang.keys.choose);
         let mut out = match enter {
             Some(enter) => pairs(&[("Enter", enter), choose]),
             None if rejecting => pairs(&[choose]),
-            None => pairs(&[choose, ("Enter", if read { "why" } else { "read it" })]),
+            None => pairs(&[
+                choose,
+                (
+                    "Enter",
+                    if read {
+                        self.lang.keys.why
+                    } else {
+                        self.lang.keys.read_it
+                    },
+                ),
+            ]),
         };
         let (rows, height) = self.proposals.rows.get();
         if read && rows > height {
-            out.extend(pairs(&[("↑↓", "read")]));
+            out.extend(pairs(&[("↑↓", self.lang.keys.read)]));
         }
         if !read && picked.is_none() {
-            out.extend(pairs(&[("↑↓", "move")]));
+            out.extend(pairs(&[("↑↓", self.lang.keys.go)]));
         }
         if rejecting || picked.is_some() {
-            out.extend(pairs(&[("Esc", "leave it")]));
+            out.extend(pairs(&[("Esc", self.lang.keys.leave_it)]));
         } else if read {
-            out.extend(pairs(&[("Esc", "back")]));
+            out.extend(pairs(&[("Esc", self.lang.keys.back)]));
         }
         out
     }
@@ -475,7 +473,7 @@ fn diff_rows(lines: &[DiffLine], w: usize, s: Sty) -> Vec<Line<'static>> {
                 (*l).to_owned(),
                 s.dim.add_modifier(Modifier::CROSSED_OUT),
             ),
-            DiffLine::Skip(n) => ("  ", format!("⋯ {n} lines as they were"), s.dim),
+            DiffLine::Skip(n) => ("  ", s.lang.change.as_they_were(*n), s.dim),
         };
         for (k, part) in wrap(&text, w.saturating_sub(2)).into_iter().enumerate() {
             let lead = if k == 0 { mark } else { "  " };

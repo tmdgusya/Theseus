@@ -29,6 +29,8 @@ pub use ship::{
 };
 pub use store::{Store, recall};
 
+use theseus_lang::Phrase;
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(transparent)]
@@ -43,8 +45,23 @@ pub enum Error {
     Json(#[from] serde_json::Error),
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    /// Something of the first goal's own, for whoever asked.
+    #[error("{}", .0.en())]
+    Told(Phrase),
     #[error("{0}")]
     Other(String),
+}
+
+impl Error {
+    pub fn said(&self) -> Phrase {
+        match self {
+            Error::Refused(why) => Phrase::with(|lang| why.said(lang)),
+            Error::Told(why) => why.clone(),
+            Error::Canon(e) => Phrase::with(|lang| e.said(lang)),
+            Error::Ledger(e) => Phrase::with(|lang| e.said(lang)),
+            other => other.to_string().into(),
+        }
+    }
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -62,7 +79,7 @@ pub fn carry_out(
     loop {
         let g = store
             .load()?
-            .ok_or_else(|| Error::Other("there is no first goal to carry out".into()))?;
+            .ok_or_else(|| Error::Told(Phrase::of(|l| l.first.e_none)))?;
         let Some(step) = next(&g, world)? else {
             return Ok(g);
         };

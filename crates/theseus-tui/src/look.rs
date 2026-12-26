@@ -12,6 +12,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant, SystemTime};
 
 use theseus_canon::{Bundle, Head, History};
+use theseus_lang::Phrase;
 use theseus_ledger::TaskId;
 
 use crate::app::Fresh;
@@ -56,7 +57,7 @@ pub(crate) struct Read {
     pub snap: Arc<Snapshot>,
     pub fresh: Vec<Fresh>,
     pub changed: Changed,
-    pub doing: BTreeMap<TaskId, (String, i64)>,
+    pub doing: BTreeMap<TaskId, (Phrase, i64)>,
 }
 
 /// Looks, and remembers what it saw.

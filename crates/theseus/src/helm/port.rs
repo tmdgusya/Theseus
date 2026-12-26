@@ -7,9 +7,11 @@ use std::thread;
 
 use theseus_host::ledger::TaskId;
 
-use super::{Context, Voyage};
+use super::{Context, Go, Voyage};
 use crate::lock;
+use crate::words::Wrong;
 use theseus_crew::Sender;
+use theseus_lang::Phrase;
 
 impl Context {
     /// No crew may leave now: Theseus sleeps first.
@@ -53,9 +55,21 @@ impl Context {
     }
 
     /// `task` could not `go`, and why: said, and kept for its card.
-    pub(super) fn refuse(&self, task: TaskId, go: &str, why: impl std::fmt::Display) -> String {
-        let why = super::text(why);
-        lock(&self.refused).insert(task, format!("it could not {go}: {why}"));
-        format!("{} could not {go}: {why}", self.named(task))
+    pub(super) fn refuse(&self, task: TaskId, go: Go, why: impl Into<Wrong>) -> Wrong {
+        let why = super::text(why).why;
+        let card = Phrase::with(|lang| match go {
+            Go::Start => lang.helm.no_start(&why.is(lang)),
+            Go::On => lang.helm.no_go_on(&why.is(lang)),
+        });
+        lock(&self.refused).insert(task, card);
+        let work = self.named(task);
+        let said = Phrase::with(|lang| {
+            let (work, why) = (work.is(lang), why.is(lang));
+            match go {
+                Go::Start => lang.helm.work_no_start(&work, &why),
+                Go::On => lang.helm.work_no_go_on(&work, &why),
+            }
+        });
+        said.into()
     }
 }

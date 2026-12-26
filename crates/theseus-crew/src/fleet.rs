@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use theseus_ai::CancellationToken;
 use theseus_host::ledger::{Hold, TaskId};
+use theseus_lang::Phrase;
 use tokio::sync::watch;
 
 use crate::{Failure, fail};
@@ -90,7 +91,7 @@ impl Fleet {
     ) -> Result<Aboard, Failure> {
         let hold = Hold::take(db, &task)
             .map_err(fail)?
-            .map_err(|who| Failure(format!("{task} is being worked on by {who}")))?;
+            .map_err(|who| Failure::new(Phrase::of(|l| l.talk.worked_on(&task, &who))))?;
         Ok(self.holding(task, cancel, hold))
     }
 
@@ -185,7 +186,7 @@ mod tests {
         assert_eq!(held(&db, &TaskId(5)), None);
         assert_eq!(fleet.aboard(), [TaskId(4)]);
         let second = fleet.board(&db, TaskId(4), &cancel).err().unwrap();
-        assert_eq!(second.0, "task/4 is being worked on by this theseus");
+        assert_eq!(second.why.en(), "task/4 is being worked on by this theseus");
         assert!(fleet.board_now(&db, TaskId(4), &cancel).unwrap().is_none());
         aboard.cancel.cancel();
         assert!(!cancel.is_cancelled(), "only that crew");

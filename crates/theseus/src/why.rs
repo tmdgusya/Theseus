@@ -32,7 +32,7 @@ pub fn why(ledger: &Ledger, db: &Path, world: &Path, target: Ref) -> Result<Stri
 /// The reason behind `task/N`: what was agreed about it, what it was held to, and its purpose; with
 /// its runs and their executions, to go on from.
 pub fn task(ledger: &Ledger, db: &Path, world: &Path, id: TaskId) -> Result<String, Failure> {
-    let gone = |_| Failure(format!("{id} does not exist in this ledger"));
+    let gone = |_| Failure::new(format!("{id} does not exist in this ledger"));
     let task = ledger.task(id).map_err(gone)?;
     let mut w = Why::new(ledger, db, world);
     let runs = ledger.runs_of(id).map_err(err)?;
@@ -69,7 +69,7 @@ struct Why<'a> {
 }
 
 fn err(e: impl std::fmt::Display) -> Failure {
-    Failure(e.to_string())
+    Failure::new(e.to_string())
 }
 
 impl Why<'_> {
@@ -98,7 +98,7 @@ impl Why<'_> {
 
     fn reference(&mut self, r: Ref, depth: usize) -> Result<(), Failure> {
         if self.ledger.origin_of(&r).map_err(err)?.is_none() {
-            return Err(Failure(format!("{r} does not exist in this ledger")));
+            return Err(Failure::new(format!("{r} does not exist in this ledger")));
         }
         match r {
             Ref::Exec(id) => self.execution(id, None, depth),
@@ -128,10 +128,10 @@ impl Why<'_> {
                 }
                 let canon = Canon::open(&self.world).ok();
                 if let Some(but) = canon.and_then(|c| proposals::altered(self.ledger, &c, id)) {
-                    self.field(depth, "but", but);
+                    self.field(depth, "but", but.en());
                 }
                 if depth == 0 {
-                    let diff = proposals::diff(&p).map_err(Failure)?;
+                    let diff = proposals::diff(&p).map_err(Failure::new)?;
                     self.field(depth, "diff", format!("\n{diff}"));
                 }
                 self.line(depth, format!("◀ proposed by {}#{}", p.execution, p.seq));
@@ -143,7 +143,7 @@ impl Why<'_> {
     /// Something the sovereign said to a crew at work: who heard it, and what came of it.
     fn word(&mut self, id: WordId, depth: usize) -> Result<(), Failure> {
         let told = self.ledger.told_word(id).map_err(err)?;
-        let told = told.ok_or_else(|| Failure(format!("{id} does not exist")))?;
+        let told = told.ok_or_else(|| Failure::new(format!("{id} does not exist")))?;
         self.line(depth, format!("{id} · you said it at {}", told.word.at));
         self.field(depth, "words", format!("“{}”", told.word.text));
         for h in &told.heard {
@@ -193,7 +193,7 @@ impl Why<'_> {
             .ledger
             .log_entry(id)
             .map_err(err)?
-            .ok_or_else(|| Failure(format!("{id} does not exist")))?;
+            .ok_or_else(|| Failure::new(format!("{id} does not exist")))?;
         let dream = if e.dream { " · ☾ dream" } else { "" };
         self.line(
             depth,
@@ -243,7 +243,7 @@ impl Why<'_> {
         let words: Vec<String> = card
             .options
             .iter()
-            .map(|o| format!("“{}” ({})", o.button, o.line))
+            .map(|o| format!("“{}” ({})", o.button.en(), o.line))
             .collect();
         self.field(
             depth,
@@ -254,14 +254,16 @@ impl Why<'_> {
             _ if card.look => "nothing to decide: it only shows something".to_owned(),
             (None, _) => "not decided".into(),
             (Some(c), None) => format!("you said not now at {}", c.at),
-            (Some(c), Some(o)) => format!("you chose “{}” ({}) at {}", o.button, o.line, c.at),
+            (Some(c), Some(o)) => {
+                format!("you chose “{}” ({}) at {}", o.button.en(), o.line, c.at)
+            }
         };
         self.field(depth, "decided", decided);
         if card.chosen().is_some() {
             let came = match card.choice.as_ref().and_then(|c| c.came.as_ref()) {
                 Some(Ok(said)) if said.is_empty() => "done".to_owned(),
-                Some(Ok(said)) => said.clone(),
-                Some(Err(why)) => format!("refused or failed: {why}"),
+                Some(Ok(said)) => said.en().to_owned(),
+                Some(Err(why)) => format!("refused or failed: {}", why.en()),
                 None if held(&self.db, &card.id).is_some() => "under way".into(),
                 None => {
                     "not known: the process ended before it was told; it is not done again".into()
@@ -437,7 +439,7 @@ impl Why<'_> {
             let picture = crate::pictures::named(&picture);
             match send.left_out {
                 None => self.field(depth, "shown", picture),
-                Some(why) => self.field(depth, "not shown", format!("{picture}: {why}")),
+                Some(why) => self.field(depth, "not shown", format!("{picture}: {}", why.en())),
             }
         }
         self.spend(depth, SpendOf::Run(run_id), &run_id.to_string())?;
@@ -612,7 +614,7 @@ impl Why<'_> {
                     d.autonomy,
                     d.role,
                     theseus_crew::Rule::describe(&d.rule),
-                    d.reason
+                    d.reason.en()
                 ),
             );
         }

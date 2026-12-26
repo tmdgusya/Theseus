@@ -104,7 +104,7 @@ impl Tui {
     /// shell brings it back.
     pub(crate) fn steps_aside(&mut self) -> io::Result<()> {
         if !shell_waits() {
-            let why = "there is no shell here to go back to · Ctrl+C quits";
+            let why = self.lang.note.no_shell;
             self.notice = Some((why.into(), false));
             self.touch();
             return Ok(());
@@ -116,10 +116,7 @@ impl Tui {
         let mut out = io::stdout();
         execute!(out, DisableBracketedPaste, LeaveAlternateScreen, Show)?;
         disable_raw_mode()?;
-        writeln!(
-            out,
-            "Theseus stands still, and so does all it was doing. `fg` goes on."
-        )?;
+        writeln!(out, "{}", self.lang.note.stands_still)?;
         stops_now()?.store(true, SeqCst);
         kill_current_process_group(Signal::TSTP)?;
         // the shell brought it back, or nobody could stop it

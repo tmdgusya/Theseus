@@ -169,7 +169,7 @@ fn every_run_says_what_it_showed_and_what_it_left_out() {
             &attempt(&["eye", "blind"], Some(first)),
         )
         .unwrap();
-    let left_out = [(a, Some("blind sees no pictures".to_owned()))];
+    let left_out = [(a, Some("blind sees no pictures".into()))];
     let e = l.record_image_sends(retry, &left_out).unwrap_err();
     assert!(e.to_string().contains("without its own pictures"), "{e}");
     l.record_image_sends(retry, &[(a, None)]).unwrap();
@@ -192,7 +192,7 @@ fn every_run_says_what_it_showed_and_what_it_left_out() {
     assert_eq!(newly_left_out(&conn, retry).unwrap(), []);
     let news = newly_left_out(&conn, later).unwrap();
     assert_eq!(news[0].0.id, a);
-    assert_eq!(news[0].1, "blind sees no pictures");
+    assert_eq!(news[0].1.en(), "blind sees no pictures");
     let changed = conn.execute("UPDATE image_sends SET left_out = NULL", []);
     assert!(changed.is_err());
 }

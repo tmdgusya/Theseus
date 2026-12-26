@@ -652,7 +652,7 @@ fn every_provider_has_a_standing_with_and_without_its_settings() {
         for name in &names {
             let mut env = vec![(name.as_str(), "v")];
             env.extend(settings.iter().map(|name| (name.as_str(), "v")));
-            let source = name.clone();
+            let source = name.as_str().into();
             let ready = Standing::Ready {
                 source,
                 stored: false,
@@ -1346,7 +1346,7 @@ async fn google_binds_its_tokens_to_a_key_pair() {
             *nonce.lock().unwrap() = query(&url, "nonce");
             page = url;
         }
-        SignInEvent::Notice { message } => assert!(message.contains("Unpaid Services")),
+        SignInEvent::Notice { message } => assert!(message.en().contains("Unpaid Services")),
         other => panic!("{other:?}"),
     })
     .await;

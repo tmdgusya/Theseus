@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use theseus_host::canon::Bundle;
 use theseus_host::ledger::{Task, content_hash};
 use theseus_host::{Grant, bridge, host_functions};
+use theseus_lang::{Lang, Phrase};
 
 use crate::Failure;
 
@@ -70,6 +71,26 @@ pub struct Role {
     /// Where the definition comes from: `built-in`, then any World doc that changed it.
     #[serde(skip)]
     pub source: Vec<String>,
+    /// `summary` is a World's words, not those the role was built with.
+    #[serde(skip)]
+    pub described: bool,
+}
+
+/// What a built-in role does, as its doc has it in English.
+fn built_in(name: &str, lang: Lang) -> Option<&'static str> {
+    let t = &lang.role;
+    Some(match name {
+        "auditor" => t.auditor,
+        "cartographer" => t.cartographer,
+        "crew" => t.crew,
+        "herald" => t.herald,
+        "logician" => t.logician,
+        "navigator" => t.navigator,
+        "scout" => t.scout,
+        "shipwright" => t.shipwright,
+        VOICE => t.theseus,
+        _ => return None,
+    })
 }
 
 fn grant_names<S: serde::Serializer>(grant: &Grant, s: S) -> Result<S::Ok, S::Error> {
@@ -84,24 +105,41 @@ impl Role {
             .collect()
     }
 
-    /// What it may do, in words. `person`: how the one it may ask is called.
+    /// What it does, for the user: a World's own words, or those of a built-in role.
+    pub fn does(&self, lang: Lang) -> &str {
+        match built_in(&self.name, lang) {
+            Some(said) if !self.described => said,
+            _ => &self.summary,
+        }
+    }
+
+    /// What it may do, for the user.
+    pub fn may_said(&self, lang: Lang) -> String {
+        self.abilities(lang, lang.role.ask_you)
+    }
+
+    /// The same for a model, which knows the user as `person`.
     pub fn may(&self, person: &str) -> String {
+        self.abilities(Lang::En, &Lang::En.role.ask(&person))
+    }
+
+    fn abilities(&self, lang: Lang, ask: &str) -> String {
+        let t = &lang.role;
         let grant = self.grant.functions();
-        let ask = format!("ask {person}");
         let all: [(&[&str], &str); 6] = [
-            (&["fs.read", "fs.list"], "read files"),
-            (&["fs.write", "fs.edit"], "change files"),
-            (&["sh"], "run commands"),
-            (&["canon.propose"], "suggest what to remember"),
-            (&["thread.propose"], "offer more work"),
-            (&["petition.ask"], &ask),
+            (&["fs.read", "fs.list"], t.read),
+            (&["fs.write", "fs.edit"], t.change),
+            (&["sh"], t.run),
+            (&["canon.propose"], t.suggest),
+            (&["thread.propose"], t.offer),
+            (&["petition.ask"], ask),
         ];
         let can = all
             .iter()
             .filter(|(any, _)| any.iter().any(|f| grant.contains(f)));
         let can: Vec<&str> = can.map(|(_, what)| *what).collect();
         match can.is_empty() {
-            true => "read what Theseus knows, and nothing else".into(),
+            true => t.only_reads.into(),
             false => can.join(", "),
         }
     }
@@ -160,39 +198,34 @@ struct Doc {
     body: String,
 }
 
-fn parse(source: &str, text: &str) -> Result<Doc, Failure> {
-    let bad = |e: String| Failure(format!("{source}: {e}"));
+fn parse(text: &str) -> Result<Doc, Phrase> {
     let rest = text
         .strip_prefix("---\n")
-        .ok_or_else(|| bad("a role doc starts with `---` frontmatter".into()))?;
+        .ok_or_else(|| Phrase::of(|l| l.crew.no_frontmatter))?;
     let (yaml, body) = match rest.find("\n---\n") {
         Some(at) => (&rest[..at], &rest[at + 5..]),
         None => (
             rest.strip_suffix("\n---")
-                .ok_or_else(|| bad("the frontmatter never closes".into()))?,
+                .ok_or_else(|| Phrase::of(|l| l.crew.never_closes))?,
             "",
         ),
     };
     let front: Frontmatter =
-        serde_yaml_ng::from_str(yaml).map_err(|e| bad(format!("frontmatter: {e}")))?;
+        serde_yaml_ng::from_str(yaml).map_err(|e| Phrase::of(|l| l.crew.frontmatter(&e)))?;
     Ok(Doc {
         front,
         body: body.trim().to_owned(),
     })
 }
 
-fn grant(source: &str, field: GrantField) -> Result<Grant, Failure> {
+fn grant(field: GrantField) -> Result<Grant, Phrase> {
     match field {
         GrantField::Word(w) if w == "all" => Ok(Grant::All),
-        GrantField::Word(w) => Err(Failure(format!(
-            "{source}: grant is `all` or a list of host functions, not {w:?}"
-        ))),
+        GrantField::Word(w) => Err(Phrase::of(|l| l.crew.grant_is(&format!("{w:?}")))),
         GrantField::List(names) => {
             let known: BTreeSet<&str> = host_functions().collect();
             if let Some(unknown) = names.iter().find(|n| !known.contains(n.as_str())) {
-                return Err(Failure(format!(
-                    "{source}: grant names `{unknown}`, which is not a host function"
-                )));
+                return Err(Phrase::of(|l| l.crew.grant_names(&unknown)));
             }
             Ok(Grant::only(
                 names
@@ -207,42 +240,37 @@ fn grant(source: &str, field: GrantField) -> Result<Grant, Failure> {
 
 impl Role {
     /// A role from a doc alone: a built-in, or a World role with no built-in of its name.
-    fn new(name: &str, source: &str, doc: Doc) -> Result<Role, Failure> {
+    fn new(name: &str, source: &str, doc: Doc) -> Result<Role, Phrase> {
         let fields = doc.front.theseus.role.unwrap_or_default();
-        let missing = |what: &str| Failure(format!("{source}: a new role needs {what}"));
+        let missing = |field: &str| Phrase::of(|l| l.crew.needs(&field));
         if doc.body.is_empty() {
-            return Err(missing("a prompt (the doc's body)"));
+            return Err(Phrase::of(|l| l.crew.needs_prompt));
         }
         Ok(Role {
             name: name.to_owned(),
             title: doc.front.title.unwrap_or_else(|| name.to_owned()),
             summary: doc.front.description.unwrap_or_default(),
             prompt: doc.body,
-            model: fields
-                .model
-                .ok_or_else(|| missing("`theseus.role.model`"))?,
+            model: fields.model.ok_or_else(|| missing("theseus.role.model"))?,
             fallback: fields.fallback.unwrap_or_default(),
-            grant: grant(
-                source,
-                fields
-                    .grant
-                    .ok_or_else(|| missing("`theseus.role.grant`"))?,
-            )?,
+            grant: grant(fields.grant.ok_or_else(|| missing("theseus.role.grant"))?)?,
             turns: fields.turns.unwrap_or(30),
             keywords: fields.keywords.unwrap_or_default(),
             independent: fields.independent.unwrap_or(false),
             source: vec![source.to_owned()],
+            described: false,
         })
     }
 
     /// This role with what a World doc sets laid over it.
-    fn overlay(mut self, source: &str, doc: Doc) -> Result<Role, Failure> {
+    fn overlay(mut self, source: &str, doc: Doc) -> Result<Role, Phrase> {
         let fields = doc.front.theseus.role.unwrap_or_default();
         if let Some(title) = doc.front.title {
             self.title = title;
         }
         if let Some(summary) = doc.front.description {
             self.summary = summary;
+            self.described = true;
         }
         if !doc.body.is_empty() {
             self.prompt = doc.body;
@@ -254,7 +282,7 @@ impl Role {
             self.fallback = fallback;
         }
         if let Some(g) = fields.grant {
-            self.grant = grant(source, g)?;
+            self.grant = grant(g)?;
         }
         if let Some(turns) = fields.turns {
             self.turns = turns;
@@ -309,7 +337,7 @@ impl Rule {
 pub struct Crew {
     roles: BTreeMap<String, Role>,
     /// The World's role docs that are left out, and why.
-    problems: Vec<Failure>,
+    problems: Vec<(String, Phrase)>,
 }
 
 impl Crew {
@@ -319,7 +347,7 @@ impl Crew {
             .iter()
             .map(|(name, text)| {
                 let source = "built-in".to_owned();
-                let role = parse(&format!("roles/{name}.md"), text)
+                let role = parse(text)
                     .and_then(|doc| Role::new(name, &source, doc))
                     .expect("built-in role docs are valid");
                 (name.to_string(), role)
@@ -352,23 +380,23 @@ impl Crew {
                 Ok(role) => {
                     crew.roles.insert(name.to_owned(), role);
                 }
-                Err(why) => crew.problems.push(why),
+                Err(why) => crew.problems.push((id.to_owned(), why)),
             }
         }
         for (id, why) in bundle.unreadable() {
             if id.as_str().starts_with("crew/") {
-                crew.problems.push(Failure(format!("{id}: {why}")));
+                crew.problems.push((id.to_string(), why.clone()));
             }
         }
         crew
     }
 
     /// The role that the World's doc `id` makes of `name`.
-    fn read(&self, name: &str, id: &str, text: &str) -> Result<Role, Failure> {
+    fn read(&self, name: &str, id: &str, text: &str) -> Result<Role, Phrase> {
         if RESERVED.contains(&name) {
-            return Err(Failure(format!("{id}: `{name}` cannot be a crew role")));
+            return Err(Phrase::of(|l| l.crew.reserved(&name)));
         }
-        let doc = parse(id, text)?;
+        let doc = parse(text)?;
         let role = match self.roles.get(name) {
             Some(builtin) => builtin.clone().overlay(id, doc)?,
             None => Role::new(name, id, doc)?,
@@ -380,15 +408,12 @@ impl Crew {
                 .iter()
                 .find(|f| NOT_IN_TALK.contains(f))
         {
-            return Err(Failure(format!(
-                "{id}: a conversation does no work, so {VOICE} cannot be granted `{work}`; it offers Tasks to roles that have it"
-            )));
+            return Err(Phrase::of(|l| l.crew.no_work(&VOICE, &work)));
         }
         if name != VOICE && role.grant.functions().contains(&bridge::OFFER) {
-            return Err(Failure(format!(
-                "{id}: only {VOICE} talks with the sovereign, so {name} cannot be granted `{}`",
-                bridge::OFFER
-            )));
+            return Err(Phrase::of(|l| {
+                l.crew.only_voice(&VOICE, &name, &bridge::OFFER)
+            }));
         }
         Ok(role)
     }
@@ -399,21 +424,22 @@ impl Crew {
         }
     }
 
-    /// What is wrong with the role docs that were left out, each naming its file.
-    pub fn problems(&self) -> &[Failure] {
+    /// The role docs that were left out, each with what is wrong with it.
+    pub fn problems(&self) -> &[(String, Phrase)] {
         &self.problems
     }
 
     pub fn role(&self, name: &str) -> Result<&Role, Failure> {
         self.roles.get(name).ok_or_else(|| {
-            let doc = format!("crew/{name}.md: ");
-            let broken = self.problems.iter().find(|p| p.0.starts_with(&doc));
-            broken.cloned().unwrap_or_else(|| {
-                Failure(format!(
-                    "`{name}` is not a crew role; the crew is {}",
-                    self.names().collect::<Vec<_>>().join(", ")
-                ))
-            })
+            let doc = format!("crew/{name}.md");
+            let broken = self.problems.iter().find(|(id, _)| *id == doc);
+            Failure::new(Phrase::with(|lang| match broken {
+                Some((id, why)) => format!("{id}: {}", why.is(lang)),
+                None => {
+                    let crew: Vec<&str> = self.names().collect();
+                    lang.crew.no_role(&name, &crew.join(", "))
+                }
+            }))
         })
     }
 

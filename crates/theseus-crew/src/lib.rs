@@ -35,16 +35,18 @@ mod sail;
 mod stop;
 pub mod talk;
 
+use std::any::Any;
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Serialize;
 use theseus_host::Event;
 use theseus_host::ledger::{
-    Autonomy, DispatchDecision, ExecutionId, PetitionId, PlankSet, RunId, TaskId, TaskStatus,
+    self, Autonomy, DispatchDecision, ExecutionId, PetitionId, PlankSet, RunId, TaskId, TaskStatus,
 };
-use theseus_loop::{Exit, LoopEvent};
+use theseus_lang::{Lang, Phrase};
+use theseus_loop::{Exit, LoopError, LoopEvent};
 
 pub use dispatch::{DispatchOptions, Level, Tally, dispatch, fixed};
 pub use errand::{Errand, Sender};
@@ -61,18 +63,63 @@ pub use stop::{
 pub use theseus_ai::CancellationToken;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Failure(pub String);
+pub struct Failure {
+    pub why: Phrase,
+    /// It is that the ledger's file did not take a word, or give one.
+    pub of_file: bool,
+    /// It is that no model is connected at all.
+    pub no_model: bool,
+}
+
+impl Failure {
+    pub fn new(why: impl Into<Phrase>) -> Failure {
+        Failure {
+            why: why.into(),
+            of_file: false,
+            no_model: false,
+        }
+    }
+}
+
+impl From<Unreachable> for Failure {
+    fn from(e: Unreachable) -> Failure {
+        Failure {
+            no_model: e.none,
+            ..Failure::new(e.why)
+        }
+    }
+}
 
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(self.why.en())
     }
 }
 
 impl std::error::Error for Failure {}
 
-pub(crate) fn fail(e: impl fmt::Display) -> Failure {
-    Failure(e.to_string())
+/// An error of another part. One that has words of its own for the bridge keeps them.
+pub(crate) fn fail<E: fmt::Display + 'static>(e: E) -> Failure {
+    let said = e.to_string();
+    let e = &e as &dyn Any;
+    if let Some(e) = e.downcast_ref::<ledger::Error>() {
+        return Failure {
+            why: Phrase::with(|lang| e.said(lang)),
+            of_file: e.is_of_file(),
+            no_model: false,
+        };
+    }
+    // what the loop could not write down
+    if let Some(LoopError::Executor(e) | LoopError::Transcript(e)) = e.downcast_ref()
+        && let Some(e) = e.downcast_ref::<ledger::Error>()
+    {
+        return Failure {
+            why: Phrase::with(|lang| lang.records.cannot_use(&e.said(lang))),
+            of_file: e.is_of_file(),
+            no_model: false,
+        };
+    }
+    Failure::new(said)
 }
 
 /// What a crew run or the dispatcher reports as it goes.
@@ -97,7 +144,7 @@ pub type Observer = Arc<dyn Fn(Signal<'_>) + Send + Sync>;
 /// sea and may ask the crew to wait while Theseus sleeps first.
 pub trait Harbor: Send + Sync {
     /// A crew is about to sail. `Err(why)`: it stays in port.
-    fn depart(&self) -> Result<(), String>;
+    fn depart(&self) -> Result<(), Phrase>;
     /// A crew that departed is back: its run ended, or waits on the sovereign.
     fn returned(&self);
     /// Every Task of this Voyage is finished (`dreaming.md` §2: enough experience on its own).
@@ -125,9 +172,11 @@ pub type Standing = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
 /// Why a model cannot be called now, and what helps, in the words of whoever asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unreachable {
-    pub why: String,
+    pub why: Phrase,
     /// No model goes by the name. `false`: there is one, and its provider has no credential.
     pub unknown: bool,
+    /// `why` says that no model is connected at all.
+    pub none: bool,
 }
 
 /// Says whether the model behind an alias or `provider/id` can be called right now. It answers
@@ -157,6 +206,22 @@ pub struct Setup {
     pub cancel: CancellationToken,
     /// The crews at sea in this process, shared by every clone of the setup.
     pub fleet: Fleet,
+    /// The language the bridge speaks, shared too.
+    pub speaks: Spoken,
+}
+
+/// The language the bridge speaks now, so that what is told of its buttons is what stands on them.
+#[derive(Clone, Default)]
+pub struct Spoken(Arc<Mutex<Lang>>);
+
+impl Spoken {
+    pub fn now(&self) -> Lang {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn set(&self, lang: Lang) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = lang;
+    }
 }
 
 impl Setup {
@@ -170,7 +235,7 @@ impl Setup {
     /// Asks the harbor to let a crew sail.
     pub(crate) fn depart(&self) -> Result<Berth, Failure> {
         if let Some(harbor) = &self.harbor {
-            harbor.depart().map_err(Failure)?;
+            harbor.depart().map_err(Failure::new)?;
         }
         Ok(Berth(self.harbor.clone()))
     }

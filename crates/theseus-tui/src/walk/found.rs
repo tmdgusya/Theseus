@@ -21,8 +21,8 @@ fn with_a_card(lines: usize) -> (Walker<Crew>, OfferId) {
         name: "dream.now".into(),
         line: "/dream now".into(),
         button: name.into(),
-        says: String::new(),
-        note: String::new(),
+        says: String::new().into(),
+        note: String::new().into(),
         look: false,
         keeps: None,
     };

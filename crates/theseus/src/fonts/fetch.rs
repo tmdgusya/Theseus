@@ -4,6 +4,8 @@
 use std::fmt::Write as _;
 use std::time::Duration;
 
+use theseus_lang::Phrase;
+
 use super::File;
 use super::look::Why;
 
@@ -37,16 +39,18 @@ async fn one(http: &reqwest::Client, file: &File) -> Result<Vec<u8>, Why> {
     let host = host.as_ref().and_then(reqwest::Url::host_str).unwrap_or("");
     let broken = |e: reqwest::Error| {
         Why::again(match e.is_timeout() {
-            true => format!("{host} took too long to answer"),
-            false => format!("{host} could not be reached"),
+            true => Phrase::of(|l| l.fonts.too_long(&host)),
+            false => Phrase::of(|l| l.fonts.not_reached(&host)),
         })
     };
     let mut reply = http.get(file.url).send().await.map_err(broken)?;
     if !reply.status().is_success() {
         let status = reply.status().as_u16();
-        return Err(Why::again(format!("{host} did not have it ({status})")));
+        return Err(Why::again(Phrase::of(|l| {
+            l.fonts.not_there(&host, &status)
+        })));
     }
-    let other = || Why::again("what arrived is not the font it should be, so I threw it away");
+    let other = || Why::again(Phrase::of(|l| l.fonts.other_file));
     let mut bytes = Vec::with_capacity(file.bytes);
     while let Some(part) = reply.chunk().await.map_err(broken)? {
         bytes.extend_from_slice(&part);

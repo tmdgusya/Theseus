@@ -16,9 +16,9 @@
 //! # use theseus_ledger::{EntryId, PetitionId};
 //! struct Engine;
 //! impl Bridge for Engine {
-//!     fn submit(&mut self, line: &str) -> Reply { Ok(format!("heard: {line}")) }
-//!     fn answer_petition(&mut self, _: PetitionId, _: &str) -> Reply { Ok(String::new()) }
-//!     fn request_correction(&mut self, _: EntryId, _: &str) -> Reply { Ok(String::new()) }
+//!     fn submit(&mut self, line: &str) -> Reply { Ok(format!("heard: {line}").into()) }
+//!     fn answer_petition(&mut self, _: PetitionId, _: &str) -> Reply { Ok("".into()) }
+//!     fn request_correction(&mut self, _: EntryId, _: &str) -> Reply { Ok("".into()) }
 //! }
 //! theseus_tui::run(TuiOptions::new(".theseus/ledger.db", "world", Box::new(Engine)))?;
 //! # Ok::<(), std::io::Error>(())
@@ -61,6 +61,7 @@ mod sea;
 mod session;
 mod sheet;
 mod signals;
+mod speech;
 mod stage;
 mod steps;
 mod story;
@@ -90,6 +91,7 @@ use ratatui::crossterm::event::{
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use theseus_genesis::{Event as GenesisEvent, Genesis};
+use theseus_lang::{Lang, Phrase, Setting};
 use theseus_ledger::{EntryId, Mode, OfferId, PetitionId, ProposalId, RulePick, Seen, TaskId};
 
 use engine::Engine;
@@ -106,13 +108,16 @@ pub use connect::{Heard, Job, Question};
 pub use entry::is_command;
 pub use fonts::Fonts;
 pub use ground::Trouble;
-pub use roster::{Alias, Filter, Hidden, Model, Provider, Roster};
+pub use roster::{Alias, Blocked, Filter, Hidden, Model, Provider, Roster};
 pub use svg::child as draw_svg;
 pub use ui::md::flat;
 
 /// Ok: what Theseus says back, shown in the conversation (empty for nothing). Err: a refusal or a
 /// failure, shown in the thread colour.
-pub type Reply = Result<String, String>;
+pub type Reply = Result<Phrase, Phrase>;
+
+/// A slash command and what it does.
+pub type Command = (&'static str, fn(Lang) -> &'static str);
 
 /// Wakes the bridge ([`Bridge::live`]).
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -152,7 +157,7 @@ pub trait Bridge {
     /// A message with pictures, or one for a model picked for it alone. Like any message, it shows
     /// in the conversation through the ledger.
     fn say_with(&mut self, _said: WithPictures) -> Reply {
-        Err("no picture can be sent here".into())
+        Err(Phrase::of(|l| l.cannot.send_pictures).into())
     }
     /// Which model would answer now, and whether it takes pictures. `None`: nothing would, or
     /// nobody knows.
@@ -162,17 +167,17 @@ pub trait Bridge {
     /// The sovereign talks an open petition over. It is a message like any other: the petition
     /// stays open.
     fn discuss(&mut self, _petition: PetitionId, _text: &str) -> Reply {
-        Err("nothing answers here".into())
+        Err(Phrase::of(|l| l.cannot.answer).into())
     }
     /// The sovereign starts a Task offered in the conversation, or (`false`) not yet. `plans`: the
     /// card they picked it on said that it also starts what it plans (Parts.tla `Start`).
     fn decide(&mut self, _offer: TaskId, _start: bool, _plans: bool) -> Reply {
-        Err("nothing starts here".into())
+        Err(Phrase::of(|l| l.cannot.start).into())
     }
     /// The sovereign has `work`, which ended, tried again. `plans`: the card they picked it on said
     /// that this also starts what it plans (Parts.tla `Again`).
     fn again(&mut self, _work: TaskId, _plans: bool) -> Reply {
-        Err("nothing starts here".into())
+        Err(Phrase::of(|l| l.cannot.start).into())
     }
     /// The crew that `offer` is for plans work and does none itself, so its card may say that it
     /// starts what it plans. Asked once for each offer, and for work to be tried again.
@@ -183,11 +188,11 @@ pub trait Bridge {
     /// now. Only their own key press comes here (ConversationActs.tla `Choose`). What came of it
     /// shows on the card, through the ledger.
     fn choose(&mut self, _offer: OfferId, _option: Option<usize>) -> Reply {
-        Err("nothing is done here".into())
+        Err(Phrase::of(|l| l.cannot.do_it).into())
     }
     /// Why a command line makes no sense now, such as switching on what is on; `None`: it can be
     /// chosen. Asked at every poll while a card offers it.
-    fn moot(&self, _line: &str) -> Option<String> {
+    fn moot(&self, _line: &str) -> Option<Phrase> {
         None
     }
     /// What Theseus is saying right now, before the ledger has it. `None`: it is not answering.
@@ -206,7 +211,7 @@ pub trait Bridge {
     }
     /// The slash commands [`Bridge::submit`] takes, each with what it does, for the list `/`
     /// opens. A name that ends in a space wants an argument.
-    fn commands(&self) -> &'static [(&'static str, &'static str)] {
+    fn commands(&self) -> &'static [Command] {
         &[]
     }
     /// Where a record came from that the engine keeps and the TUI does not read: a plank, as
@@ -219,16 +224,16 @@ pub trait Bridge {
     /// The sovereign decides a change a crew proposes: `approve`, `reject`, `reject <why>`, or
     /// `try again` for one that is approved and did not reach the World.
     fn decide_proposal(&mut self, _proposal: ProposalId, _answer: &str) -> Reply {
-        Err("nothing decides proposals here".into())
+        Err(Phrase::of(|l| l.cannot.decide_change).into())
     }
     /// The sovereign picked, on one card, what is to become of pages that say a rule they did not
     /// decide (Canon.tla `HeldTo`). What comes of it is news.
     fn settle_rules(&mut self, _picks: &[(Seen, RulePick)]) -> Reply {
-        Err("no rule is kept here".into())
+        Err(Phrase::of(|l| l.cannot.keep_rules).into())
     }
     /// The sovereign talks a proposed change over with Theseus. It stays open.
     fn discuss_proposal(&mut self, _proposal: ProposalId, _text: &str) -> Reply {
-        Err("nothing can be talked over here".into())
+        Err(Phrase::of(|l| l.cannot.talk_over).into())
     }
     /// A crew ended without a word about what the sovereign had said to it, so Theseus has the
     /// message now and gives the answer. Called once for each. Why it cannot is news.
@@ -236,7 +241,7 @@ pub trait Bridge {
     /// The sovereign says something to a piece of work: to its crew while one can hear it
     /// ([`theseus_ledger::takes_words`]), else to Theseus, who answers.
     fn discuss_work(&mut self, _work: TaskId, _text: &str) -> Reply {
-        Err("nothing answers here".into())
+        Err(Phrase::of(|l| l.cannot.answer).into())
     }
     /// The sovereign asks for a logbook entry to be corrected. Entries are never edited; the
     /// engine appends a correction that points back at `entry`. It is never signed by the Captain
@@ -253,10 +258,17 @@ pub trait Bridge {
     fn mode(&self) -> Option<Mode> {
         None
     }
+    /// The language the user set for the bridge. Asked at every poll. `None`: this engine keeps no
+    /// such setting, and what [`TuiOptions`] says holds.
+    fn language(&self) -> Option<Setting> {
+        None
+    }
+    /// The bridge speaks `lang` from now on, for what Theseus says of its buttons.
+    fn speaks(&mut self, _lang: Lang) {}
     /// The sovereign sets the mode; `how` says what they did, for the record. Ok: what it means,
     /// in a line.
     fn set_mode(&mut self, _mode: Mode, _how: &str) -> Reply {
-        Err("nothing to set here".into())
+        Err(Phrase::of(|l| l.cannot.set).into())
     }
     /// Where the first goal stands (`spec/Genesis.tla`); `None` before one was stated. Asked at
     /// every poll.
@@ -265,21 +277,21 @@ pub trait Bridge {
     }
     /// Why nothing can start, when the branch checked out does not have the project's World.
     /// Asked when the World's files change and none is there.
-    fn adrift(&mut self) -> Option<String> {
+    fn adrift(&mut self) -> Option<Phrase> {
         None
     }
-    /// What is wrong with the World besides files that cannot be read, a line each that names its
-    /// file: Theseus goes on without it. Asked when the World's files change.
-    fn trouble(&mut self) -> Vec<String> {
+    /// What is wrong with the World besides files that cannot be read, each with the page it is
+    /// about: Theseus goes on without it. Asked when the World's files change.
+    fn trouble(&mut self) -> Vec<(String, Phrase)> {
         Vec::new()
     }
     /// What the sovereign does about the first goal: an answer, a changed line, an agreement.
     fn first_goal(&mut self, _event: GenesisEvent) -> Reply {
-        Err("this bridge takes no first goal".into())
+        Err(Phrase::of(|l| l.cannot.first_goal).into())
     }
     /// Why started work has no crew, where this engine knows: "it could not start: …". Asked at
     /// every poll.
-    fn refused(&self) -> BTreeMap<TaskId, String> {
+    fn refused(&self) -> BTreeMap<TaskId, Phrase> {
         BTreeMap::new()
     }
     /// Whether Theseus dreams right now: in the ledger a dream that gave way looks the same.
@@ -306,7 +318,7 @@ pub trait Bridge {
     /// The sovereign picked that line, or (`false`) “Not now” on it. Ok: what to tell them in the
     /// conversation, if anything.
     fn pick_fonts(&mut self, _yes: bool) -> Reply {
-        Err("no fonts are installed here".into())
+        Err(Phrase::of(|l| l.cannot.fonts).into())
     }
     /// The models as they stand, if that changed since the last call. Asked at every poll.
     fn roster(&mut self) -> Option<Arc<Roster>> {
@@ -334,7 +346,7 @@ pub trait Bridge {
     fn cancel(&mut self, _job: Job) {}
     /// Lets `alias` name `model` (`provider/id`), if its provider can be called right now.
     fn set_alias(&mut self, _alias: &str, _model: &str) -> Reply {
-        Err("this bridge names no models".into())
+        Err(Phrase::of(|l| l.cannot.models).into())
     }
 }
 
@@ -370,6 +382,10 @@ pub struct TuiOptions {
     pub opening: Duration,
     /// How often to look at the ledger and the Canon for changes.
     pub poll: Duration,
+    /// The language the user chose, where the engine keeps none ([`Bridge::language`]).
+    pub language: Setting,
+    /// The language of their locale, until they wrote something.
+    pub locale: Lang,
 }
 
 impl TuiOptions {
@@ -403,6 +419,8 @@ impl TuiOptions {
             splash: true,
             opening: Duration::from_millis(1400),
             poll: Duration::from_millis(500),
+            language: Setting::Always(Lang::En),
+            locale: Lang::En,
         }
     }
 }

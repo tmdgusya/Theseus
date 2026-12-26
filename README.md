@@ -86,7 +86,7 @@ Even in yolo, it waits for you when work has a question, and before it changes w
 
 ### Your language, your colours
 
-Write in your own language and Theseus answers in it. Its own labels are in English.
+Write in your own language and Theseus answers in it. Its buttons, hints and messages are in English or Korean, whichever you write in; to choose one yourself, say so, or see [the reference](docs/reference.md#the-bridge).
 
 <img src="docs/images/korean.png" alt="A talk in Korean about the same cookbook, with a table of measures.">
 

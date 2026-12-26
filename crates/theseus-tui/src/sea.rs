@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use theseus_lang::Phrase;
 use theseus_ledger::{
     ExecutionId, OfferId, Origin, Proposal, ProposalId, Status, TaskId, TaskStatus, answering,
     held, kept,
@@ -38,7 +39,7 @@ pub(crate) struct Sea {
     /// Somebody keeps the ship, and with it whatever is dreamt.
     dreaming: bool,
     /// Why work has no crew, where the engine knows.
-    refused: BTreeMap<TaskId, String>,
+    refused: BTreeMap<TaskId, Phrase>,
 }
 
 /// How a Task that was started and has not ended stands.
@@ -219,14 +220,14 @@ impl Tui {
     /// Why nobody works on `task`, which is [`Standing::Left`].
     pub(crate) fn why_left(&self, task: TaskId) -> String {
         match self.sea.refused.get(&task) {
-            Some(why) => format!("nothing runs now: {why}"),
-            None => "nobody works on it now".into(),
+            Some(why) => self.lang.waits.nothing_runs(&why.is(self.lang)),
+            None => self.lang.waits.nobody_works.into(),
         }
     }
 
     /// Why the engine has no crew for `task`, where it knows.
     pub(crate) fn engine_says(&self, task: TaskId) -> Option<&str> {
-        self.sea.refused.get(&task).map(String::as_str)
+        self.sea.refused.get(&task).map(|why| why.is(self.lang))
     }
 
     /// Work that was cut off and that the conversation on screen does not show by itself.

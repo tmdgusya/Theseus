@@ -1093,12 +1093,12 @@ fn an_answered_switch_is_already_in_the_ledger() {
     let keeper = DreamKeeper::open(&path, &world, config(2_000_000), Utc::now()).unwrap();
     let store = theseus_dream::Store::open(&path).unwrap();
     assert_eq!(
-        keeper.handle().obey(Order::Off).unwrap(),
+        keeper.handle().obey(Order::Off).unwrap().en(),
         "Dreaming is off. I do not look back over finished work while you are away."
     );
     assert!(store.off().unwrap());
     assert_eq!(
-        keeper.handle().obey(Order::On).unwrap(),
+        keeper.handle().obey(Order::On).unwrap().en(),
         "Dreaming is on. While you are away I look back over finished work."
     );
     assert!(!store.off().unwrap());

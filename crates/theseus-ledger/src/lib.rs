@@ -32,6 +32,7 @@ use rusqlite::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use theseus_lang::{Lang, Phrase};
 
 pub use brief::{Agreed, Brief, Quoted, Spoken, agreed, is_own, pasted};
 pub use changes::{Changes, FileChange, LeftOut, Look, NewChange, Rewrite, changes_in, changes_of};
@@ -57,7 +58,7 @@ pub use words::{
 
 /// Migrations in order; a ledger at version `n` has applied the first `n`. A fresh ledger runs
 /// them all, so every migration is exercised by every new ledger.
-const MIGRATIONS: [&str; 26] = [
+const MIGRATIONS: [&str; 27] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -84,6 +85,7 @@ const MIGRATIONS: [&str; 26] = [
     include_str!("schema_v24.sql"),
     include_str!("schema_v25.sql"),
     include_str!("schema_v26.sql"),
+    include_str!("schema_v27.sql"),
 ];
 
 #[derive(Debug)]
@@ -92,7 +94,11 @@ pub enum Error {
     /// Another process was writing for longer than [`PATIENCE`]; nothing was written here. Which
     /// other process keeps the ship, when one does.
     Busy(Option<String>),
-    /// A row the caller named does not exist, or is in a state that forbids the operation.
+    /// There is no such record.
+    Missing(String),
+    /// A row the caller named is in a state that forbids the operation: for whoever reads it on
+    /// the bridge, and the same for anybody else.
+    Told(Phrase),
     Invalid(String),
 }
 
@@ -103,17 +109,42 @@ impl fmt::Display for Error {
                 Some(why) => write!(f, "ledger: {why}"),
                 None => write!(f, "ledger: {e}"),
             },
-            Error::Busy(keeper) => {
-                write!(f, "ledger: another process is still writing it")?;
-                if let Some(keeper) = keeper {
-                    write!(f, " ({keeper} has it open)")?;
-                }
-                write!(
-                    f,
-                    ". The disk may be very busy. Nothing was changed; try again in a moment"
-                )
-            }
+            Error::Busy(_) => write!(f, "ledger: {}", self.said(Lang::En)),
+            Error::Missing(id) => write!(f, "ledger: no {id}"),
+            Error::Told(m) => write!(f, "ledger: {}", m.en()),
             Error::Invalid(m) => write!(f, "ledger: {m}"),
+        }
+    }
+}
+
+impl Error {
+    /// The ledger's file did not take a word, or give one.
+    pub fn is_of_file(&self) -> bool {
+        matches!(self, Error::Sqlite(_) | Error::Busy(_))
+    }
+
+    /// The same for whoever reads it on the bridge.
+    pub fn said(&self, lang: Lang) -> String {
+        let t = &lang.records;
+        match self {
+            Error::Sqlite(e) => match self.refusal() {
+                Some(why) => why.said(lang).into(),
+                None => e.to_string(),
+            },
+            Error::Busy(keeper) => t.busy_then(&match keeper {
+                Some(keeper) => t.busy_by(keeper),
+                None => t.busy.into(),
+            }),
+            // where the others of its kind are
+            Error::Missing(id) => match id.split_once('/').map(|(kind, _)| kind) {
+                Some("proposal") => t.no_change(id),
+                Some("petition") => t.no_question(id),
+                Some("picture") => t.no_picture(id),
+                Some("task") => t.no_work(id),
+                _ => t.missing(id),
+            },
+            Error::Told(m) => m.is(lang).into(),
+            Error::Invalid(m) => m.clone(),
         }
     }
 }
@@ -178,14 +209,10 @@ fn version(conn: &Connection) -> Result<i64> {
 /// Why a ledger at version `found` cannot be read here.
 fn foreign(found: i64) -> Error {
     let ours = MIGRATIONS.len();
-    Error::Invalid(if found > ours as i64 {
-        format!(
-            "a newer Theseus wrote it (version {found}, and this one knows {ours}). Update Theseus to open it"
-        )
+    Error::Told(if found > ours as i64 {
+        Phrase::of(|l| l.records.newer_build(&found, &ours))
     } else {
-        format!(
-            "an older Theseus wrote it (version {found}, and this one reads {ours}). Open Theseus there once, and it is brought up to date"
-        )
+        Phrase::of(|l| l.records.older_build(&found, &ours))
     })
 }
 
@@ -338,7 +365,7 @@ impl Ledger {
                 |row| Ok(execution_row(row)),
             )
             .optional()?
-            .ok_or_else(|| Error::Invalid(format!("no {id}")))?
+            .ok_or_else(|| Error::Missing(id.to_string()))?
     }
 
     /// The folder an execution's work began in: its run's, when a run asked for it.
@@ -466,7 +493,7 @@ impl Ledger {
         &self,
         id: ExecutionId,
         seq: Seq,
-        question: &str,
+        question: impl Into<Phrase>,
         intent: Option<(&CallKey, Grade)>,
         options: &[String],
     ) -> Result<PetitionId> {
@@ -474,13 +501,15 @@ impl Ledger {
             [] => None,
             some => Some(serde_json::to_string(some)?),
         };
+        let question = question.into();
         let tx = self.write()?;
         if let Some((key, grade)) = intent {
             insert_intent(&tx, id, seq, key, grade)?;
         }
         tx.execute(
-            "INSERT INTO petitions (execution_id, seq, question, options) VALUES (?1, ?2, ?3, ?4)",
-            params![id.0, seq, question, options_json],
+            "INSERT INTO petitions (execution_id, seq, question, options, words)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id.0, seq, question.en(), options_json, question.record()],
         )?;
         let petition = PetitionId(tx.last_insert_rowid());
         let n = tx.execute(
@@ -499,7 +528,7 @@ impl Ledger {
         let conn_tx = self.write()?;
         let p = petition_by_id(&conn_tx, petition)?;
         if p.answer.is_some() {
-            return Err(Error::Invalid(format!("{petition} is already answered")));
+            return Err(Error::Told(Phrase::of(|l| l.records.answered(&petition))));
         }
         let parked_call = conn_tx
             .query_row(
@@ -514,9 +543,7 @@ impl Ledger {
         let answer = &match (judges, Verdict::said(answer)) {
             (true, Some((verdict, words))) => verdict.with(words),
             (true, None) => {
-                return Err(Error::Invalid(format!(
-                    "{petition} takes a yes or a no: answer `approve` or `reject`. Words may follow a colon, as in `reject: not this week`"
-                )));
+                return Err(Error::Told(Phrase::of(|l| l.records.yes_or_no(&petition))));
             }
             (false, _) => answer.to_owned(),
         };
@@ -534,7 +561,7 @@ impl Ledger {
         expect_one(n, || format!("{} is not parked", p.execution))?;
         let text = format!(
             "Captain's decision on {petition} ({:?}): {answer}",
-            p.question
+            p.question.en()
         );
         self.log_captain(&conn_tx, Ref::Petition(petition), &text)?;
         let answered = petition_by_id(&conn_tx, petition)?;
@@ -559,7 +586,7 @@ impl Ledger {
     /// waits for nobody.
     pub fn open_petitions(&self) -> Result<Vec<Petition>> {
         let mut stmt = self.conn.prepare(
-            "SELECT p.id, p.execution_id, p.seq, p.question, p.answer, p.answered_at, p.options
+            "SELECT p.id, p.execution_id, p.seq, p.question, p.answer, p.answered_at, p.options, p.words
              FROM petitions p JOIN executions e ON e.id = p.execution_id
              WHERE p.answer IS NULL AND e.status = 'parked' ORDER BY p.id",
         )?;
@@ -573,7 +600,7 @@ impl Ledger {
         id: ExecutionId,
     ) -> Result<Vec<(PetitionId, Verdict, String)>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, execution_id, seq, question, answer, answered_at, options FROM petitions
+            "SELECT id, execution_id, seq, question, answer, answered_at, options, words FROM petitions
              WHERE execution_id = ?1 AND answer IS NOT NULL ORDER BY id",
         )?;
         let all = stmt.query_map([id.0], petition_row)?;
@@ -595,7 +622,7 @@ impl Ledger {
     pub fn petition_at(&self, id: ExecutionId, seq: Seq) -> Result<Option<Petition>> {
         self.conn
             .query_row(
-                "SELECT id, execution_id, seq, question, answer, answered_at, options FROM petitions
+                "SELECT id, execution_id, seq, question, answer, answered_at, options, words FROM petitions
                  WHERE execution_id = ?1 AND seq = ?2",
                 params![id.0, seq],
                 petition_row,
@@ -758,7 +785,7 @@ impl Ledger {
             Ref::Call(id, seq) => {
                 let j = self
                     .journal_entry(id, seq)?
-                    .ok_or_else(|| Error::Invalid(format!("no {r}")))?;
+                    .ok_or_else(|| Error::Missing(r.to_string()))?;
                 json!({
                     "execution": id.to_string(),
                     "seq": j.seq,
@@ -775,7 +802,7 @@ impl Ledger {
                     "id": id.to_string(),
                     "execution": p.execution.to_string(),
                     "seq": p.seq,
-                    "question": p.question,
+                    "question": p.question.en(),
                     "answer": p.answer,
                     "answered_at": p.answered_at,
                 })
@@ -800,7 +827,9 @@ impl Ledger {
                         _ => None,
                     },
                     "error": match &p.inscription {
-                        Some((Inscription::Refused(why) | Inscription::Failed(why), _)) => Some(why),
+                        Some((Inscription::Refused(why) | Inscription::Failed(why), _)) => {
+                            Some(why.en())
+                        }
                         _ => None,
                     },
                 })
@@ -808,7 +837,7 @@ impl Ledger {
             Ref::Word(id) => {
                 let told = self
                     .told_word(id)?
-                    .ok_or_else(|| Error::Invalid(format!("no {r}")))?;
+                    .ok_or_else(|| Error::Missing(r.to_string()))?;
                 json!({
                     "id": id.to_string(),
                     "task": told.word.task.to_string(),
@@ -823,7 +852,7 @@ impl Ledger {
             Ref::Log(id) => {
                 let e = self
                     .log_entry(id)?
-                    .ok_or_else(|| Error::Invalid(format!("no {r}")))?;
+                    .ok_or_else(|| Error::Missing(r.to_string()))?;
                 json!({
                     "id": id.to_string(),
                     "at": e.at,
@@ -865,7 +894,7 @@ impl Ledger {
                 |row| Ok(task_row(row)),
             )
             .optional()?
-            .ok_or_else(|| Error::Invalid(format!("no {id}")))??;
+            .ok_or_else(|| Error::Missing(id.to_string()))??;
         self.with_deps(task)
     }
 
@@ -933,7 +962,7 @@ impl Ledger {
                 |row| Ok(run_row(row)),
             )
             .optional()?
-            .ok_or_else(|| Error::Invalid(format!("no {id}")))?
+            .ok_or_else(|| Error::Missing(id.to_string()))?
     }
 
     /// The runs that served `task`, oldest first: its attempts.
@@ -1300,7 +1329,7 @@ fn task_row(row: &Row) -> Result<Task> {
 const RUN_COLUMNS: &str = "id, task_id, origin, role, model, plank_set, world, status, stop, started_at, ended_at, chain, retry_of, branch_from";
 
 const DISPATCH_COLUMNS: &str =
-    "id, task_id, autonomy, role, rule, decision, reason, gate, at, standing, pick, word";
+    "id, task_id, autonomy, role, rule, decision, reason, gate, at, standing, pick, word, words";
 
 fn dispatch_row(row: &Row) -> Result<Dispatch> {
     Ok(Dispatch {
@@ -1310,7 +1339,7 @@ fn dispatch_row(row: &Row) -> Result<Dispatch> {
         role: row.get(3)?,
         rule: row.get(4)?,
         decision: row.get::<_, String>(5)?.parse().map_err(Error::Invalid)?,
-        reason: row.get(6)?,
+        reason: Phrase::recorded(row.get(6)?, row.get::<_, Option<String>>(12)?.as_deref()),
         gate: row.get::<_, Option<i64>>(7)?.map(ExecutionId),
         at: row.get(8)?,
         standing: row.get::<_, Option<i64>>(9)?.map(ModeChangeId),
@@ -1378,19 +1407,20 @@ fn complete(conn: &Connection, id: ExecutionId, seq: Seq, result: &Value) -> Res
 /// `record_dispatch`'s writes, inside the caller's transaction.
 fn insert_dispatch(conn: &Connection, d: &NewDispatch) -> Result<DispatchId> {
     conn.execute(
-        "INSERT INTO dispatches (task_id, autonomy, role, rule, decision, reason, gate, standing, pick, word)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        "INSERT INTO dispatches (task_id, autonomy, role, rule, decision, reason, gate, standing, pick, word, words)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             d.task.0,
             d.autonomy.as_str(),
             d.role,
             d.rule,
             d.decision.as_str(),
-            d.reason,
+            d.reason.en(),
             d.gate.map(|g| g.0),
             d.standing.map(|o| o.0),
             d.pick.map(|p| p.0),
-            d.word
+            d.word,
+            d.reason.record()
         ],
     )?;
     let id = DispatchId(conn.last_insert_rowid());
@@ -1411,12 +1441,12 @@ fn insert_dispatch(conn: &Connection, d: &NewDispatch) -> Result<DispatchId> {
 
 fn petition_by_id(conn: &Connection, id: PetitionId) -> Result<Petition> {
     conn.query_row(
-        "SELECT id, execution_id, seq, question, answer, answered_at, options FROM petitions WHERE id = ?1",
+        "SELECT id, execution_id, seq, question, answer, answered_at, options, words FROM petitions WHERE id = ?1",
         [id.0],
         petition_row,
     )
     .optional()?
-    .ok_or_else(|| Error::Invalid(format!("no {id}")))
+    .ok_or_else(|| Error::Missing(id.to_string()))
 }
 
 fn petition_row(row: &Row) -> rusqlite::Result<Petition> {
@@ -1424,7 +1454,7 @@ fn petition_row(row: &Row) -> rusqlite::Result<Petition> {
         id: PetitionId(row.get(0)?),
         execution: ExecutionId(row.get(1)?),
         seq: row.get(2)?,
-        question: row.get(3)?,
+        question: Phrase::recorded(row.get(3)?, row.get::<_, Option<String>>(7)?.as_deref()),
         answer: row.get(4)?,
         answered_at: row.get(5)?,
         options: match row.get::<_, Option<String>>(6)? {

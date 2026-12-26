@@ -14,6 +14,7 @@ mod proposals;
 mod reading;
 mod resume;
 mod ship;
+mod speech;
 mod why;
 mod words;
 
@@ -40,9 +41,11 @@ use theseus_host::ledger::{
     Seq, Status, TaskId, kept, plain_json,
 };
 use theseus_host::{Engine, Event, Launch, RunOutcome};
+use theseus_lang::Lang;
 use theseus_loop::{Exit, StopReason};
 use theseus_tui::{Palette, Renderer, TuiOptions};
 
+use crate::words::Wrong;
 use config::Config;
 use print::{complain, say, show};
 
@@ -358,7 +361,7 @@ fn main() -> ExitCode {
     if let Some(Command::Connect(_) | Command::Fonts { .. }) = &cli.command {
         let ran = match cli.command {
             Some(Command::Connect(command)) => connect::cli::run(command),
-            Some(Command::Fonts { action }) => fonts::run(action.as_ref()),
+            Some(Command::Fonts { action }) => fonts::run(action.as_ref()).map_err(Wrong::from),
             _ => Ok(()),
         };
         return match ran {
@@ -648,6 +651,7 @@ fn setup(db: &Path, models: Models, observer: Observer) -> Setup {
         reach: None,
         cancel: CancellationToken::new(),
         fleet: Fleet::default(),
+        speaks: Default::default(),
     }
 }
 
@@ -763,7 +767,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 && !cli.world.join("world.md").exists()
                 && let Some(why) = ship::gone(&cli.world, &cli.db, false)
             {
-                return Err(why.into());
+                return Err(why.en().into());
             }
             talk::ready(&setup, &cli.world, model)?;
             if !cli.db.exists() {
@@ -948,7 +952,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 }
             }
             for (task, why) in left.stuck {
-                complain!("theseus: {task} cannot go on yet: {why}");
+                complain!("theseus: {task} cannot go on yet: {}", why.en());
                 code = ExitCode::FAILURE;
             }
             let mut engine = engine(&cli.db, &cli.world, &sink)?;
@@ -958,7 +962,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             }
             for said in scribe.finish() {
                 match said {
-                    Ok(said) => say!("{said}"),
+                    Ok(said) => say!("{}", said.en()),
                     Err(said) => {
                         complain!("theseus: {said}");
                         code = ExitCode::FAILURE;
@@ -984,13 +988,13 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         }
         Command::Approve { proposal } => {
             let id = proposals::parse_id(&proposal)?;
-            say!("{}", scribe.end(scribe.approve(id)?)?);
+            say!("{}", scribe.end(scribe.approve(id)?)?.en());
             Ok(ExitCode::SUCCESS)
         }
         Command::Reject { proposal, reason } => {
             let id = proposals::parse_id(&proposal)?;
             let decided = scribe.decide(id, "reject", &reason.join(" "))?;
-            say!("{}", scribe.end(decided)?);
+            say!("{}", scribe.end(decided)?.en());
             Ok(ExitCode::SUCCESS)
         }
         Command::Dream { action } => {
@@ -1000,7 +1004,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 DreamAction::Off => (DreamOrder::Off, None),
                 DreamAction::On => (DreamOrder::On, None),
             };
-            say!("{}", keep::order(&ship(catalog), order)?);
+            say!("{}", keep::order(&ship(catalog), order)?.en());
             Ok(ExitCode::SUCCESS)
         }
         Command::Watch {
@@ -1010,7 +1014,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             models,
         } => {
             let helm = keep::take(&cli.db, "watch")?
-                .map_err(|holder| format!("{holder} keeps this ship already"))?;
+                .map_err(|holder| format!("{} keeps this ship already", holder.en()))?;
             let kept = keep::start(&ship(models.catalog.clone()), helm)?;
             // Nobody is at the helm of a ship kept headless.
             kept.handle.user_left();
@@ -1040,7 +1044,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         } => {
             say!(
                 "{}",
-                logbook::seal(&Ledger::open(&cli.db)?, &cli.world, &date)?
+                logbook::seal(&Ledger::open(&cli.db)?, &cli.world, &date)?.en()
             );
             Ok(ExitCode::SUCCESS)
         }
@@ -1065,6 +1069,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             let limits = budget::Limits::read(&config).map_err(config::mend)?;
             let autonomy =
                 autonomy::Standing::open(args.autonomy, &config).map_err(config::mend)?;
+            let speech = speech::Speech::open(config::users()).map_err(config::mend)?;
             autonomy.record(&cli.db)?;
             let mut setup = setup(&cli.db, args.models, observer(&sink, Show::Nothing));
             // Before there is a World there is nothing to keep; the bridge takes the keeper's
@@ -1088,6 +1093,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 connector,
             )
             .limits(Ok(limits))
+            .with_speech(speech)
             .with_fonts(fonts::Machine::this())
             .keep(ship, keeping)
             .take_up();
@@ -1096,6 +1102,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             opts.palette = args.palette.unwrap_or(opts.palette);
             opts.renderer = args.renderer.unwrap_or(opts.renderer);
             opts.project = cli.project;
+            opts.locale = Lang::of_locale(|name| std::env::var(name).ok());
             opts.motion = !args.no_motion;
             opts.splash = !args.no_splash;
             theseus_tui::run(opts)?;
@@ -1152,8 +1159,8 @@ fn watch(
     every: Duration,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let say = |said: theseus_tui::Reply| match said {
-        Ok(s) => say!("{} {s}", stamp()),
-        Err(s) => complain!("{} {s}", stamp()),
+        Ok(s) => say!("{} {}", stamp(), s.en()),
+        Err(s) => complain!("{} {}", stamp(), s.en()),
     };
     // Starting it was the word to send what is ready. That ends when they stop everything.
     let stops = || Ledger::open(&setup.db)?.last_all_stop();
@@ -1176,13 +1183,13 @@ fn watch(
                     && tally.stuck.is_empty() => {}
             Ok(tally) => {
                 for line in print::tally_lines(&Ledger::open(&setup.db)?, &tally) {
-                    say(Ok(line));
+                    say(Ok(line.into()));
                 }
                 for (task, failure) in &tally.failures {
-                    say(Err(format!("{task}: {failure}")));
+                    say(Err(format!("{task}: {failure}").into()));
                 }
             }
-            Err(e) => say(Err(format!("dispatch: {e}"))),
+            Err(e) => say(Err(format!("dispatch: {e}").into())),
         }
         pause(kept, every, say);
     }
@@ -1229,7 +1236,7 @@ fn exit_code(exit: &Exit) -> ExitCode {
 }
 
 /// An engine for executions outside a run: it reads the World when there is one.
-fn engine(db: &Path, world: &Path, sink: &Shared) -> Result<Engine, Box<dyn std::error::Error>> {
+fn engine(db: &Path, world: &Path, sink: &Shared) -> Result<Engine, Wrong> {
     let mut engine = Engine::new(Ledger::open(db)?);
     engine.planks.0.insert("binary".into(), BINARY.into());
     if world.is_dir() {

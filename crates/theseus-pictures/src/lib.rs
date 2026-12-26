@@ -21,6 +21,7 @@ use image::{
     AnimationDecoder, DynamicImage, GenericImageView, ImageDecoder, ImageFormat, ImageReader,
     ImageResult, Limits, Rgb, RgbImage, RgbaImage, imageops,
 };
+use theseus_lang::Lang;
 
 /// Most bytes of a picture that is sent. Bedrock takes 3.75 MB, and 5 MB in base64.
 pub const BYTES: usize = 3_000_000;
@@ -67,21 +68,19 @@ pub struct Ready {
 
 impl Ready {
     /// What a person should know that the picture itself does not show them.
-    pub fn note(&self) -> Option<String> {
-        let mut out = Vec::new();
+    pub fn note(&self, lang: Lang) -> Option<String> {
+        let (t, mut out) = (&lang.pic, Vec::new());
         if self.moves {
-            out.push("it moves, and only its first picture is sent".to_owned());
+            out.push(t.moves.to_owned());
         }
         if self.original_type == DRAWING {
-            out.push("it is a drawing, and a picture of it is sent".to_owned());
+            out.push(t.drawing.to_owned());
         }
         if self.original_type != DRAWING
             && f64::from(self.width) < f64::from(self.original_width) * LEGIBLE
         {
-            out.push(format!(
-                "scaled from {}x{} to {}x{}; if it has small text, a cut-out reads better",
-                self.original_width, self.original_height, self.width, self.height
-            ));
+            let from = format!("{}x{}", self.original_width, self.original_height);
+            out.push(t.scaled(&from, &format!("{}x{}", self.width, self.height)));
         }
         (!out.is_empty()).then(|| out.join("; "))
     }
@@ -91,24 +90,43 @@ impl Ready {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refused {
     /// Not one of the kinds that are sent. What it is, where that is known.
-    Kind(Option<&'static str>),
+    Kind(Option<Other>),
     TooLarge,
     Unreadable(String),
 }
 
+/// A kind of file that is not sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Other {
+    Pdf,
+    Bmp,
+    Avif,
+    /// Or a video: both begin alike.
+    Heic,
+    Svg,
+}
+
+impl Refused {
+    pub fn said(&self, lang: Lang) -> String {
+        let t = &lang.pic;
+        match self {
+            Refused::Kind(Some(kind)) => t.kind(match kind {
+                Other::Pdf => &t.pdf,
+                Other::Bmp => &t.bmp,
+                Other::Avif => &t.avif,
+                Other::Heic => &t.heic,
+                Other::Svg => &t.svg,
+            }),
+            Refused::Kind(None) => t.no_kind.to_owned(),
+            Refused::TooLarge => t.too_large.to_owned(),
+            Refused::Unreadable(why) => t.not_read(why),
+        }
+    }
+}
+
 impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Refused::Kind(Some(kind)) => write!(
-                f,
-                "is {kind}; pictures can be sent as png, jpeg, gif, webp or svg"
-            ),
-            Refused::Kind(None) => {
-                f.write_str("is not a picture I can send; png, jpeg, gif, webp and svg are")
-            }
-            Refused::TooLarge => f.write_str("is too large to read as a picture"),
-            Refused::Unreadable(why) => write!(f, "cannot be read as a picture: {why}"),
-        }
+        f.write_str(&self.said(Lang::En))
     }
 }
 
@@ -123,11 +141,11 @@ fn kind(bytes: &[u8]) -> Result<(ImageFormat, &'static str), Refused> {
         Ok(ImageFormat::Gif) => Ok((ImageFormat::Gif, "image/gif")),
         Ok(ImageFormat::WebP) => Ok((ImageFormat::WebP, "image/webp")),
         _ => Err(Refused::Kind(match start {
-            [b'%', b'P', b'D', b'F', ..] => Some("a PDF"),
-            [b'B', b'M', ..] => Some("a BMP"),
-            [_, _, _, _, b'f', b't', b'y', b'p', b'a', b'v', ..] => Some("an AVIF"),
-            [_, _, _, _, b'f', b't', b'y', b'p', ..] => Some("a HEIC or a video"),
-            _ if String::from_utf8_lossy(start).contains("<svg") => Some("an SVG"),
+            [b'%', b'P', b'D', b'F', ..] => Some(Other::Pdf),
+            [b'B', b'M', ..] => Some(Other::Bmp),
+            [_, _, _, _, b'f', b't', b'y', b'p', b'a', b'v', ..] => Some(Other::Avif),
+            [_, _, _, _, b'f', b't', b'y', b'p', ..] => Some(Other::Heic),
+            _ if String::from_utf8_lossy(start).contains("<svg") => Some(Other::Svg),
             _ => None,
         })),
     }

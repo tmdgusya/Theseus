@@ -71,7 +71,7 @@ impl Ledger {
                 |r| Ok(change_row(r)),
             )
             .optional()?
-            .ok_or_else(|| Error::Invalid(format!("no {id}")))?
+            .ok_or_else(|| Error::Missing(id.to_string()))?
     }
 
     /// Every mode set, oldest first.

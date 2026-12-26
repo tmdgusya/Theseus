@@ -610,6 +610,7 @@ async fn a_night_turns_a_recurring_failure_into_an_applied_plank_traceable_to_th
 
     // `theseus why`: the plank, back through the dream and its rehearsals to the waking builds.
     let why = lineage(&w.db, PLANK, 1).unwrap();
+    let why = why.en();
     println!("── theseus why {PLANK}@v1 ──\n{why}");
     assert!(why.contains(&format!("◀ {id} ")));
     assert!(why.contains(&format!("proposed by the dream {} ", record.run)));

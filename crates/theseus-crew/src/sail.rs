@@ -20,6 +20,7 @@ use theseus_host::{
     Completion, Decision, Engine, HostCall, Launch, Policy, RunCtx, RunOutcome, Yolo, elsewhere,
     host_api_hash, servable,
 };
+use theseus_lang::Phrase;
 use theseus_loop::{
     Agent, Config, Entry, Executed, Executor, Exit, LoopEvent, Meter, MeterError, RunCall,
     RunOutput, Spent, StopReason, ToolError, Transcript,
@@ -113,7 +114,8 @@ pub(crate) fn links(chain: &[String], catalog: Option<&Path>) -> Result<Vec<Link
     chain
         .iter()
         .map(|spec| {
-            let r = resolve(spec, catalog, 0).map_err(|e| Failure(format!("model {spec}: {e}")))?;
+            let r = resolve(spec, catalog, 0)
+                .map_err(|e| Failure::new(Phrase::of(|l| l.talk.model(&spec, &e))))?;
             Ok(Link {
                 spec: spec.clone(),
                 provider: r.model.provider.0,
@@ -129,15 +131,16 @@ fn reach(setup: &Setup, spec: &str) -> Result<(), Unreachable> {
         _ => links(&[spec.to_owned()], setup.catalog.as_deref())
             .map(|_| ())
             .map_err(|e| Unreachable {
-                why: e.0,
+                why: e.why,
                 unknown: true,
+                none: false,
             }),
     }
 }
 
 /// The models of `chain` a run could call now. A fallback that is not connected is left out; one
 /// that no model goes by is an error, named, as is a chain with nothing left.
-pub(crate) fn usable(setup: &Setup, chain: &[String]) -> Result<Vec<String>, Failure> {
+pub(crate) fn usable(setup: &Setup, chain: &[String]) -> Result<Vec<String>, Unreachable> {
     let (mut can, mut cannot) = (Vec::new(), Vec::new());
     for spec in chain {
         match reach(setup, spec) {
@@ -146,7 +149,7 @@ pub(crate) fn usable(setup: &Setup, chain: &[String]) -> Result<Vec<String>, Fai
         }
     }
     match cannot.into_iter().find(|e| can.is_empty() || e.unknown) {
-        Some(e) => Err(Failure(e.why)),
+        Some(e) => Err(e),
         None => Ok(can),
     }
 }
@@ -170,7 +173,8 @@ pub fn connected(
     if chain.iter().any(|spec| spec.starts_with("mock:")) {
         return Ok(());
     }
-    usable(setup, &chain).map(|_| ())
+    usable(setup, &chain)?;
+    Ok(())
 }
 
 /// A role's chain, its mock files read relative to the World that defines the role.
@@ -178,13 +182,14 @@ pub(crate) fn role_chain(role: &Role, world: &Path) -> Result<Vec<String>, Failu
     role.chain()
         .iter()
         .map(|spec| {
-            canonical_spec(spec, world).map_err(|e| Failure(format!("role {}: {e}", role.name)))
+            canonical_spec(spec, world)
+                .map_err(|e| Failure::new(Phrase::of(|l| l.talk.role(&role.name, &e))))
         })
         .collect()
 }
 
 pub(crate) fn open_world(world: &Path) -> Result<Canon, Failure> {
-    Canon::open(world).map_err(|e| Failure(format!("{}: {e}", world.display())))
+    Canon::open(world).map_err(|e| Failure::new(Phrase::at(world.display(), e)))
 }
 
 /// The page a World states its Vision on, unless it says otherwise.
@@ -201,7 +206,7 @@ pub(crate) fn vision(canon: &Canon, world: &Path) -> Result<String, Failure> {
         // the page is there and cannot be read now: what serves it still does
         .or_else(|| bundle.broken_page().map(|_| WORLD.to_owned()))
         .ok_or_else(|| {
-            Failure(format!(
+            Failure::new(format!(
                 "{} has no Vision; pass --serves <goal>",
                 world.display()
             ))
@@ -212,7 +217,7 @@ pub(crate) fn vision(canon: &Canon, world: &Path) -> Result<String, Failure> {
 /// the role or a model is wrong, or none of the models can be called.
 pub(crate) fn chart(setup: &Setup, world: &Path, order: &Order) -> Result<(String, Plan), Failure> {
     let world = std::fs::canonicalize(world).map_err(|e| {
-        Failure(format!(
+        Failure::new(format!(
             "{}: {e}; a Task must serve a Goal in a World",
             world.display()
         ))
@@ -221,21 +226,19 @@ pub(crate) fn chart(setup: &Setup, world: &Path, order: &Order) -> Result<(Strin
     let serves = match &order.serves {
         Some(id) => {
             let c = canon.bundle().read(id).ok_or_else(|| {
-                Failure(format!(
+                Failure::new(format!(
                     "--serves {id}: not a concept in {}",
                     world.display()
                 ))
             })?;
             if !servable(c) {
-                return Err(Failure(format!(
+                return Err(Failure::new(format!(
                     "--serves {id}: a {} is not a Goal or the Vision; a Task serves a Goal",
                     c.ty.as_deref().unwrap_or("concept without a type")
                 )));
             }
             if c.is_over() {
-                return Err(Failure(format!(
-                    "--serves {id}: this goal was reached or dropped; `/goal reopen {id}` takes it up again"
-                )));
+                return Err(Failure::new(Phrase::of(|l| l.talk.goal_over(&id))));
             }
             id.clone()
         }
@@ -286,7 +289,7 @@ pub async fn begin(
 ) -> Result<Exit, Failure> {
     let ledger = Ledger::open(&setup.db).map_err(fail)?;
     let world =
-        std::fs::canonicalize(world).map_err(|e| Failure(format!("{}: {e}", world.display())))?;
+        std::fs::canonicalize(world).map_err(|e| Failure::new(Phrase::at(world.display(), e)))?;
     let canon = open_world(&world)?;
     let plan = plan(setup, &canon, world, role, model)?;
     let _berth = setup.depart()?;
@@ -307,7 +310,7 @@ fn plan(
     let crew = Crew::load(Some(canon.bundle()));
     let role = crew.role(role)?;
     let chain = match model {
-        Some(spec) => vec![canonical_spec(spec, Path::new(".")).map_err(Failure)?],
+        Some(spec) => vec![canonical_spec(spec, Path::new(".")).map_err(Failure::new)?],
         None => role_chain(role, &world)?,
     };
     Ok(Plan {
@@ -368,8 +371,9 @@ pub(crate) async fn attempts(
         let run = match runs.last() {
             None if stopped()? => return Ok(Exit::Ended(StopReason::Aborted)),
             None => {
-                let plan = first
-                    .ok_or_else(|| Failure(format!("{task} has no run and no plan for one")))?;
+                let plan = first.ok_or_else(|| {
+                    Failure::new(format!("{task} has no run and no plan for one"))
+                })?;
                 let world = plan.world.display().to_string();
                 attempt(
                     setup,
@@ -425,7 +429,7 @@ pub(crate) fn unreachable(
     setup: &Setup,
     ledger: &Ledger,
     run: &Run,
-) -> Result<Option<String>, Failure> {
+) -> Result<Option<Phrase>, Failure> {
     if setup.reach.is_none() || ledger.is_conversation(run.task).map_err(fail)? {
         return Ok(None);
     }
@@ -464,8 +468,9 @@ pub(crate) fn stop_of(run: &Run) -> Result<StopReason, Failure> {
     let stop = run
         .stop
         .clone()
-        .ok_or_else(|| Failure(format!("{} ended without a stop", run.id)))?;
-    serde_json::from_value(stop).map_err(|e| Failure(format!("{}: unreadable stop: {e}", run.id)))
+        .ok_or_else(|| Failure::new(format!("{} ended without a stop", run.id)))?;
+    serde_json::from_value(stop)
+        .map_err(|e| Failure::new(format!("{}: unreadable stop: {e}", run.id)))
 }
 
 /// Starts the attempt that uses `chain[n]`, `n` being how many came before it. `answers`: the
@@ -487,7 +492,7 @@ pub(crate) fn attempt(
     };
     let spec = chain
         .get(n)
-        .ok_or_else(|| Failure(format!("{task}: the chain has no model #{}", n + 1)))?;
+        .ok_or_else(|| Failure::new(format!("{task}: the chain has no model #{}", n + 1)))?;
     let (canon, crew) = match ledger.is_conversation(task).map_err(fail)? {
         true => company(Path::new(world))?,
         false => {
@@ -497,7 +502,7 @@ pub(crate) fn attempt(
         }
     };
     let role = crew.role(role)?;
-    let resolved = resolve(spec, setup.catalog.as_deref(), 0).map_err(Failure)?;
+    let resolved = resolve(spec, setup.catalog.as_deref(), 0).map_err(Failure::new)?;
     let new = NewRun {
         task,
         origin: Origin::Waking,
@@ -595,23 +600,25 @@ pub(crate) fn last_words(ledger: &Ledger, run: RunId) -> Option<String> {
 }
 
 /// How a run ended that made no report, to follow "ended": what stopped it, or its last words.
-pub fn unreported(ledger: &Ledger, run: &Run) -> String {
+pub fn unreported(ledger: &Ledger, run: &Run) -> Phrase {
     let stop = run.stop.as_ref();
     let error = stop.filter(|s| s["reason"] == "error").map(|s| {
         let e = &s["error"];
-        serde_json::from_value::<theseus_ai::AiError>(e.clone())
-            .map_or_else(|_| e.to_string(), |e| e.to_string())
+        serde_json::from_value::<theseus_ai::AiError>(e.clone()).map_or_else(
+            |_| e.to_string().into(),
+            |e| Phrase::with(|lang| e.said(lang)),
+        )
     });
     if let Some(error) = error {
-        return format!("without a report: {error}");
+        return Phrase::with(|lang| lang.came.no_report_error(&error.is(lang)));
     }
     let said = last_words(ledger, run.id);
     match said {
-        Some(said) => format!(
-            "without a report. Its last words: “{}”",
-            talk::short(&said, 600)
-        ),
-        None => "without a report".into(),
+        Some(said) => {
+            let said = talk::short(&said, 600);
+            Phrase::of(|l| l.came.no_report_words(&said))
+        }
+        None => Phrase::of(|l| l.came.no_report),
     }
 }
 
@@ -694,7 +701,9 @@ fn end_calls(engine: &mut Engine, run: RunId) -> Result<(), Failure> {
 /// Ends an execution whose work was stopped. If it waits for the sovereign, their word to stop is
 /// the answer.
 pub(crate) fn end_execution(engine: &mut Engine, id: ExecutionId) -> Result<(), Failure> {
-    let status = |engine: &Engine| Ok(engine.ledger.execution(id).map_err(fail)?.status);
+    let status = |engine: &Engine| -> Result<Status, Failure> {
+        Ok(engine.ledger.execution(id).map_err(fail)?.status)
+    };
     if status(engine)? == Status::Parked {
         let open = engine.ledger.open_petitions().map_err(fail)?;
         for p in open.iter().filter(|p| p.execution == id) {
@@ -714,7 +723,7 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
     let task = ledger.task(run.task).map_err(fail)?;
     // Asked before a model is: the engine would refuse the first script.
     if run.origin == Origin::Waking && !ledger.is_conversation(task.id).map_err(fail)? {
-        elsewhere(ledger.run_dir(run_id).map_err(fail)?).map_err(Failure)?;
+        elsewhere(ledger.run_dir(run_id).map_err(fail)?).map_err(Failure::new)?;
     }
     let talks = ledger.is_conversation(task.id).map_err(fail)?;
     let (canon, crew) = match &run.world {
@@ -731,7 +740,7 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
     // A run taken up again may find its model gone. It stays open until that is there again, rather
     // than end by a failure it could have waited out.
     if let Some(why) = unreachable(setup, &ledger, &run)? {
-        return Err(Failure(why));
+        return Err(Failure::new(why));
     }
     // Canned turns this run's own model already played; a retry's trunk was another model's.
     // A run that answers a message goes on from the conversation before it.
@@ -749,7 +758,7 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
             })
             .count(),
     };
-    let resolved = resolve(&run.model, setup.catalog.as_deref(), answered).map_err(Failure)?;
+    let resolved = resolve(&run.model, setup.catalog.as_deref(), answered).map_err(Failure::new)?;
 
     let mut rig = rigging(setup, &role.name)?;
     if talks && canon.is_none() {
@@ -758,6 +767,7 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
     }
     let mut engine = Engine::new(Ledger::open(&setup.db).map_err(fail)?);
     engine.grant = role.grant.clone();
+    engine.lang = setup.speaks.now();
     engine.planks = planks(setup, &role, &resolved, &rig, canon.is_some());
     let cancel = setup.cancel.clone();
     engine.stopped = Box::new(move || cancel.is_cancelled());
@@ -885,9 +895,10 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
 /// Ends `run`, whose model turned out to take no pictures although the message it answers has some:
 /// nothing was asked of it, and the next model of the chain is tried.
 fn blind(setup: &Setup, ledger: &Ledger, run: RunId, name: &str) -> Result<Exit, Failure> {
+    let blind = pictures::blind_words(name);
     let stop = StopReason::Error {
         error: AiError::Config {
-            message: format!("{}, and this message has one", pictures::blind_words(name)),
+            message: Phrase::with(|lang| lang.talk.picture_not_sent(&blind.is(lang))),
         },
     };
     ledger
@@ -1044,7 +1055,7 @@ impl Transcript for LedgerTranscript<'_> {
                 }
             })
             .collect::<Result<_, _>>()
-            .map_err(|e| Failure(format!("{}: unreadable transcript entry: {e}", self.run)))
+            .map_err(|e| Failure::new(format!("{}: unreadable transcript entry: {e}", self.run)))
     }
 
     fn append(&mut self, entries: &[Entry]) -> Result<(), Failure> {
@@ -1145,9 +1156,9 @@ impl HostExecutor {
             Status::Done | Status::Failed | Status::Diverged => {
                 let stored = execution
                     .outcome
-                    .ok_or_else(|| Failure(format!("{id} ended without an outcome")))?;
+                    .ok_or_else(|| Failure::new(format!("{id} ended without an outcome")))?;
                 serde_json::from_value(stored)
-                    .map_err(|e| Failure(format!("{id}: unreadable outcome: {e}")))?
+                    .map_err(|e| Failure::new(format!("{id}: unreadable outcome: {e}")))?
             }
         };
         Ok(match outcome {

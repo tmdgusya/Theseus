@@ -11,6 +11,7 @@ theseus-dream = { path = "../theseus-dream" }
 theseus-fantasy = { path = "../theseus-fantasy" }
 theseus-host = { path = "../theseus-host" }
 theseus-improve = { path = "../theseus-improve" }
+theseus-lang = { path = "../theseus-lang" }
 theseus-ledger = { path = "../theseus-ledger" }
 serde_json = "1"
 

@@ -16,6 +16,8 @@ use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, SystemTime};
 use std::{fs, io, thread};
 
+use theseus_lang::Phrase;
+
 use crate::bundle::{Bundle, Concept};
 use crate::canon::Error;
 use crate::git;
@@ -171,7 +173,9 @@ impl History {
             texts.extend(read.filter_map(|(id, text)| Some((id.clone(), text?))));
         }
         if !whole || texts.len() < pages.len() {
-            return Err(Error::Git(format!("{commit} cannot be read whole")));
+            return Err(Error::Git(
+                format!("git {commit} cannot be read whole").into(),
+            ));
         }
         let world = Arc::new(Bundle::build(self.root.clone(), files, texts));
         let mut worlds = lock(&self.worlds);
@@ -195,7 +199,7 @@ impl History {
         let mut found = Vec::new();
         while found.len() < asked.len() {
             let Some(end) = left.iter().position(|b| *b == b'\n') else {
-                return Err(Error::Git("cat-file: it stopped early".into()));
+                return Err(Error::Git("git cat-file: it stopped early".into()));
             };
             let head = String::from_utf8_lossy(&left[..end]).into_owned();
             left = &left[end + 1..];
@@ -207,7 +211,7 @@ impl History {
                 continue;
             };
             let Some(text) = left.get(..size) else {
-                return Err(Error::Git("cat-file: it stopped early".into()));
+                return Err(Error::Git("git cat-file: it stopped early".into()));
             };
             found.push(String::from_utf8(text.to_vec()).ok());
             left = left.get(size + 1..).unwrap_or_default();
@@ -348,7 +352,7 @@ impl History {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| match e.kind() {
-                io::ErrorKind::NotFound => Error::Git("is not installed".into()),
+                io::ErrorKind::NotFound => Error::Git(Phrase::of(|l| l.git.not_installed).into()),
                 _ => e.into(),
             })?;
         if let Some(mut stdin) = child.stdin.take() {
@@ -385,7 +389,7 @@ impl History {
             let what = args.first().unwrap_or(&"");
             return Err(match git::failed(what, &said) {
                 halted @ Error::Halted(_) => halted,
-                _ => Error::Git(format!("{what}: {}", said.trim())),
+                _ => Error::Git(format!("git {what}: {}", said.trim()).into()),
             });
         }
         Ok((out, whole))

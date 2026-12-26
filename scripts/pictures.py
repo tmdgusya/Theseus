@@ -293,20 +293,25 @@ def project(stage, name, files):
 CARDS = {"cards/apple-cake.txt": APPLE, "cards/plum-dumplings.txt": "Plum dumplings (Gran)\n", "cards/sunday-soup.txt": "Sunday soup (Gran)\n"}
 
 
-def begin(stage, goal, answers, shot=lambda *_: None):
+# What stands on the screen of each language: the bridge speaks as the person writes.
+ENGLISH = {"yes": "Yes, start with this", "who": "Who is it for", "why": "What gets better", "rule": "Keep it short and simple", "agree": "Looks right, start"}
+KOREAN = {"yes": "네, 이걸로 시작하기", "who": "누구를 위한 건가요", "why": "무엇이 좋아지나요", "rule": "짧고 단순하게 하기", "agree": "맞아요, 시작하기"}
+
+
+def begin(stage, goal, answers, words=ENGLISH, shot=lambda *_: None):
     """From the first goal to work under way."""
     stage.see("Talk to Theseus")
     stage.say(goal)
-    stage.pick("Yes, start with this", "Down")
+    stage.pick(words["yes"], "Down")
     stage.key("Enter")
-    stage.see("Who is it for")
+    stage.see(words["who"])
     stage.say(answers[0])
-    stage.see("What gets better")
+    stage.see(words["why"])
     shot("goal")
     stage.say(answers[1])
-    stage.pick("Keep it short and simple", "Down")
+    stage.pick(words["rule"], "Down")
     stage.key("Enter")
-    stage.pick("Looks right, start", "Down")
+    stage.pick(words["agree"], "Down")
     shot("card")
     stage.key("Enter")
 
@@ -319,7 +324,7 @@ def session(stage, look, args):
     def shot(name, rest=1.6):
         stage.picture(f"{name}-{look}", rest)
 
-    begin(stage, GOAL, ANSWERS, shot)
+    begin(stage, GOAL, ANSWERS, shot=shot)
     stage.see("1 step done")
     shot("work")
     stage.key("F2", "Enter")
@@ -355,7 +360,7 @@ def session(stage, look, args):
 def korean(stage):
     Model.turns = {"crew": list(KOREAN_CREW), "voice": list(KOREAN_VOICE)}
     stage.open(project(stage, "cookbook", CARDS), "--no-splash")
-    begin(stage, KOREAN_GOAL, KOREAN_ANSWERS)
+    begin(stage, KOREAN_GOAL, KOREAN_ANSWERS, KOREAN)
     stage.see("그대로 두었습니다")
     stage.say("사과 케이크를 보여 줘")
     stage.see("40분")

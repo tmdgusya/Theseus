@@ -5,6 +5,7 @@
 use serde_json::Value;
 use theseus_canon::{ALL_WORK, Way};
 use theseus_genesis::{HeldRule, Rules, room};
+use theseus_lang::Phrase;
 use theseus_ledger::{KeptRule, Talk, TalkKind, TaskId, is_own};
 
 use crate::bridge::Arg;
@@ -20,28 +21,18 @@ const WHEN: usize = 80;
 const RUN: usize = 4;
 const TELLING: usize = 8;
 
-/// What the card says below its head, after what is particular to the rule.
-pub const NOTE: &str = "Nothing starts now. Work that starts after your pick is held to it.";
-/// What it says of a rule to be dropped.
-pub const DROPS: &str = "Work under way still follows it.";
-
 /// That a pick writes to the repository, and where: some keep its history themselves.
-fn commits(call: &Call<'_>) -> Option<String> {
+fn commits(call: &Call<'_>) -> Option<Phrase> {
     let canon = call.canon?;
     let root = canon.bundle().root();
     let world = root.file_name()?.to_string_lossy();
     if theseus_canon::own_repository(root) {
-        return Some(format!(
-            "Your pick is written to {world}/always/ and kept in git, so it can be undone."
-        ));
+        return Some(Phrase::of(|l| l.can.kept_in_git(&world)));
     }
-    let to = canon.branch().map_or_else(
-        || "no branch: you have a single commit checked out".to_owned(),
-        |branch| format!("the branch you are on, {branch}"),
-    );
-    Some(format!(
-        "Your pick is written to {world}/always/ and committed to {to}."
-    ))
+    Some(Phrase::of(|l| match canon.branch() {
+        Some(branch) => l.can.committed_to(&world, &branch),
+        None => l.can.committed_loose(&world),
+    }))
 }
 
 fn line(asked: &Value, field: &str, max: usize) -> Result<Option<String>, String> {
@@ -96,31 +87,39 @@ pub(crate) fn keep(call: &Call<'_>, asked: &Value) -> Result<Arg, String> {
     room(others.map(|h| &h.way), &way).map_err(|full| {
         format!("{full} Ask them which rule to drop, or which one this takes the place of")
     })?;
-    let mut note = Vec::new();
-    note.extend(quote.pasted.map(|p| match p == way.said {
-        true => "You pasted this.".to_owned(),
-        false => format!("You pasted “{p}”."),
-    }));
-    note.extend(way.means.as_ref().map(|m| format!("I take it as: {m}")));
-    note.extend(
-        replaces
-            .as_ref()
-            .map(|old| format!("It takes the place of: {}", old.way.line())),
-    );
-    note.extend(
-        read_in(call, talk, &way)?.map(|from| {
-            format!("Some of these words also stand in {from} that I read in this talk.")
-        }),
-    );
-    note.push(NOTE.to_owned());
-    note.extend(commits(call));
+    let read = read_in(call, talk, &way)?;
+    let commits = commits(call);
+    let note = Phrase::with(|lang| {
+        let can = &lang.can;
+        let pasted = quote.pasted.as_ref().map(|p| match *p == way.said {
+            true => can.pasted_this.to_owned(),
+            false => can.you_pasted(p),
+        });
+        let lines = [
+            pasted,
+            way.means.as_ref().map(|m| can.i_take_it(m)),
+            replaces.map(|HeldRule { way, .. }| {
+                let means = way.means.as_ref().map(|m| lang.page.taken_as(m));
+                let means = means.map_or_else(String::new, |m| format!(" {m}"));
+                can.takes_place(&format!("“{}”{means}", way.said))
+            }),
+            read.map(|from| match from {
+                From::Pasted => can.also_pasted.to_owned(),
+                From::File => can.also_in_file.to_owned(),
+                From::Page => can.also_in_page.to_owned(),
+            }),
+            Some(can.keep_note.to_owned()),
+            commits.as_ref().map(|to| to.is(lang).to_owned()),
+        ];
+        lines.into_iter().flatten().collect::<Vec<_>>().join("\n")
+    });
     Ok(Arg {
         typed: way.said.clone(),
-        called: match way.for_all_work() {
-            true => format!("in all work: “{}”", way.said),
-            false => format!("when {}: “{}”", way.when, way.said),
-        },
-        note: Some(note.join("\n")),
+        called: Phrase::of(|l| match way.for_all_work() {
+            true => l.can.in_all_work(&way.said),
+            false => l.can.when(&way.when, &way.said),
+        }),
+        note: Some(note),
         keeps: Some(KeptRule {
             said: way.said,
             said_in: quote.message,
@@ -137,8 +136,9 @@ pub(crate) fn rule(call: &Call<'_>, v: &Value) -> Result<Arg, String> {
     let rule = held(&rules, v.as_str().unwrap_or_default().trim())?;
     Ok(Arg {
         typed: rule.id.to_string(),
-        called: format!("“{}”", rule.way.said),
-        note: commits(call).map(|to| format!("{DROPS}\n{to}")),
+        called: format!("“{}”", rule.way.said).into(),
+        note: commits(call)
+            .map(|to| Phrase::with(|lang| format!("{}\n{}", lang.can.forget_note, to.is(lang)))),
         ..Arg::default()
     })
 }
@@ -198,9 +198,17 @@ fn heard(call: &Call<'_>, talk: TaskId, words: &str) -> Result<quote::Quote, Str
     })
 }
 
+/// Where words that were read come from.
+#[derive(Clone, Copy)]
+enum From {
+    Pasted,
+    File,
+    Page,
+}
+
 /// What Theseus read in this talk that has the words of `way` in it: a hint for whoever picks. It
 /// misses a text that says the same in other words.
-fn read_in(call: &Call<'_>, talk: TaskId, way: &Way) -> Result<Option<&'static str>, String> {
+fn read_in(call: &Call<'_>, talk: TaskId, way: &Way) -> Result<Option<From>, String> {
     let e = |e: theseus_ledger::Error| e.to_string();
     let runs: Vec<String> = [Some(&way.said), way.means.as_ref()]
         .into_iter()
@@ -219,7 +227,7 @@ fn read_in(call: &Call<'_>, talk: TaskId, way: &Way) -> Result<Option<&'static s
     for m in call.ledger.spoken(talk).map_err(e)? {
         let pasted = call.ledger.pasted(m.message).map_err(e)?;
         if pasted.iter().any(|t| !is_own(t) && has(t)) {
-            return Ok(Some("what you pasted"));
+            return Ok(Some(From::Pasted));
         }
     }
     let read = call.ledger.read_in(talk).map_err(e)?;
@@ -227,7 +235,7 @@ fn read_in(call: &Call<'_>, talk: TaskId, way: &Way) -> Result<Option<&'static s
         .iter()
         .find(|(_, text)| has(text))
         .map(|(by, _)| match by.as_str() {
-            "fs.read" => "a file",
-            _ => "a page of the project",
+            "fs.read" => From::File,
+            _ => From::Page,
         }))
 }

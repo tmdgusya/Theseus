@@ -9,9 +9,10 @@
 //! The card must say exactly what will happen, in the words that will be used: it is what the
 //! sovereign agrees to.
 
-use std::fmt::Write as _;
+use std::fmt::{Display, Write as _};
 
 use serde_json::{Value, json};
+use theseus_lang::{Lang, Phrase, Texts};
 use theseus_ledger::{ActOption, KeptRule, ProposalId, Ref, TalkKind, Task, TaskId, TaskStatus};
 use theseus_script::ScriptError;
 
@@ -35,9 +36,9 @@ const TEXT: usize = 300;
 #[derive(Default)]
 pub(crate) struct Arg {
     pub typed: String,
-    pub called: String,
+    pub called: Phrase,
     /// What to know before choosing, in place of the action's own note.
-    pub note: Option<String>,
+    pub note: Option<Phrase>,
     pub keeps: Option<KeptRule>,
 }
 
@@ -59,12 +60,12 @@ pub struct Action {
     /// The command it stands for; `{}` is the argument.
     pub line: &'static str,
     /// The words on the button: what choosing it does, in at most 14 columns or so.
-    pub button: &'static str,
-    /// What will happen, in words a newcomer understands: the card's head. `{}` is the argument as
-    /// people call it.
-    pub says: &'static str,
+    pub button: fn(Lang) -> &'static str,
+    /// What will happen, in words a newcomer understands: the card's head. It is given the argument
+    /// as people call it.
+    pub says: fn(Lang, &dyn Display) -> String,
     /// What to know before choosing: what it costs, what stays, that it cannot be undone.
-    pub note: &'static str,
+    pub note: Option<fn(Lang) -> String>,
     /// It only shows something and changes nothing: the bridge opens it without a choice.
     pub look: bool,
 }
@@ -85,9 +86,14 @@ fn task(call: &Call<'_>, v: &Value) -> Result<Task, String> {
 fn named(t: &Task) -> Arg {
     Arg {
         typed: t.id.to_string(),
-        called: format!("“{}”", t.title),
+        called: quoted(&t.title),
         ..Arg::default()
     }
+}
+
+/// A name somebody gave, in the marks it stands in.
+fn quoted(name: &str) -> Phrase {
+    format!("“{name}”").into()
 }
 
 /// Why nothing is done with an offer whose place a newer one took.
@@ -143,14 +149,14 @@ pub static TELL: Wants = Wants {
         })?;
         Ok(Arg {
             typed: format!("{} {}", t.id, quote.sentence),
-            called: format!("the crew of “{}”: “{}”", t.title, quote.sentence),
-            note: quote.pasted.map(|p| format!("You pasted “{p}”.\n{TOLD}")),
+            called: Phrase::of(|l| l.can.crew_of(&t.title, &quote.sentence)),
+            note: quote.pasted.map(|p| {
+                Phrase::with(|l| format!("{}\n{}", l.can.you_pasted(&p), l.can.tell_note))
+            }),
             ..Arg::default()
         })
     },
 };
-/// What comes of that, on its card.
-const TOLD: &str = "It hears this after the step it is on, and answers on the page of the work.";
 
 /// Work offered in a conversation that ended undone and was not tried again.
 pub static UNDONE: Wants = Wants {
@@ -236,8 +242,8 @@ pub static OFFERED: Wants = Wants {
         }
         if in_front(call, talk).map_err(|e| e.to_string())? == Some(t.id) {
             return Err(format!(
-                "the card of {} is already in front of them, just above the box; tell them to pick “Start it” there",
-                t.id
+                "the card of {} is already in front of them, just above the box; tell them to pick “{}” there",
+                t.id, call.lang.act.start_it
             ));
         }
         Ok(named(&t))
@@ -269,23 +275,30 @@ pub static SPLIT: Wants = Wants {
             let part = call.ledger.task(*id).map_err(|e| e.to_string())?;
             let mut about = Vec::new();
             if !parts.iter().any(|p| p.task == *id) {
-                about.push("once more".to_owned());
+                about.push(Phrase::of(|l| l.can.once_more));
             }
             if part.serves != t.serves {
                 let goal = call.canon.and_then(|c| c.bundle().read(&part.serves));
                 let goal = goal
                     .and_then(|g| g.title.as_deref())
                     .unwrap_or(&part.serves);
-                about.push(format!("for another goal: {goal}"));
+                about.push(Phrase::of(|l| l.can.for_goal(&goal)));
             }
-            titles.push(match about.is_empty() {
-                true => format!("“{}”", part.title),
-                false => format!("“{}” ({})", part.title, about.join(", ")),
-            });
+            titles.push((part.title, about));
         }
         Ok(Arg {
             typed: ids.join(" "),
-            called: format!("“{}”: {}", t.title, titles.join(", ")),
+            called: Phrase::with(|lang| {
+                let part = |(title, about): &(String, Vec<Phrase>)| {
+                    let about: Vec<_> = about.iter().map(|a| a.is(lang)).collect();
+                    match about.is_empty() {
+                        true => format!("“{title}”"),
+                        false => format!("“{title}” ({})", about.join(", ")),
+                    }
+                };
+                let all: Vec<_> = titles.iter().map(part).collect();
+                lang.can.parts_of(&t.title, &all.join(", "))
+            }),
             ..Arg::default()
         })
     },
@@ -317,7 +330,7 @@ pub static TALK: Wants = Wants {
         }
         Ok(Arg {
             typed: t.id.to_string(),
-            called: format!("“{called}”"),
+            called: quoted(&called),
             ..Arg::default()
         })
     },
@@ -341,7 +354,7 @@ pub static RECORD: Wants = Wants {
         }
         Ok(Arg {
             typed: s.to_owned(),
-            called: s.to_owned(),
+            called: s.into(),
             ..Arg::default()
         })
     },
@@ -357,7 +370,7 @@ pub static CONCEPT: Wants = Wants {
         let concept = held.ok_or_else(|| format!("{s} does not exist"))?;
         Ok(Arg {
             typed: s.to_owned(),
-            called: format!("“{}”", concept.title.as_deref().unwrap_or(s)),
+            called: quoted(concept.title.as_deref().unwrap_or(s)),
             ..Arg::default()
         })
     },
@@ -378,7 +391,7 @@ pub static DOLLARS: Wants = Wants {
         let n = dollars(&v.as_str().map_or_else(|| v.to_string(), str::to_owned))?;
         Ok(Arg {
             typed: format!("{n:.2}"),
-            called: format!("${n:.2}"),
+            called: format!("${n:.2}").into(),
             ..Arg::default()
         })
     },
@@ -394,7 +407,7 @@ pub static WORDS: Wants = Wants {
             return Err(format!("needs 1 to {TEXT} characters of text"));
         }
         Ok(Arg {
-            called: format!("“{text}”"),
+            called: quoted(&text),
             typed: text,
             ..Arg::default()
         })
@@ -425,11 +438,11 @@ fn goal(v: &Value, soon: bool) -> Result<Arg, String> {
     };
     let typed = order.to_string();
     // the card says one thing and the command must do the same
-    if GoalOrder::parse(&typed)? != order {
+    if GoalOrder::parse(&typed).map_err(|e| e.en().to_owned())? != order {
         return Err("say it without \" | \"".into());
     }
     Ok(Arg {
-        called: order.called(),
+        called: Phrase::with(|lang| order.called(lang)),
         typed,
         ..Arg::default()
     })
@@ -471,7 +484,7 @@ fn set_goal(call: &Call<'_>, v: &Value, over: bool) -> Result<Arg, String> {
     }
     Ok(Arg {
         typed: s.to_owned(),
-        called: format!("“{}”", c.title.as_deref().unwrap_or(s)),
+        called: quoted(c.title.as_deref().unwrap_or(s)),
         ..Arg::default()
     })
 }
@@ -523,12 +536,10 @@ pub static ANSWER: Wants = Wants {
         }
         // unlike a choice of the question's own, what the work makes of these is open
         let own = |o: &String| o.to_lowercase() == answer.to_lowercase();
-        let note = (!p.options.is_empty() && !p.options.iter().any(own)).then(|| {
-            "These words are none of its choices. The work gets them as they are. An answer stays."
-                .into()
-        });
+        let note = (!p.options.is_empty() && !p.options.iter().any(own))
+            .then(|| Phrase::of(|l| l.can.none_of_its_choices));
         Ok(Arg {
-            called: format!("“{answer}” to “{}”", p.question),
+            called: Phrase::with(|l| l.can.answer_to(&answer, &p.question.is(l))),
             typed: line,
             note,
             ..Arg::default()
@@ -552,15 +563,11 @@ pub static PROPOSAL: Wants = Wants {
         let title = held.and_then(|c| c.title.as_deref());
         Ok(Arg {
             typed: id.to_string(),
-            called: format!("“{}”", title.or(p.title()).unwrap_or(&p.target)),
+            called: quoted(title.or(p.title()).unwrap_or(&p.target)),
             ..Arg::default()
         })
     },
 };
-
-/// What yolo leaves to the sovereign, and the way out: on its card, and again once it is picked.
-pub const YOLO: &str = "I still ask when work has a question, and before changing what the project \
-    knows or is for, my core rules, or a spending limit. To leave: Shift+Tab, or /autonomy pilot.";
 
 /// A rule for how work is done, in words of theirs that the host looks up ([`keep`]).
 pub static RULE: Wants = Wants {
@@ -626,465 +633,498 @@ pub static ACTIONS: &[Action] = &[
         name: FIRST,
         wants: Some(&WORDS),
         line: "/genesis {}",
-        button: "Start with this",
-        says: "Your first goal: {}",
-        note: "Three short questions come first. Nothing is written into the project, and no work starts, until you agree to what I understood.",
+        button: |l| l.can.goal_first_button,
+        says: |l, it| l.can.goal_first_says(it),
+        note: Some(|l| l.can.goal_first_note.into()),
         look: false,
     },
     Action {
         name: "goal",
         wants: Some(&AIM),
         line: "/goal {}",
-        button: "Set the goal",
-        says: "Make {} a goal of the project",
-        note: "Work can serve it from then on. It is written into the project and saved.",
+        button: |l| l.can.goal_button,
+        says: |l, it| l.can.goal_says(it),
+        note: Some(|l| l.can.goal_note.into()),
         look: false,
     },
     Action {
         name: "goal.soon",
         wants: Some(&AIM_SOON),
         line: "/goal {}",
-        button: "Set the goal",
-        says: "Make {} the goal for the next days",
-        note: "It is written into the project and saved. When crews are sent, work for it goes without asking you again, unless the mode is ask.",
+        button: |l| l.can.goal_button,
+        says: |l, it| l.can.goal_soon_says(it),
+        note: Some(|l| l.can.goal_soon_note.into()),
         look: false,
     },
     Action {
         name: "goal.done",
         wants: Some(&UNDER_WAY),
         line: "/goal done {}",
-        button: "It is reached",
-        says: "Mark the goal {} as reached",
-        note: "Work under way goes on, and no new work is for it. It stays on record, and can be taken up again.",
+        button: |l| l.can.goal_done_button,
+        says: |l, it| l.can.goal_done_says(it),
+        note: Some(|l| l.can.goal_done_note.into()),
         look: false,
     },
     Action {
         name: "goal.drop",
         wants: Some(&UNDER_WAY),
         line: "/goal drop {}",
-        button: "Drop the goal",
-        says: "Drop the goal {}",
-        note: "Work under way goes on, and no new work is for it. It stays on record, and can be taken up again.",
+        button: |l| l.can.goal_drop_button,
+        says: |l, it| l.can.goal_drop_says(it),
+        note: Some(|l| l.can.goal_drop_note.into()),
         look: false,
     },
     Action {
         name: "goal.reopen",
         wants: Some(&OVER),
         line: "/goal reopen {}",
-        button: "Take it up",
-        says: "Take up the goal {} again",
-        note: "Work can serve it again.",
+        button: |l| l.can.goal_reopen_button,
+        says: |l, it| l.can.goal_reopen_says(it),
+        note: Some(|l| l.can.goal_reopen_note.into()),
         look: false,
     },
     Action {
         name: "keep",
         wants: Some(&RULE),
         line: "/always {}",
-        button: "Always",
-        says: "Always, {}",
-        note: keep::NOTE,
+        button: |l| l.can.keep_button,
+        says: |l, it| l.can.keep_says(it),
+        note: Some(|l| l.can.keep_note.into()),
         look: false,
     },
     Action {
         name: "forget",
         wants: Some(&KEPT),
         line: "/forget {}",
-        button: "Drop it",
-        says: "No longer hold work to {}",
-        note: keep::DROPS,
+        button: |l| l.can.forget_button,
+        says: |l, it| l.can.forget_says(it),
+        note: Some(|l| l.can.forget_note.into()),
         look: false,
     },
     Action {
         name: "open.proposal",
         wants: Some(&PROPOSAL),
         line: "/proposals {}",
-        button: "Open it",
-        says: "The change to {}, to read and decide on",
-        note: "",
+        button: |l| l.can.open_it,
+        says: |l, it| l.can.open_proposal_says(it),
+        note: None,
         look: true,
     },
     Action {
         name: "open.proposals",
         wants: None,
         line: "/proposals",
-        button: "Open them",
-        says: "The changes that wait for your yes or no",
-        note: "",
+        button: |l| l.can.open_them,
+        says: |l, _| l.can.open_proposals_says.into(),
+        note: None,
         look: true,
     },
     Action {
         name: "answer",
         wants: Some(&ANSWER),
         line: "/answer {}",
-        button: "Answer with this",
-        says: "Answer {}",
-        note: "The work that asked goes on with it. An answer stays as it is.",
+        button: |l| l.can.answer_button,
+        says: |l, it| l.can.answer_says(it),
+        note: Some(|l| l.can.answer_note.into()),
         look: false,
     },
     Action {
         name: "dispatch",
         wants: None,
         line: "/dispatch",
-        button: "Send crews",
-        says: "Send crews to the tasks that are ready",
-        note: "Work offered in a talk still waits for your own choice.",
+        button: |l| l.can.dispatch_button,
+        says: |l, _| l.can.dispatch_says.into(),
+        note: Some(|l| l.can.dispatch_note.into()),
         look: false,
     },
     Action {
         name: "start",
         wants: Some(&OFFERED),
         line: "/start {}",
-        button: "Start it",
-        says: "Start {}",
-        note: "A crew takes it up at once, and tells you here how it went.",
+        button: |l| l.can.start_button,
+        says: |l, it| l.can.start_says(it),
+        note: Some(|l| l.can.start_note.into()),
         look: false,
     },
     Action {
         name: "start.parts",
         wants: Some(&SPLIT),
         line: "/start {}",
-        button: "Start them",
-        says: "Start the parts of {}",
-        note: "Crews take them up at once, as many as may work side by side.",
+        button: |l| l.can.start_parts_button,
+        says: |l, it| l.can.start_parts_says(it),
+        note: Some(|l| l.can.start_parts_note.into()),
         look: false,
     },
     Action {
         name: "task",
         wants: Some(&WORDS),
         line: "/task {}",
-        button: "Start now",
-        says: "Start a crew on {} right away",
-        note: "",
+        button: |l| l.can.task_button,
+        says: |l, it| l.can.task_says(it),
+        note: None,
         look: false,
     },
     Action {
         name: "tell",
         wants: Some(&TELL),
         line: "/tell {}",
-        button: "Tell it",
-        says: "Tell {}",
-        note: TOLD,
+        button: |l| l.can.tell_button,
+        says: |l, it| l.can.tell_says(it),
+        note: Some(|l| l.can.tell_note.into()),
         look: false,
     },
     Action {
         name: "stop",
         wants: Some(&WORK),
         line: "/stop {}",
-        button: "Stop it",
-        says: "Stop {}",
-        note: "What it did so far stays. It cannot go on later, only start again.",
+        button: |l| l.can.stop_button,
+        says: |l, it| l.can.stop_says(it),
+        note: Some(|l| l.can.stop_note.into()),
         look: false,
     },
     Action {
         name: "stop.all",
         wants: None,
         line: "/stop all",
-        button: "Stop all",
-        says: "Stop all work, also what waits for an answer",
-        note: "Nothing goes on until you say so. What was done so far stays. Work that had begun cannot go on later, only start again; the rest waits for you to start it. If yolo is on, it ends too.",
+        button: |l| l.can.stop_all_button,
+        says: |l, _| l.can.stop_all_says.into(),
+        note: Some(|l| l.can.stop_all_note.into()),
         look: false,
     },
     Action {
         name: "resume",
         wants: None,
         line: "/resume",
-        button: "Go on",
-        says: "Go on with the work that was cut off",
-        note: "It goes on from where it was.",
+        button: |l| l.can.resume_button,
+        says: |l, _| l.can.resume_says.into(),
+        note: Some(|l| l.can.resume_note.into()),
         look: false,
     },
     Action {
         name: "again",
         wants: Some(&UNDONE),
         line: "/again {}",
-        button: "Try again",
-        says: "Try {} once more",
-        note: "It starts over. What was done before stays.",
+        button: |l| l.can.again_button,
+        says: |l, it| l.can.again_says(it),
+        note: Some(|l| l.can.again_note.into()),
         look: false,
     },
     Action {
         name: "show.budget",
         wants: None,
         line: "/budget",
-        button: "Show it",
-        says: "What was spent today, and the limits",
-        note: "",
+        button: |l| l.can.show_it,
+        says: |l, _| l.can.show_budget_says.into(),
+        note: None,
         look: true,
     },
     Action {
         name: "budget.day",
         wants: Some(&DOLLARS),
         line: "/budget day {}",
-        button: "Set the limit",
-        says: "Spend at most {} a day",
-        note: "At the limit all work stops, and my answers too, until {midnight}, when a new day is counted, or until you set a higher one with /budget day. A model whose price I do not know is not counted.",
+        button: |l| l.can.budget_day_button,
+        says: |l, it| l.can.budget_day_says(it),
+        note: Some(|l| l.can.budget_day_note(&day_begins())),
         look: false,
     },
     Action {
         name: "budget.none",
         wants: None,
         line: "/budget day none",
-        button: "No limit",
-        says: "Spend as many dollars a day as the work takes",
-        note: "",
+        button: |l| l.can.budget_none_button,
+        says: |l, _| l.can.budget_none_says.into(),
+        note: None,
         look: false,
     },
     Action {
         name: "open.models",
         wants: None,
         line: "/models",
-        button: "Open it",
-        says: "Connect a model or an account, or choose another model",
-        note: "",
+        button: |l| l.can.open_it,
+        says: |l, _| l.can.open_models_says.into(),
+        note: None,
         look: true,
     },
     Action {
         name: "show.crew",
         wants: None,
         line: "/crew",
-        button: "Show it",
-        says: "Who does the work, and what each may do",
-        note: "",
+        button: |l| l.can.show_it,
+        says: |l, _| l.can.show_crew_says.into(),
+        note: None,
         look: true,
     },
     Action {
         name: "autonomy.ask",
         wants: None,
         line: "/autonomy ask",
-        button: "Switch to ask",
-        says: "Wait until you start each piece of work, the parts of a plan too",
-        note: "Work under way goes on.",
+        button: |l| l.can.autonomy_ask_button,
+        says: |l, _| l.can.autonomy_ask_says.into(),
+        note: Some(|l| l.can.autonomy_ask_note.into()),
         look: false,
     },
     Action {
         name: "autonomy.pilot",
         wants: None,
         line: "/autonomy pilot",
-        button: "Switch to pilot",
-        says: "Wait until you start what I offer; the parts of its plan for the same goal follow by themselves",
-        note: "Parts for another goal wait for you.",
+        button: |l| l.can.autonomy_pilot_button,
+        says: |l, _| l.can.autonomy_pilot_says.into(),
+        note: Some(|l| l.can.autonomy_pilot_note.into()),
         look: false,
     },
     Action {
         name: "autonomy.auto",
         wants: None,
         line: "/autonomy auto",
-        button: "Switch to auto",
-        says: "As in pilot, and /dispatch sends out all ready work without a question",
-        note: "What I offer still waits for you. The limits on what it may use stay.",
+        button: |l| l.can.autonomy_auto_button,
+        says: |l, _| l.can.autonomy_auto_says.into(),
+        note: Some(|l| l.can.autonomy_auto_note.into()),
         look: false,
     },
     Action {
         name: "autonomy.yolo",
         wants: None,
         line: "/autonomy yolo",
-        button: "Switch to yolo",
-        says: "Start all work, also whatever I offer in a talk, without asking you",
-        note: YOLO,
+        button: |l| l.can.autonomy_yolo_button,
+        says: |l, _| l.can.autonomy_yolo_says.into(),
+        note: Some(|l| l.can.yolo_asks.into()),
         look: false,
     },
     Action {
         name: "autonomy.show",
         wants: None,
         line: "/autonomy",
-        button: "Show it",
-        says: "How much I may do by myself",
-        note: "",
+        button: |l| l.can.show_it,
+        says: |l, _| l.can.autonomy_show_says.into(),
+        note: None,
+        look: true,
+    },
+    Action {
+        name: "language.ko",
+        wants: None,
+        line: "/language ko",
+        button: |l| l.can.language_ko_button,
+        says: |l, _| l.can.language_ko_says.into(),
+        note: Some(|l| l.can.language_note.into()),
+        look: false,
+    },
+    Action {
+        name: "language.en",
+        wants: None,
+        line: "/language en",
+        button: |l| l.can.language_en_button,
+        says: |l, _| l.can.language_en_says.into(),
+        note: Some(|l| l.can.language_note.into()),
+        look: false,
+    },
+    Action {
+        name: "language.auto",
+        wants: None,
+        line: "/language auto",
+        button: |l| l.can.language_auto_button,
+        says: |l, _| l.can.language_auto_says.into(),
+        note: Some(|l| l.can.language_auto_note.into()),
+        look: false,
+    },
+    Action {
+        name: "language.show",
+        wants: None,
+        line: "/language",
+        button: |l| l.can.show_it,
+        says: |l, _| l.can.language_show_says.into(),
+        note: None,
         look: true,
     },
     Action {
         name: "improve.auto",
         wants: None,
         line: "/improve hull auto",
-        button: "Apply them",
-        says: "Change my own program by myself once the tests pass",
-        note: "Every change is on record and can be taken back.",
+        button: |l| l.can.improve_auto_button,
+        says: |l, _| l.can.improve_auto_says.into(),
+        note: Some(|l| l.can.improve_auto_note.into()),
         look: false,
     },
     Action {
         name: "improve.ask",
         wants: None,
         line: "/improve hull sovereign",
-        button: "Ask me first",
-        says: "Change my own program only when you approve it",
-        note: "What was changed so far stays.",
+        button: |l| l.can.improve_ask_button,
+        says: |l, _| l.can.improve_ask_says.into(),
+        note: Some(|l| l.can.improve_ask_note.into()),
         look: false,
     },
     Action {
         name: "improve.show",
         wants: None,
         line: "/improve",
-        button: "Show it",
-        says: "How I may change my own program",
-        note: "",
+        button: |l| l.can.show_it,
+        says: |l, _| l.can.improve_show_says.into(),
+        note: None,
         look: true,
     },
     Action {
         name: "dream.now",
         wants: None,
         line: "/dream now",
-        button: "Dream now",
-        says: "Look back over the finished work now, and write down what can be done better",
-        note: "It uses the model, within the limit set for it, and gives way when you write to me.",
+        button: |l| l.can.dream_now_button,
+        says: |l, _| l.can.dream_now_says.into(),
+        note: Some(|l| l.can.dream_now_note.into()),
         look: false,
     },
     Action {
         name: "dream.off",
         wants: None,
         line: "/dream off",
-        button: "Stop dreaming",
-        says: "Stop looking back over finished work while you are away",
-        note: "What was learned stays.",
+        button: |l| l.can.dream_off_button,
+        says: |l, _| l.can.dream_off_says.into(),
+        note: Some(|l| l.can.dream_off_note.into()),
         look: false,
     },
     Action {
         name: "dream.on",
         wants: None,
         line: "/dream on",
-        button: "Dream again",
-        says: "Look back over finished work while you are away, and learn from it",
-        note: "It uses the model, within the limit set for it.",
+        button: |l| l.can.dream_on_button,
+        says: |l, _| l.can.dream_on_says.into(),
+        note: Some(|l| l.can.dream_on_note.into()),
         look: false,
     },
     Action {
         name: "log.seal",
         wants: None,
         line: "/log seal",
-        button: "Close the day",
-        says: "Close the newest day of the logbook and save it as a page of the project",
-        note: "A day is closed once; this cannot be undone.",
+        button: |l| l.can.log_seal_button,
+        says: |l, _| l.can.log_seal_says.into(),
+        note: Some(|l| l.can.log_seal_note.into()),
         look: false,
     },
     Action {
         name: "new",
         wants: None,
         line: "/new",
-        button: "Start fresh",
-        says: "Begin a new conversation",
-        note: "This one is kept on record, but I start without it.",
+        button: |l| l.can.new_button,
+        says: |l, _| l.can.new_says.into(),
+        note: Some(|l| l.can.new_note.into()),
         look: false,
     },
     Action {
         name: "back",
         wants: Some(&TALK),
         line: "/back {}",
-        button: "Go back",
-        says: "Go back to the talk that began with {}",
-        note: "This one is kept too.",
+        button: |l| l.can.back_button,
+        says: |l, it| l.can.back_says(it),
+        note: Some(|l| l.can.back_note.into()),
         look: false,
     },
     Action {
         name: "open.knowledge",
         wants: None,
         line: "/open knowledge",
-        button: "Open it",
-        says: "What I know and believe about the project",
-        note: "",
+        button: |l| l.can.open_it,
+        says: |l, _| l.can.open_knowledge_says.into(),
+        note: None,
         look: true,
     },
     Action {
         name: "open.goals",
         wants: None,
         line: "/open goals",
-        button: "Open it",
-        says: "The goals, and the work that serves each",
-        note: "",
+        button: |l| l.can.open_it,
+        says: |l, _| l.can.open_goals_says.into(),
+        note: None,
         look: true,
     },
     Action {
         name: "open.work",
         wants: None,
         line: "/open work",
-        button: "Open it",
-        says: "What needs you, and what the crews are doing",
-        note: "",
+        button: |l| l.can.open_it,
+        says: |l, _| l.can.open_work_says.into(),
+        note: None,
         look: true,
     },
     Action {
         name: "open.history",
         wants: None,
         line: "/open history",
-        button: "Open it",
-        says: "What happened, and when",
-        note: "",
+        button: |l| l.can.open_it,
+        says: |l, _| l.can.open_history_says.into(),
+        note: None,
         look: true,
     },
     Action {
         name: "read",
         wants: Some(&CONCEPT),
         line: "/read {}",
-        button: "Open it",
-        says: "{}, in full",
-        note: "",
+        button: |l| l.can.open_it,
+        says: |l, it| l.can.read_says(it),
+        note: None,
         look: true,
     },
     Action {
         name: "history",
         wants: Some(&CONCEPT),
         line: "/history {}",
-        button: "Open it",
-        says: "How {} changed, and why",
-        note: "",
+        button: |l| l.can.open_it,
+        says: |l, it| l.can.history_says(it),
+        note: None,
         look: true,
     },
     Action {
         name: "fonts.install",
         wants: None,
         line: "/fonts install",
-        button: "Install fonts",
-        says: "Install the fonts that are missing here, so that Korean text and every sign show",
-        note: "At most 5 MB, into your own font folder. The settings of the terminal stay as they are.",
+        button: |l| l.can.fonts_install_button,
+        says: |l, _| l.can.fonts_install_says.into(),
+        note: Some(|l| l.can.fonts_install_note.into()),
         look: false,
     },
     Action {
         name: "fonts.show",
         wants: None,
         line: "/fonts",
-        button: "Show it",
-        says: "Which characters have no font here, and what to do about boxes instead of letters",
-        note: "",
+        button: |l| l.can.show_it,
+        says: |l, _| l.can.fonts_show_says.into(),
+        note: None,
         look: true,
     },
     Action {
         name: "fonts.korean",
         wants: None,
         line: "/fonts set",
-        button: "Show the change",
-        says: "How to bring Korean letters closer together in this terminal, when they stand too far apart",
-        note: "It shows the exact change to the settings, and makes it only when that is picked.",
+        button: |l| l.can.fonts_korean_button,
+        says: |l, _| l.can.fonts_korean_says.into(),
+        note: Some(|l| l.can.fonts_korean_note.into()),
         look: true,
     },
     Action {
         name: "fonts.undo",
         wants: None,
         line: "/fonts undo",
-        button: "Take it back",
-        says: "Take back what Theseus changed for Korean letters",
-        note: "The fonts made for it go too. What you changed yourself stays.",
+        button: |l| l.can.fonts_undo_button,
+        says: |l, _| l.can.fonts_undo_says.into(),
+        note: Some(|l| l.can.fonts_undo_note.into()),
         look: false,
     },
     Action {
         name: "changes",
         wants: Some(&WORK),
         line: "/changes {}",
-        button: "Show changes",
-        says: "The files {} changed, line by line",
-        note: "",
+        button: |l| l.can.changes_button,
+        says: |l, it| l.can.changes_says(it),
+        note: None,
         look: true,
     },
     Action {
         name: "why",
         wants: Some(&RECORD),
         line: "/why {}",
-        button: "Open it",
-        says: "The reason behind {}",
-        note: "Work that was split up also shows its parts, and what each one waits for.",
+        button: |l| l.can.open_it,
+        says: |l, it| l.can.why_says(it),
+        note: Some(|l| l.can.why_note.into()),
         look: true,
     },
 ];
-
-/// Stands in a note for the time at which the ledger's next day begins.
-const MIDNIGHT: &str = "{midnight}";
 
 /// When a day of the ledger (UTC) begins on the clock of whoever reads it: `09:00`.
 pub fn day_begins() -> String {
@@ -1096,18 +1136,21 @@ pub fn day_begins() -> String {
 
 impl Action {
     fn option(&self, with: Option<&Arg>) -> ActOption {
-        let fill = |text: &str, arg: fn(&Arg) -> &str| match with {
-            Some(a) => text.replace("{}", arg(a)),
-            None => text.to_owned(),
-        };
         ActOption {
             name: self.name.to_owned(),
-            line: fill(self.line, |a| &a.typed),
-            button: self.button.to_owned(),
-            says: fill(self.says, |a| &a.called),
+            line: with.map_or_else(
+                || self.line.to_owned(),
+                |a| self.line.replace("{}", &a.typed),
+            ),
+            button: Phrase::with(self.button),
+            says: Phrase::with(|lang| match with {
+                Some(a) => (self.says)(lang, &a.called.is(lang)),
+                None => (self.says)(lang, &""),
+            }),
             note: with
                 .and_then(|a| a.note.clone())
-                .unwrap_or_else(|| self.note.replace(MIDNIGHT, &day_begins())),
+                .or_else(|| self.note.map(Phrase::with))
+                .unwrap_or_default(),
             look: self.look,
             keeps: with.and_then(|a| a.keeps.clone()),
         }
@@ -1194,11 +1237,35 @@ pub(crate) fn offer(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptErro
             "The bridge opens it once you have answered; Esc brings them back."
         ));
     }
-    let buttons: Vec<_> = options.iter().map(|o| format!("“{}”", o.button)).collect();
+    let buttons: Vec<_> = options
+        .iter()
+        .map(|o| format!("“{}”", o.button.is(call.lang)))
+        .collect();
     Ok(json!(format!(
-        "On a card under your answer, with the buttons {} and “Not now”. Nothing has happened: only their pick does it.",
-        buttons.join(", ")
+        "On a card under your answer, with the buttons {} and “{}”. Nothing has happened: only their pick does it.",
+        buttons.join(", "),
+        call.lang.card.not_now
     )))
+}
+
+/// What Theseus has to know to speak of buttons, when they are not in the language its
+/// instructions name them in.
+pub fn spoken(lang: Lang) -> Option<String> {
+    let names: [fn(&Texts) -> &'static str; 5] = [
+        |l| l.act.start_it,
+        |l| l.act.not_yet,
+        |l| l.card.not_now,
+        |l| l.act.approve,
+        |l| l.act.reject,
+    ];
+    let names = names.map(|name| format!("“{}” reads “{}”", name(&Lang::En), name(&lang)));
+    (lang != Lang::En).then(|| {
+        format!(
+            "the buttons and notices of the bridge are in {} now; name a button by what stands on it: {}",
+            lang.name(),
+            names.join(", ")
+        )
+    })
 }
 
 /// The table as the model sees it. `world`: the project has one.
@@ -1218,8 +1285,8 @@ pub(crate) fn declarations(world: bool) -> String {
             out,
             "  | {{ do: \"{}\"{with} }}{end} // {look}{}. {}",
             a.name,
-            a.says,
-            a.note.replace(MIDNIGHT, &day_begins())
+            (a.says)(Lang::En, &"{}"),
+            a.note.map_or_else(String::new, |note| note(Lang::En))
         );
     }
     out
@@ -1227,6 +1294,8 @@ pub(crate) fn declarations(world: bool) -> String {
 
 #[cfg(test)]
 mod tests {
+    use unicode_width::UnicodeWidthStr;
+
     use super::*;
 
     #[test]
@@ -1248,10 +1317,15 @@ mod tests {
             assert!(ACTIONS[..i].iter().all(|b| b.name != n), "{n} twice");
             assert!(a.line.starts_with('/'), "{n}");
             assert_eq!(a.line.contains("{}"), a.wants.is_some(), "{n}");
-            assert!(a.wants.is_some() || !a.says.contains("{}"), "{n}");
-            assert!(a.button.chars().count() <= 16, "{n}: a long button");
+            for lang in Lang::ALL {
+                let says = (a.says)(lang, &"{}");
+                assert_eq!(a.wants.is_some(), says.contains("{}"), "{n}");
+                assert!((a.button)(lang).width() <= 16, "{n}: a long button");
+            }
             // the words are for people who never read the docs
-            let words = format!("{} {} {}", a.button, a.says, a.note).to_lowercase();
+            let note = a.note.map_or_else(String::new, |note| note(Lang::En));
+            let says = (a.says)(Lang::En, &"{}");
+            let words = format!("{} {says} {note}", (a.button)(Lang::En)).to_lowercase();
             for jargon in [
                 "canon",
                 "petition",

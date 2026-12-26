@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, params};
 use theseus_genesis::{Asks, asks};
+use theseus_lang::{Lang, Phrase};
 use theseus_ledger::{PetitionId, Ref, TaskId, VERDICTS, Verdict};
 
 use crate::Reply;
@@ -115,8 +116,31 @@ impl Snapshot {
         self.petitions.get(id)
     }
 
+    /// `answer` as it was given to the petition: a verdict in words of the bridge.
+    pub(crate) fn answered_as(&self, id: PetitionId, answer: &str) -> Phrase {
+        match self.options(id) == VERDICTS {
+            true => Phrase::with(|lang| said_answer(answer, lang)),
+            false => answer.into(),
+        }
+    }
+
     pub(crate) fn waits(&self, id: PetitionId) -> bool {
         self.petition(id).is_some_and(|p| p.answer.is_none())
+    }
+}
+
+/// A verdict, and the words that went along with it, in the words of the bridge.
+fn said_answer(answer: &str, lang: Lang) -> String {
+    let Some((verdict, words)) = Verdict::said(answer) else {
+        return answer.to_owned();
+    };
+    let verdict = match verdict {
+        Verdict::Approved => lang.act.approve_word,
+        Verdict::Rejected => lang.act.reject_word,
+    };
+    match words {
+        Some(words) => format!("{verdict}: {words}"),
+        None => verdict.to_owned(),
     }
 }
 
@@ -148,6 +172,7 @@ pub(crate) fn plain(text: &str) -> String {
 pub(crate) fn agrees(text: &str) -> bool {
     let text = plain(text);
     is_yes(&text)
+        || (Lang::ALL.iter()).any(|lang| plain(lang.act.answer_with_this) == text)
         || text
             .split_once([' ', ','])
             .is_some_and(|(first, rest)| is_yes(first) && agrees(rest))
@@ -200,18 +225,23 @@ impl Tui {
     /// What can be picked about a question: its own options, words of one's own, a talk.
     pub(crate) fn question_choices(&self, p: PetitionId) -> Vec<(Choice, String)> {
         let options = self.snap.options(p);
+        let act = &self.lang.act;
         let other = match options {
-            [] => "Write an answer…",
-            some if some == VERDICTS => "Answer in words…",
-            _ => "Something else…",
+            [] => act.write_answer,
+            some if some == VERDICTS => act.in_words,
+            _ => act.something_else,
+        };
+        let word = |o: &String| match options == VERDICTS {
+            true => said_answer(o, self.lang),
+            false => o.clone(),
         };
         options
             .iter()
             .enumerate()
-            .map(|(i, o)| (Choice::Reply(p, i), o.clone()))
+            .map(|(i, o)| (Choice::Reply(p, i), word(o)))
             .chain([
                 (Choice::Other(p), other.to_owned()),
-                (Choice::Discuss(p), "Talk it over".to_owned()),
+                (Choice::Discuss(p), act.talk_over.to_owned()),
             ])
             .collect()
     }
@@ -220,7 +250,7 @@ impl Tui {
     /// answer as in the talk.
     pub(crate) fn deck_choices(&self, p: PetitionId) -> Vec<(Choice, String)> {
         let mut out = self.question_choices(p);
-        out.push((Choice::Why(p), "Why it asks".to_owned()));
+        out.push((Choice::Why(p), self.lang.act.why_it_asks.to_owned()));
         out
     }
 
@@ -229,26 +259,24 @@ impl Tui {
         let Some(h) = &self.held else {
             return Vec::new();
         };
+        let act = &self.lang.act;
         let back = if h.meant {
-            (Choice::Reword, "Change it")
+            (Choice::Reword, act.change_it)
         } else {
-            (Choice::JustTalk, "Just talking")
+            (Choice::JustTalk, act.just_talking)
         };
         let options = self.snap.options(h.petition);
         let named = options.iter().any(|o| plain(o) == plain(&h.words));
         let mut out = match self.snap.waits(h.petition) {
             true if options == VERDICTS => vec![
-                (Choice::Verdict(Verdict::Approved, !named), "Approve"),
-                (Choice::Verdict(Verdict::Rejected, false), "Reject"),
+                (Choice::Verdict(Verdict::Approved, !named), act.approve),
+                (Choice::Verdict(Verdict::Rejected, false), act.reject),
             ],
-            true => vec![(Choice::Send, "Answer with this")],
+            true => vec![(Choice::Send, act.answer_with_this)],
             false => Vec::new(),
         };
         if options == VERDICTS && !named && !out.is_empty() {
-            out.push((
-                Choice::Verdict(Verdict::Rejected, true),
-                "Reject, and say this",
-            ));
+            out.push((Choice::Verdict(Verdict::Rejected, true), act.reject_saying));
         }
         out.push(back);
         out.into_iter().map(|(c, w)| (c, w.to_owned())).collect()
@@ -288,7 +316,7 @@ impl Tui {
         self.chat.pick = Some(choice);
         self.chat.reveal = true;
         self.lit = Some(Instant::now());
-        self.notice = Some((format!("Enter picks “{button}” · Esc leaves it"), false));
+        self.notice = Some((self.lang.ask.enter_picks(&button), false));
     }
 
     /// Whether an `Enter` on what is lit is a pick: a "yes" did not light it only just now.
@@ -356,11 +384,11 @@ impl Tui {
     /// The words on the button of work offered or of a card's option.
     fn button(&self, choice: Choice) -> Option<String> {
         Some(match choice {
-            Choice::Start(_) => "Start it".to_owned(),
+            Choice::Start(_) => self.lang.act.start_it.to_owned(),
             Choice::Do(o, n) => {
                 let (_, _, acts) = self.snap.talk.newest()?;
                 let card = acts.iter().find(|a| a.id == o)?;
-                card.options.get(n)?.button.clone()
+                card.options.get(n)?.button.is(self.lang).to_owned()
             }
             _ => return None,
         })
@@ -375,10 +403,7 @@ impl Tui {
             if agrees(text) && !options.iter().any(|o| plain(o) == plain(text)) {
                 let (_, first) = self.held_choices().swap_remove(0);
                 self.clear_box();
-                self.notice = Some((
-                    format!("Pick “{first}” with ← → and Enter: words alone decide nothing"),
-                    false,
-                ));
+                self.notice = Some((self.lang.ask.pick_with_arrows(&first), false));
                 return true;
             }
             self.type_on();
@@ -457,7 +482,7 @@ impl Tui {
         if to.is_some()
             && let Err(why) = &reply
         {
-            self.notice = Some((format!("✗ {why}"), true));
+            self.notice = Some((format!("✗ {}", why.is(self.lang)), true));
         }
         self.hear(reply);
     }
@@ -465,10 +490,7 @@ impl Tui {
     /// Says on the footer that a line went to the talk while a question waits.
     pub(crate) fn still_waits(&mut self) {
         if self.snap.open_petitions().next().is_some() {
-            self.notice = Some((
-                "Sent as talk · the question still waits for your pick".into(),
-                false,
-            ));
+            self.notice = Some((self.lang.ask.sent_as_talk.into(), false));
         }
     }
 
@@ -525,15 +547,15 @@ impl Tui {
         if self.view != View::Chat {
             self.notice = match &reply {
                 Ok(said) if said.is_empty() => None,
-                Ok(said) => Some((said.clone(), false)),
-                Err(why) => Some((format!("✗ {why}"), true)),
+                Ok(said) => Some((said.is(self.lang).to_owned(), false)),
+                Err(why) => Some((format!("✗ {}", why.is(self.lang)), true)),
             };
         }
         if given {
             self.given.insert(p);
             self.drafts.remove(&Prompt::Answer(p));
             self.aside(Speaker::Theseus, question.unwrap_or_default());
-            self.aside(Speaker::You, answer.to_owned());
+            self.aside(Speaker::You, self.snap.answered_as(p, answer));
         }
         self.hear(reply);
         if !given {
@@ -559,10 +581,7 @@ impl Tui {
             && let Some(h) = self.held.take_if(over)
         {
             self.console.line = Typed::new(h.words);
-            self.notice = Some((
-                "That question has its answer · your words are back in the box".into(),
-                false,
-            ));
+            self.notice = Some((self.lang.ask.has_answer.into(), false));
         }
         self.return_draft();
     }
@@ -583,10 +602,7 @@ impl Tui {
         };
         if let Some(words) = self.drafts.remove(&prompt) {
             self.console.line = Typed::new(words);
-            self.notice = Some((
-                "What your draft was for is settled · your words are back in the box".into(),
-                false,
-            ));
+            self.notice = Some((self.lang.ask.settled.into(), false));
         }
     }
 }

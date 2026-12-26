@@ -12,6 +12,7 @@ use theseus_host::canon::Bundle;
 use theseus_host::ledger::{Hold, Mode, OfferId, TaskId, TaskStatus};
 use theseus_host::quote;
 use theseus_improve::Store as Improvements;
+use theseus_lang::Phrase;
 use theseus_tui::{Bridge, Reply};
 
 use super::crews::Ask;
@@ -25,11 +26,11 @@ pub(super) fn choose(helm: &mut Helm, offer: OfferId, option: Option<usize>) -> 
     let Some(n) = option else {
         helm.heard();
         ledger.choose_act(offer, None).map_err(text)?;
-        return Ok(String::new());
+        return Ok(Phrase::default());
     };
     let card = ledger.act_offer(offer).map_err(text)?;
     let picked = card.options.get(n);
-    let picked = picked.ok_or("that is not on the card any more")?;
+    let picked = picked.ok_or_else(|| Phrase::of(|l| l.acts.not_on_card))?;
     let line = &picked.line;
     if let Some(why) = helm.moot(line) {
         return Err(why);
@@ -46,17 +47,17 @@ pub(super) fn choose(helm: &mut Helm, offer: OfferId, option: Option<usize>) -> 
         // Whoever looks at the card sees by this that it is under way.
         let hold = Hold::take(&helm.ctx.setup.db, &offer)
             .map_err(text)?
-            .map_err(|who| format!("{who} is at it already"))?;
+            .map_err(|who| Phrase::of(|l| l.acts.at_it(&who)))?;
         ledger.choose_act(offer, Some(n)).map_err(text)?;
         helm.heard();
         helm.ctx.write(writing, Some((offer, hold)));
-        return Ok(String::new());
+        return Ok(Phrase::default());
     }
     ledger.choose_act(offer, Some(n)).map_err(text)?;
     let mut came = match Said::parse(line) {
         Said::Begin(goal) => helm
             .begin(goal, Some(offer.0))
-            .map(|_| "its three questions came next".into()),
+            .map(|_| Phrase::of(|l| l.acts.questions_next)),
         Said::Tell(task, words) => {
             let spoken = ledger.spoken(card.conversation).map_err(text)?;
             helm.heard();
@@ -69,12 +70,12 @@ pub(super) fn choose(helm: &mut Helm, offer: OfferId, option: Option<usize>) -> 
         Said::parse(line),
         Said::Decide(..) | Said::Parts(_) | Said::Goal(_) | Said::Crews(Ask::Again(_))
     );
-    if came.as_ref().is_ok_and(String::is_empty) && sends {
-        came = Ok("a crew is on it".into());
+    if came.as_ref().is_ok_and(Phrase::is_empty) && sends {
+        came = Ok(Phrase::of(|l| l.acts.crew_on_it));
     }
     // The card shows what came of it, so it is not said a second time.
     ledger.act_came(offer, &came).map_err(text)?;
-    Ok(String::new())
+    Ok(Phrase::default())
 }
 
 impl Context {
@@ -88,20 +89,20 @@ impl Context {
 
     /// Why a command makes no sense now, in words for its card: it is so already, or what it is
     /// about is over. `None`: it can be done, or only trying tells.
-    pub(super) fn moot(&self, said: &Said<'_>) -> Option<String> {
+    pub(super) fn moot(&self, said: &Said<'_>) -> Option<Phrase> {
         match said {
             Said::Dream(Some(DreamOrder::Off)) if self.dreams() == Some(false) => {
-                Some("this is off already".into())
+                Some(Phrase::of(|l| l.acts.off_already))
             }
             Said::Dream(Some(DreamOrder::On)) if self.dreams() == Some(true) => {
-                Some("this is on already".into())
+                Some(Phrase::of(|l| l.acts.on_already))
             }
             Said::Autonomy(Some(mode)) if self.orders.autonomy.mode() == *mode => {
-                Some("it is so already".into())
+                Some(Phrase::of(|l| l.crews.so_already))
             }
             Said::Improve(Some(mode)) => {
                 let now = Improvements::open(&self.setup.db).and_then(|s| s.hull_mode());
-                (now.ok() == Some(*mode)).then(|| "it is so already".into())
+                (now.ok() == Some(*mode)).then(|| Phrase::of(|l| l.crews.so_already))
             }
             Said::Dispatch => {
                 let ledger = self.ledger().ok()?;
@@ -114,12 +115,12 @@ impl Context {
                 let some = proposed.iter().any(|t| !offered(t.parent))
                     // one that was cut off is taken up again
                     || active.iter().any(|t| sent(t.id));
-                (!some).then(|| "no task is ready for a crew".into())
+                (!some).then(|| Phrase::of(|l| l.acts.none_ready))
             }
             Said::Parts(parts) => self.parts_moot(parts),
             Said::Tell(task, _) => {
                 let takes = self.ledger().ok()?.takes_words(*task).ok()?;
-                (!takes).then(|| "nobody works on it any more".into())
+                (!takes).then(|| Phrase::of(|l| l.acts.nobody_works))
             }
             Said::Decide(task, true) => {
                 let ledger = self.ledger().ok()?;
@@ -132,14 +133,11 @@ impl Context {
                         let before = task.after.iter().filter_map(|t| ledger.task(*t).ok());
                         let mut before = before.filter(|t| t.status != TaskStatus::Done);
                         let first = before.next()?;
-                        Some(format!(
-                            "it comes after “{}”, which is not done",
-                            first.title
-                        ))
+                        Some(Phrase::of(|l| l.acts.comes_after(&first.title)))
                     }
-                    TaskStatus::Active => Some("it has started already".into()),
-                    TaskStatus::Replaced => Some("a newer card took its place".into()),
-                    _ => Some("it is over already".into()),
+                    TaskStatus::Active => Some(Phrase::of(|l| l.acts.has_started)),
+                    TaskStatus::Replaced => Some(Phrase::of(|l| l.crews.newer_card)),
+                    _ => Some(Phrase::of(|l| l.crews.is_over)),
                 }
             }
             Said::Step(step, id) => {
@@ -151,12 +149,12 @@ impl Context {
                 let goal = Goals::open(&self.setup.db).and_then(|s| s.load());
                 let begun = goal.is_ok_and(|g| g.is_some());
                 (begun || !theseus_genesis::Ship::is_blank(&self.world))
-                    .then(|| "you have a first goal already".into())
+                    .then(|| Phrase::of(|l| l.acts.has_first_goal))
                     .or_else(|| theseus_genesis::place::berth(&self.world).err())
             }
             Said::Answer(petition, _) => {
                 let asked = self.ledger().ok()?.petition(*petition).ok()?;
-                (asked.answer.is_some()).then(|| "it is answered already".into())
+                (asked.answer.is_some()).then(|| Phrase::of(|l| l.acts.is_answered))
             }
             Said::Forget(id) => {
                 let world = Bundle::load(&self.world).ok()?;
@@ -164,17 +162,17 @@ impl Context {
                 rules
                     .get(id)
                     .is_none()
-                    .then(|| "it does not hold any more".into())
+                    .then(|| Phrase::of(|l| l.acts.no_longer_holds))
             }
             Said::Back(Some(talk)) => (self.ledger().ok()?.conversation().ok()? == Some(*talk))
-                .then(|| "you are in it now".into()),
+                .then(|| Phrase::of(|l| l.acts.in_it_now)),
             Said::Seal(None) => self
                 .ledger()
                 .ok()?
                 .logbook(None)
                 .ok()?
                 .is_empty()
-                .then(|| "nothing is in the logbook yet".into()),
+                .then(|| Phrase::of(|l| l.acts.empty_logbook)),
             _ => None,
         }
     }
@@ -204,6 +202,7 @@ impl Context {
                     if on { "on" } else { "off" }
                 ));
             }
+            out.extend(theseus_host::bridge::spoken(ctx.setup.speaks.now()));
             out
         })
     }
@@ -217,11 +216,11 @@ impl Context {
             None => {
                 earlier
                     .first()
-                    .ok_or("there is no earlier conversation")?
+                    .ok_or_else(|| Phrase::of(|l| l.acts.no_earlier))?
                     .conversation
             }
         };
         ledger.reopen_conversation(to).map_err(text)?;
-        Ok(String::new())
+        Ok(Phrase::default())
     }
 }

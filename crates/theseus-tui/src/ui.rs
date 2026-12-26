@@ -29,6 +29,7 @@ use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use theseus_canon::Concept;
+use theseus_lang::Lang;
 use theseus_ledger::{Origin, PetitionId, Ref, Status, TaskStatus, disguises};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -41,8 +42,10 @@ use crate::record;
 use crate::when;
 use crate::why::{self, Mark};
 
+/// How it looks, and in which language it speaks.
 #[derive(Clone, Copy)]
 struct Sty {
+    lang: Lang,
     base: Style,
     dim: Style,
     red: Style,
@@ -63,9 +66,10 @@ struct Sty {
 }
 
 impl Sty {
-    fn new(ink: Ink) -> Sty {
+    fn new(ink: Ink, lang: Lang) -> Sty {
         let base = Style::new().fg(ink.ink).bg(ink.bg);
         Sty {
+            lang,
             base,
             dim: base.fg(ink.dim),
             red: base.fg(ink.thread),
@@ -132,6 +136,26 @@ fn undisguise(buf: &mut Buffer) {
             })
             .collect();
         cell.set_symbol(if plain.is_empty() { " " } else { &plain });
+    }
+}
+
+/// Tells the cells apart that lie under the second half of a wide character. Nothing is sent for
+/// them, so a frame that shows such a cell again must not find it unchanged: the terminal emptied
+/// it when the wide character went.
+fn mark_covered(buf: &mut Buffer) {
+    let end = buf.content.len();
+    let mut i = 0;
+    while i < end {
+        let cell = &buf.content[i];
+        // only what takes more than one byte can take more than one column
+        let covers = match cell.symbol().len() {
+            0 | 1 => 1,
+            _ => usize::from(cell.cell_width()).max(1),
+        };
+        for cell in &mut buf.content[(i + 1).min(end)..(i + covers).min(end)] {
+            cell.underline_color = Color::Black;
+        }
+        i += covers;
     }
 }
 
@@ -237,12 +261,12 @@ fn wrap(text: &str, max: usize) -> Vec<String> {
 }
 
 /// `12m`, `3h 05m`, `2d 4h`: an elapsed time in a few columns.
-fn elapsed(secs: i64) -> String {
+fn elapsed(secs: i64, lang: Lang) -> String {
     match secs.max(0) / 60 {
-        0 => "<1m".into(),
-        m if m < 60 => format!("{m}m"),
-        m if m < 24 * 60 => format!("{}h {:02}m", m / 60, m % 60),
-        m => format!("{}d {}h", m / (24 * 60), m % (24 * 60) / 60),
+        0 => lang.time.moment.into(),
+        m if m < 60 => lang.time.short_minutes(&m),
+        m if m < 24 * 60 => lang.time.hours(&(m / 60), (m % 60) as u32),
+        m => lang.time.days(&(m / (24 * 60)), &(m % (24 * 60) / 60)),
     }
 }
 
@@ -332,7 +356,10 @@ fn keys_line(pairs: &[(String, String)], s: Sty) -> Vec<Span<'static>> {
     out
 }
 
-fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+/// Keys, each with what it does.
+type Pairs = Vec<(String, String)>;
+
+fn pairs(list: &[(&str, &str)]) -> Pairs {
     list.iter()
         .map(|(k, l)| ((*k).to_owned(), (*l).to_owned()))
         .collect()
@@ -370,7 +397,7 @@ fn why_rows(lines: &[why::Line], lead: &str, max: usize, s: Sty) -> Vec<Line<'st
         let label = if l.label.is_empty() {
             String::new()
         } else {
-            format!("{:<9}", l.label)
+            cell(&l.label, 9.max(width(&l.label)))
         };
         let tail = if l.mark == Mark::Vision { " ✓" } else { "" };
         let room = max
@@ -404,7 +431,7 @@ impl Tui {
         self.shown.borrow_mut().clear();
         let area = f.area();
         let ink = self.ink();
-        let s = Sty::new(ink);
+        let s = Sty::new(ink, self.lang);
         let buf = f.buffer_mut();
         buf.set_style(area, s.base);
         self.chat.hidden = false;
@@ -417,10 +444,7 @@ impl Tui {
             buf.set_string(
                 area.x,
                 area.y,
-                fit(
-                    "theseus: window too small (40×12 or larger)",
-                    usize::from(area.width),
-                ),
+                fit(self.lang.view.too_small, usize::from(area.width)),
                 s.dim,
             );
             return;
@@ -476,6 +500,7 @@ impl Tui {
         // last: what its keys do hangs on what was just laid out
         self.footer(buf, whole, s);
         undisguise(buf);
+        mark_covered(buf);
         f.set_cursor_position(cursor);
     }
 
@@ -525,25 +550,23 @@ impl Tui {
         let mut out = Vec::new();
         // the talk says it at length
         if let Some(t) = self.ground.now.as_ref().filter(|_| self.view != View::Chat) {
-            out.push(span(format!("✗ {}   ", t.brief()), s.red));
+            out.push(span(format!("✗ {}   ", t.brief(self.lang)), s.red));
         }
         match &self.reader.health {
             Health::Ok => {}
             // nothing was started yet: the views say so themselves
             Health::Missing => {}
-            Health::Error(e) => {
-                out.push(span(format!("the records cannot be read: {e}   "), s.red))
-            }
+            Health::Error(e) => out.push(span(self.lang.view.no_records(&e.is(self.lang)), s.red)),
         }
         if let Some(e) = &self.world_error {
-            out.push(span(format!("the World cannot be read: {e}"), s.red));
+            out.push(span(self.lang.view.no_world(&e), s.red));
         }
         if let Some(first) = self.broken.first() {
             let more = match self.broken.len() - 1 {
                 0 => String::new(),
-                n => format!(" (and {n} more)"),
+                n => self.lang.view.and_more(&n),
             };
-            out.push(span(format!("⚑ {first}{more}"), s.red));
+            out.push(span(format!("⚑ {}{more}", first.is(self.lang)), s.red));
         }
         (!out.is_empty()).then(|| Line::from(out))
     }
@@ -556,7 +579,10 @@ impl Tui {
         let mut state = Vec::new();
         let working = self.working();
         if working > 0 {
-            state.push(span(format!("{} {working} working", self.oars()), s.dim));
+            state.push(span(
+                format!("{} {}", self.oars(), self.lang.view.working(&working)),
+                s.dim,
+            ));
         }
         let open = self.needs_you();
         if open > 0 {
@@ -567,13 +593,13 @@ impl Tui {
                 state.push(span("   ", s.base));
             }
             state.push(span(
-                format!("⚑ {open} {}", needs(open)),
+                format!("⚑ {}", self.lang.view.wants_you(open)),
                 if new { s.flash } else { s.red },
             ));
         }
         let spent = area.height < 3 && self.snap.today.as_ref().is_some_and(over);
         if spent && state.is_empty() {
-            state.push(span("budget ran out", s.red));
+            state.push(span(self.lang.view.out, s.red));
         }
         let state = Line::from(state);
         let left = w.saturating_sub(state.width() + 2);
@@ -617,14 +643,14 @@ impl Tui {
         let task = self.snap.task(*active.last()?)?;
         let more = match active.len() - 1 {
             0 => String::new(),
-            n => format!(" and {n} more"),
+            n => self.lang.view.more_work(&n),
         };
-        let title = fit(&task.title, max.saturating_sub(width(&more)));
+        let title = fit(task.called(self.lang), max.saturating_sub(width(&more)));
         let goal = self
             .bundle
             .read(&task.serves)
             .filter(|c| !c.is_vision())
-            .map(|c| format!("  for {}", why::title(c)))
+            .map(|c| self.lang.view.aims(&why::title(c)))
             .filter(|goal| width(&title) + width(&more) + width(goal) <= max);
         let mut spans = vec![span(title, s.base), span(more, s.dim)];
         spans.extend(goal.map(|g| span(g, s.dim)));
@@ -633,35 +659,19 @@ impl Tui {
 
     /// A view with nothing in it yet: what will be here, and what to say to Theseus to get it.
     fn empty(&self, buf: &mut Buffer, area: Rect, view: View, s: Sty) {
-        let (what, say, example) = match view {
-            View::Deck => (
-                "No work yet. What Theseus does for you will be listed here, and you can open it to see into it.",
-                "Tell Theseus what you want done, such as",
-                "Sum up what is in this folder",
-            ),
-            View::Log | View::Chat => (
-                "Nothing happened yet. What Theseus does, and why, is written here.",
-                "Give it something to do, such as",
-                "Sum up what is in this folder",
-            ),
-            View::World => (
-                "Nothing is written down about this project yet.",
-                "Tell Theseus",
-                "Read this project and write down what matters",
-            ),
+        let (what, say) = match view {
+            View::Deck => (self.lang.view.no_work, self.lang.view.say_work),
+            View::Log | View::Chat => (self.lang.view.no_history, self.lang.view.say_something),
+            View::World => (self.lang.view.no_knowledge, self.lang.view.say_read),
         };
         let hidden = { self.ground.now.as_ref() }.filter(|t| t.hides_the_past());
         let what = match &self.git.error {
             _ if view == View::Log && hidden.is_some() => {
-                let why = hidden.map_or("", |t| t.brief());
-                format!("What happened cannot be read now: {why}.")
+                let why = hidden.map_or("", |t| t.brief(self.lang));
+                self.lang.view.no_past(&why)
             }
-            Some(e) if view == View::Log => {
-                format!("What changed in the World cannot be read: {e}")
-            }
-            None if view == View::Log && self.git.first() => {
-                "Reading what changed in the World…".into()
-            }
+            Some(e) if view == View::Log => self.lang.view.no_changes(&e),
+            None if view == View::Log && self.git.first() => self.lang.view.reading.into(),
             _ => what.to_owned(),
         };
         let w = usize::from(area.width);
@@ -669,7 +679,7 @@ impl Tui {
             .into_iter()
             .map(|l| Line::from(span(l, s.base)))
             .collect();
-        let next = wrap(&format!("{say} “{example}”."), w);
+        let next = wrap(say, w);
         if lines.len() + next.len() < usize::from(area.height) {
             lines.push(Line::default());
         }
@@ -710,7 +720,7 @@ impl Tui {
         if rows.is_empty() {
             return self.empty(buf, area, View::World, s);
         }
-        let text = "What Theseus knows about this project. Enter opens one to read it.";
+        let text = self.lang.view.world_intro;
         let area = self.intro(buf, area, text, s);
         let at = self.world_index(&rows);
         self.world.at = rows.get(at).map(app::world_key);
@@ -732,13 +742,13 @@ impl Tui {
                     let mut line = vec![span(format!(" {}", why::called_type(ty)), s.bold)];
                     line.push(span(format!(" {count}"), s.dim));
                     if !open {
-                        line.push(span(" · folded", s.dim));
+                        line.push(span(self.lang.view.folded, s.dim));
                     }
                     clip(line, w)
                 }
                 WorldRow::Concept { id } => {
                     let c = self.bundle.read(id);
-                    let state = c.map_or("", concept_word);
+                    let state = c.map_or("", |c| concept_word(c, self.lang));
                     let gap = if state.is_empty() {
                         0
                     } else {
@@ -780,7 +790,7 @@ impl Tui {
         if self.proposal_page(buf, area, sel, s) {
             return;
         }
-        let text = "Your goals, and what Theseus does for each. Enter opens one to see into it.";
+        let text = self.lang.view.work_intro;
         let area = self.intro(buf, area, text, s);
         let w = usize::from(area.width);
         let mut rows: Vec<Row> = Vec::new();
@@ -794,7 +804,7 @@ impl Tui {
         if needs > 0 {
             rows.push((
                 Line::from(vec![
-                    span("Needs you ", s.bold),
+                    span(self.lang.view.needs_you, s.bold),
                     span(needs.to_string(), s.dim),
                 ]),
                 false,
@@ -812,7 +822,7 @@ impl Tui {
             let gutter = self
                 .mark(Fresh::Petition(p.id))
                 .map_or_else(|| " ".to_owned(), String::from);
-            let mut question = md::lines(&p.question, s.base, w.saturating_sub(3), s);
+            let mut question = md::lines(p.question.is(self.lang), s.base, w.saturating_sub(3), s);
             // on a small screen the choices stay in sight, and the end of a long question gives way
             let room = usize::from(area.height)
                 .saturating_sub(choices.len())
@@ -830,7 +840,7 @@ impl Tui {
                 question.truncate(room);
                 if let Some(last) = question.last_mut() {
                     let said = fit(&last.to_string(), w.saturating_sub(18));
-                    *last = span(format!("{said} … F1 shows all"), s.base).into();
+                    *last = span(self.lang.view.f1_shows(&said), s.base).into();
                 }
             }
             for (k, text) in question.into_iter().enumerate() {
@@ -846,10 +856,9 @@ impl Tui {
         }
         below = below.max(self.proposal_cards(&mut rows, sel, w, s));
         for p in &receipts {
-            let text = format!(
-                "answered “{}” · {}",
-                p.answer.as_deref().unwrap_or(""),
-                p.question
+            let text = self.lang.view.answered(
+                &p.answer.as_deref().unwrap_or(""),
+                &p.question.is(self.lang),
             );
             rows.push((
                 Line::from(vec![
@@ -877,7 +886,7 @@ impl Tui {
         let Some(wi) = self.watch_index(&watches) else {
             return self.empty(buf, area, View::Log, s);
         };
-        let text = "What happened, the newest last. Enter opens one to see how it came about.";
+        let text = self.lang.view.history_intro;
         let area = self.intro(buf, area, text, s);
         let h = usize::from(area.height);
         let sel = self.item_at(&watches[wi]);
@@ -932,10 +941,10 @@ impl Tui {
             left = &self.log.unseen - &seen(end - 1);
             let tag = Line::from(vec![
                 span("↓ ", s.dim),
-                span(format!("{} new", left.len()), s.bold),
+                span(self.lang.view.new(&left.len()), s.bold),
                 span(" · ", s.dim),
                 span("End", s.bold),
-                span(" latest", s.dim),
+                span(self.lang.view.latest, s.dim),
             ]);
             let tw = tag.width() as u16;
             let y = area.y + area.height - 1;
@@ -1002,9 +1011,9 @@ impl Tui {
         let fixes = &self.snap.fixes;
         let night = group.watch == Watch::Night;
         let (sym, name) = if night {
-            ("☾", "night")
+            ("☾", self.lang.view.night)
         } else {
-            ("☀", "day")
+            ("☀", self.lang.view.day)
         };
         let on = |item: Item| {
             when::day(match item {
@@ -1022,12 +1031,12 @@ impl Tui {
         });
         let mut title = format!(" · {sym} {name}");
         if let Some(e) = &self.git.error {
-            title.push_str(&format!(" · changes of the World cannot be read: {e}"));
+            title.push_str(&self.lang.view.changes_unread(&e));
         } else if last && wi == 0 && self.git.more {
-            title.push_str(" · older changes of the World are not shown");
+            title.push_str(self.lang.view.changes_older);
         }
         let title = vec![
-            span(format!(" {}", when::label(&first)), s.bold),
+            span(format!(" {}", when::label(&first, self.lang)), s.bold),
             span(title, s.dim),
         ];
         let mut rows: Vec<(Line<'static>, Option<Item>)> = Vec::new();
@@ -1046,7 +1055,7 @@ impl Tui {
             let on = on(item);
             if on != date {
                 rows.push((
-                    Line::from(span(format!(" {}", when::label(&on)), s.dim)),
+                    Line::from(span(format!(" {}", when::label(&on, self.lang)), s.dim)),
                     None,
                 ));
                 date = on;
@@ -1069,7 +1078,7 @@ impl Tui {
             };
             let e = &self.snap.log[i];
             let captain = e.signer == Signer::Captain;
-            let plain = record::plainly(e, &self.snap, &self.bundle);
+            let plain = record::plainly(e, &self.snap, &self.bundle, self.lang);
             let gutter = if captain {
                 span("▌", s.bold)
             } else {
@@ -1107,7 +1116,10 @@ impl Tui {
                     .iter()
                     .find(|o| o.id == of)
                     .map_or_else(|| of.to_string(), reader::Entry::time);
-                lead.push(span("correction ", s.red.add_modifier(Modifier::BOLD)));
+                lead.push(span(
+                    self.lang.view.correction,
+                    s.red.add_modifier(Modifier::BOLD),
+                ));
                 lead.push(span(format!("↑{when} — "), s.dim));
             }
             let lead_w: usize = lead.iter().map(|sp| width(&sp.content)).sum();
@@ -1122,7 +1134,7 @@ impl Tui {
             // the forward link to the correction goes on the last line, or on a line of its own
             let link = struck.map(|by| {
                 let ids: Vec<String> = by.iter().map(ToString::to_string).collect();
-                format!("  → correction {}", ids.join(", "))
+                self.lang.view.corrected(&ids.join(", "))
             });
             if let (Some(link), Some(last)) = (&link, text_lines.last())
                 && last.width() + width(link) > room
@@ -1163,7 +1175,7 @@ impl Tui {
                 let mut style = s.dim;
                 // what is told in plain words names its record behind why
                 let text = match plain {
-                    Some(_) => "[why]".to_owned(),
+                    Some(_) => self.lang.view.why.to_owned(),
                     None => format!("[{c}]"),
                 };
                 if used > 8 && used + width(&text) > w {
@@ -1180,7 +1192,7 @@ impl Tui {
                 cites.push(span(" ", s.base));
             }
             let sig = match plain {
-                Some(p) if p.yours => "— you".to_owned(),
+                Some(p) if p.yours => self.lang.view.by_you.to_owned(),
                 Some(_) => "— Theseus".to_owned(),
                 None => signature(&e.signer),
             };
@@ -1212,122 +1224,150 @@ impl Tui {
             return self.models_keys();
         }
         let esc = match self.console.prompt.is_open() {
-            true => "clear",
-            false => "set aside",
+            true => self.lang.keys.clear,
+            false => self.lang.keys.aside,
         };
         match self.commands().len() {
             0 => {}
-            1 => return pairs(&[("Enter", "run"), ("Esc", esc)]),
-            _ => return pairs(&[("↑↓", "choose"), ("Enter", "run"), ("Esc", esc)]),
+            1 => return pairs(&[("Enter", self.lang.keys.run), ("Esc", esc)]),
+            _ => {
+                return pairs(&[
+                    ("↑↓", self.lang.keys.choose),
+                    ("Enter", self.lang.keys.run),
+                    ("Esc", esc),
+                ]);
+            }
         }
         if self.typing() {
-            return pairs(match self.console.prompt {
+            return match self.console.prompt {
                 p if p.talks() && self.console.line.text.starts_with('/') => {
-                    return pairs(&[("Enter", "run"), ("Esc", esc)]);
+                    return pairs(&[("Enter", self.lang.keys.run), ("Esc", esc)]);
                 }
-                Prompt::Change(_) => &[("Enter", "put it on the card"), ("Esc", "set aside")],
-                Prompt::Say if self.awaits_agreement() => {
-                    &[("Enter", "send · it decides nothing"), ("Esc", "clear")]
-                }
-                Prompt::Say | Prompt::About(_) => &[
-                    ("Enter", "send"),
-                    ("Alt+Enter", "new line"),
-                    ("Esc", "clear"),
-                ],
-                Prompt::Discuss(_) | Prompt::DiscussChange(_) => {
-                    &[("Enter", "send · it stays open"), ("Esc", "set aside")]
-                }
-                Prompt::Reject(_) => &[
-                    ("Enter", "read it once more, then send"),
-                    ("PgUp PgDn", "read"),
-                    ("Esc", "set aside"),
-                ],
-                Prompt::Answer(_) => &[
-                    ("Enter", "read it once more, then send"),
-                    ("Esc", "set aside"),
-                ],
-                Prompt::Correct(_) => &[
-                    ("Enter", "append a correction · the entry stays as written"),
-                    ("Esc", "set aside"),
-                ],
-            });
+                Prompt::Change(_) => pairs(&[
+                    ("Enter", self.lang.keys.on_card),
+                    ("Esc", self.lang.keys.aside),
+                ]),
+                Prompt::Say if self.awaits_agreement() => pairs(&[
+                    ("Enter", self.lang.keys.decides_nothing),
+                    ("Esc", self.lang.keys.clear),
+                ]),
+                Prompt::Say | Prompt::About(_) => pairs(&[
+                    ("Enter", self.lang.keys.send),
+                    ("Alt+Enter", self.lang.keys.new_line),
+                    ("Esc", self.lang.keys.clear),
+                ]),
+                Prompt::Discuss(_) | Prompt::DiscussChange(_) => pairs(&[
+                    ("Enter", self.lang.keys.stays_open),
+                    ("Esc", self.lang.keys.aside),
+                ]),
+                Prompt::Reject(_) => pairs(&[
+                    ("Enter", self.lang.keys.read_send),
+                    ("PgUp PgDn", self.lang.keys.read),
+                    ("Esc", self.lang.keys.aside),
+                ]),
+                Prompt::Answer(_) => pairs(&[
+                    ("Enter", self.lang.keys.read_send),
+                    ("Esc", self.lang.keys.aside),
+                ]),
+                Prompt::Correct(_) => pairs(&[
+                    ("Enter", self.lang.keys.correct_it),
+                    ("Esc", self.lang.keys.aside),
+                ]),
+            };
         }
         if let Some(keys) = self.sheet_keys() {
             return keys;
         }
         match self.view {
-            View::Chat if self.on_fonts() => {
-                pairs(&[("Enter", "do it"), ("←→", "choose"), ("Esc", "leave it")])
-            }
+            View::Chat if self.on_fonts() => pairs(&[
+                ("Enter", self.lang.keys.do_it),
+                ("←→", self.lang.keys.choose),
+                ("Esc", self.lang.keys.leave_it),
+            ]),
             View::Chat if self.at_home() => {
                 let enter = match self.blocked() {
                     Some(_) if self.example.is_none() => self.connects(),
-                    _ => "send",
+                    _ => self.lang.keys.send,
                 };
-                pairs(&[("Enter", enter), ("↑↓", "examples"), ("/", "commands")])
+                pairs(&[
+                    ("Enter", enter),
+                    ("↑↓", self.lang.keys.examples),
+                    ("/", self.lang.keys.commands),
+                ])
             }
             View::Chat if !self.goal_choices().is_empty() => {
                 let esc = match &self.opener {
-                    _ if self.speaking.is_some() => Some("stop"),
-                    Some(o) if o.offered => Some("leave it"),
-                    _ => self.can_step_back().then_some("back"),
+                    _ if self.speaking.is_some() => Some(self.lang.keys.stop),
+                    Some(o) if o.offered => Some(self.lang.keys.leave_it),
+                    _ => self.can_step_back().then_some(self.lang.keys.back),
                 };
-                let enter = if self.chat.hidden { "show it" } else { "pick" };
-                let mut out = pairs(&[("↑↓", "choose"), ("Enter", enter)]);
+                let enter = if self.chat.hidden {
+                    self.lang.keys.show_it
+                } else {
+                    self.lang.keys.pick
+                };
+                let mut out = pairs(&[("↑↓", self.lang.keys.choose), ("Enter", enter)]);
                 out.extend(esc.map(|does| pairs(&[("Esc", does)])).unwrap_or_default());
-                out.extend(pairs(&[("/", "commands")]));
+                out.extend(pairs(&[("/", self.lang.keys.commands)]));
                 out
             }
             View::Chat => {
                 let mut out = match self.chat.pick {
-                    Some(_) if self.chat.hidden => {
-                        pairs(&[("Enter", "show it"), ("Esc", "leave it")])
-                    }
-                    Some(Choice::Reply(..) | Choice::Send | Choice::Verdict(..)) => pairs(&[
-                        ("←→", "choose"),
-                        ("Enter", "answer · it is final"),
-                        ("Esc", "leave it"),
+                    Some(_) if self.chat.hidden => pairs(&[
+                        ("Enter", self.lang.keys.show_it),
+                        ("Esc", self.lang.keys.leave_it),
                     ]),
-                    Some(c) if c.reads() || c == Choice::AllHelp => {
-                        pairs(&[("←→", "choose"), ("Enter", "read it"), ("Esc", "leave it")])
-                    }
-                    Some(_) => pairs(&[("←→", "choose"), ("Enter", "do it"), ("Esc", "leave it")]),
+                    Some(Choice::Reply(..) | Choice::Send | Choice::Verdict(..)) => pairs(&[
+                        ("←→", self.lang.keys.choose),
+                        ("Enter", self.lang.keys.answer_final),
+                        ("Esc", self.lang.keys.leave_it),
+                    ]),
+                    Some(c) if c.reads() || c == Choice::AllHelp => pairs(&[
+                        ("←→", self.lang.keys.choose),
+                        ("Enter", self.lang.keys.read_it),
+                        ("Esc", self.lang.keys.leave_it),
+                    ]),
+                    Some(_) => pairs(&[
+                        ("←→", self.lang.keys.choose),
+                        ("Enter", self.lang.keys.do_it),
+                        ("Esc", self.lang.keys.leave_it),
+                    ]),
                     None if self.hushed => Vec::new(),
-                    None if self.speaking.is_some() => pairs(&[("Esc", "stop")]),
+                    None if self.speaking.is_some() => pairs(&[("Esc", self.lang.keys.stop)]),
                     None if self.blocked().is_some() => pairs(&[("Enter", self.connects())]),
-                    None => pairs(&[("Enter", "send")]),
+                    None => pairs(&[("Enter", self.lang.keys.send)]),
                 };
                 if self.choices().len() < 2 && self.chat.pick.is_some() {
                     out.retain(|(key, _)| key != "←→");
                 }
                 // the most useful first: a narrow footer drops the last
                 if self.chat.pick.is_none() && !self.choices().is_empty() {
-                    out.extend(pairs(&[("←→", "choose")]));
+                    out.extend(pairs(&[("←→", self.lang.keys.choose)]));
                 }
                 if self.snap.open_petitions().next().is_some() {
-                    out.extend(pairs(&[(View::Deck.key(), "answer ⚑")]));
+                    out.extend(pairs(&[(View::Deck.key(), self.lang.keys.answer_flag)]));
                 }
                 if self.chat.pick.is_none() {
-                    out.extend(pairs(&[("/", "commands")]));
+                    out.extend(pairs(&[("/", self.lang.keys.commands)]));
                 }
                 if self.chat.rows > self.chat.height {
                     let keys = match self.chat.pick {
                         Some(_) => "PgUp PgDn",
                         None => "↑↓",
                     };
-                    out.extend(pairs(&[(keys, "scroll")]));
+                    out.extend(pairs(&[(keys, self.lang.keys.scroll)]));
                 }
                 out
             }
             View::World => {
                 let rows = self.world_rows();
                 let enter = match rows.get(self.world_index(&rows)) {
-                    Some(WorldRow::Group { open: true, .. }) => "fold",
-                    Some(WorldRow::Group { .. }) => "unfold",
-                    Some(_) => "open",
-                    None => return pairs(&[("Esc", "back")]),
+                    Some(WorldRow::Group { open: true, .. }) => self.lang.keys.fold,
+                    Some(WorldRow::Group { .. }) => self.lang.keys.unfold,
+                    Some(_) => self.lang.keys.open,
+                    None => return pairs(&[("Esc", self.lang.keys.back)]),
                 };
-                let mut out = pairs(&[("Enter", enter), ("↑↓", "move")]);
+                let mut out = pairs(&[("Enter", enter), ("↑↓", self.lang.keys.go)]);
                 out.truncate(rows.len());
                 out
             }
@@ -1342,19 +1382,24 @@ impl Tui {
                 };
                 let enter = match self.answer {
                     None => {
-                        let mut out = pairs(&[("Enter", "open"), ("↑↓", "move")]);
+                        let mut out =
+                            pairs(&[("Enter", self.lang.keys.open), ("↑↓", self.lang.keys.go)]);
                         if acts > 0 {
-                            out.extend(pairs(&[("←→", "choose")]));
+                            out.extend(pairs(&[("←→", self.lang.keys.choose)]));
                         }
                         return out;
                     }
-                    Some(Choice::Why(_)) => "why",
-                    Some(c) if !self.decides_here(c) => "read it first",
-                    Some(Choice::Reply(..)) => "answer · it is final",
-                    Some(Choice::Other(_) | Choice::Discuss(_)) => "write",
-                    Some(_) => "do it",
+                    Some(Choice::Why(_)) => self.lang.keys.why,
+                    Some(c) if !self.decides_here(c) => self.lang.keys.read_first,
+                    Some(Choice::Reply(..)) => self.lang.keys.answer_final,
+                    Some(Choice::Other(_) | Choice::Discuss(_)) => self.lang.keys.write,
+                    Some(_) => self.lang.keys.do_it,
                 };
-                let mut out = pairs(&[("Enter", enter), ("←→", "choose"), ("Esc", "leave it")]);
+                let mut out = pairs(&[
+                    ("Enter", enter),
+                    ("←→", self.lang.keys.choose),
+                    ("Esc", self.lang.keys.leave_it),
+                ]);
                 if acts < 2 {
                     out.remove(1);
                 }
@@ -1368,7 +1413,7 @@ impl Tui {
                 let Some(item) = self.item_at(&watches[w]) else {
                     return Vec::new();
                 };
-                let mut out = pairs(&[("Enter", "open"), ("↑↓", "move")]);
+                let mut out = pairs(&[("Enter", self.lang.keys.open), ("↑↓", self.lang.keys.go)]);
                 if watches.iter().map(|g| g.items.len()).sum::<usize>() < 2
                     && self.log.over == (0, 0)
                 {
@@ -1376,15 +1421,15 @@ impl Tui {
                 }
                 if let Item::Entry(i) = item {
                     if self.snap.log[i].cites.len() > 1 {
-                        out.extend(pairs(&[("←→", "which record")]));
+                        out.extend(pairs(&[("←→", self.lang.keys.which_record)]));
                     }
-                    out.extend(pairs(&[("Ctrl+E", "correct")]));
+                    out.extend(pairs(&[("Ctrl+E", self.lang.keys.correct)]));
                 }
                 if watches.len() > 1 {
-                    out.extend(pairs(&[("PgUp PgDn", "day")]));
+                    out.extend(pairs(&[("PgUp PgDn", self.lang.keys.day)]));
                 }
                 if watches.last().and_then(|g| g.items.last()) != Some(&item) {
-                    out.extend(pairs(&[("End", "latest")]));
+                    out.extend(pairs(&[("End", self.lang.keys.latest)]));
                 }
                 out
             }
@@ -1412,6 +1457,16 @@ impl Tui {
             }
             return;
         }
+        let (keys, end) = self.hints(w, s);
+        put(buf, row(last), 0, &clip(keys_line(&keys, s), w));
+        let right = Line::from(keys_line(&end, s));
+        let rw = right.width() as u16;
+        buf.set_line(col.x + col.width.saturating_sub(rw), last, &right, rw);
+    }
+
+    /// The keys the footer has room for in `w` columns: what can be done here, and at its other
+    /// end what can be done everywhere.
+    fn hints(&self, w: usize, s: Sty) -> (Pairs, Pairs) {
         let keys = self.keys();
         let wide = |p: &[(String, String)]| Line::from(keys_line(p, s)).width();
         // while a model is connected, Tab is the list's
@@ -1421,8 +1476,11 @@ impl Tui {
             "Tab"
         };
         let ends = [
-            pairs(&[(views, "views"), ("Ctrl+C", "quit")]),
-            pairs(&[(views, "views")]),
+            pairs(&[
+                (views, self.lang.keys.views),
+                ("Ctrl+C", self.lang.keys.quit),
+            ]),
+            pairs(&[(views, self.lang.keys.views)]),
         ];
         let fits = |n: usize, end: &[(String, String)]| {
             let gap = if n > 0 && !end.is_empty() { 2 } else { 0 };
@@ -1438,10 +1496,16 @@ impl Tui {
             .rev()
             .find(|n| fits(*n, end))
             .unwrap_or(least);
-        put(buf, row(last), 0, &clip(keys_line(&keys[..n], s), w));
-        let right = Line::from(keys_line(end, s));
-        let rw = right.width() as u16;
-        buf.set_line(col.x + col.width.saturating_sub(rw), last, &right, rw);
+        let end = end.to_vec();
+        (keys.into_iter().take(n).collect(), end)
+    }
+
+    /// The names of the keys in the footer of a window `w` columns wide.
+    #[cfg(any(test, feature = "walk"))]
+    pub(crate) fn hints_shown(&self, w: u16) -> Vec<String> {
+        let col = chat::column(Rect::new(0, 0, w, 1));
+        let (keys, end) = self.hints(col.width.into(), Sty::new(self.ink(), self.lang));
+        keys.into_iter().chain(end).map(|(key, _)| key).collect()
     }
 
     /// The rows of the notice, which takes the footer's place.
@@ -1468,7 +1532,6 @@ fn over(today: &reader::Today) -> bool {
         || cap.cost.is_some_and(|l| spent.cost >= l)
 }
 
-/// The one phrase for what waits on the operator, agreeing with its count.
 /// One capped measure of today's spend: all of it, the dreams' part, the cap, and how to write
 /// an amount of it.
 struct Gauge {
@@ -1484,7 +1547,7 @@ struct Gauge {
 /// cap, the numbers and the words `no daily cap`, and no bar; and nothing while there is neither.
 fn budget_line(today: &reader::Today, w: usize, s: Sty) -> Line<'static> {
     let (spent, dream) = (&today.spent, &today.dream);
-    let label = span("today  ", s.dim);
+    let label = span(s.lang.spend.today, s.dim);
     let gauges = [
         today.cap.tokens.map(|l| Gauge {
             used: spent.tokens.total() as f64,
@@ -1515,10 +1578,10 @@ fn budget_line(today: &reader::Today, w: usize, s: Sty) -> Line<'static> {
         }
         let mut spans = vec![label];
         if spent.requests == 0 {
-            spans.push(span("nothing spent", s.dim));
+            spans.push(span(s.lang.spend.nothing, s.dim));
         } else {
             spans.push(span(
-                format!("{} tokens", why::tokens(spent.tokens.total())),
+                s.lang.spend.tokens(&why::tokens(spent.tokens.total())),
                 s.base,
             ));
             if spent.cost > 0.0 {
@@ -1531,7 +1594,7 @@ fn budget_line(today: &reader::Today, w: usize, s: Sty) -> Line<'static> {
                 s.dim,
             ));
         }
-        spans.push(span("   no daily cap", s.dim));
+        spans.push(span(s.lang.spend.no_cap, s.dim));
         let from = since(s).filter(|f| Line::from(spans.clone()).width() + width(&f.content) <= w);
         spans.extend(from);
         return clip(spans, w);
@@ -1542,7 +1605,7 @@ fn budget_line(today: &reader::Today, w: usize, s: Sty) -> Line<'static> {
     let slot = width(&format!("{} / {} (100%)", fmt(limit), fmt(limit))) + 2;
     let value_w = width(&value) + width(&format!("{pct}%)"));
     let bar_w = w
-        .saturating_sub(width("today  ") + 1 + slot + 12)
+        .saturating_sub(width(s.lang.spend.today) + 1 + slot + 12)
         .clamp(8, 24);
     let eighths = |v: f64| match v / limit {
         f if f >= 1.0 => bar_w * 8,
@@ -1566,8 +1629,8 @@ fn budget_line(today: &reader::Today, w: usize, s: Sty) -> Line<'static> {
     // what follows goes whole or not at all, what says act now first
     let mut tail = Vec::new();
     if over {
-        tail.push(span("  ran out", s.red));
-        tail.push(span(" · runs stop", s.dim));
+        tail.push(span(s.lang.spend.ran_out, s.red));
+        tail.push(span(s.lang.spend.runs_stop, s.dim));
     }
     if dreamt > 0.0 {
         tail.push(span(format!("  ☾ {}", fmt(dreamt)), s.dim));
@@ -1586,54 +1649,54 @@ fn budget_line(today: &reader::Today, w: usize, s: Sty) -> Line<'static> {
 
 /// The budget's day is UTC: when it began here, where that is not midnight.
 fn since(s: Sty) -> Option<Span<'static>> {
-    when::today_begins().map(|from| span(format!("  since {from}"), s.dim))
-}
-
-fn needs(n: usize) -> &'static str {
-    if n == 1 { "needs you" } else { "need you" }
+    when::today_begins(s.lang).map(|from| span(s.lang.spend.since(&from), s.dim))
 }
 
 /// What a list says about a concept that is not settled.
-fn concept_word(c: &Concept) -> &'static str {
+fn concept_word(c: &Concept, lang: Lang) -> &'static str {
     match c.status {
-        _ if let Some(over) = why::over(c) => over,
-        Some(theseus_canon::Status::Draft) => "draft",
-        Some(theseus_canon::Status::Deprecated) => "no longer holds",
+        _ if let Some(over) = why::over(c, lang) => over,
+        Some(theseus_canon::Status::Draft) => lang.stand.draft,
+        Some(theseus_canon::Status::Deprecated) => lang.stand.no_longer,
         _ => "",
     }
 }
 
 /// How far a goal reaches and where it stands: what matters about it more than whether its page
 /// was vouched for.
-fn goal_stands(c: &Concept) -> Option<String> {
+fn goal_stands(c: &Concept, lang: Lang) -> Option<String> {
     let reach = match c.horizon.as_deref() {
         _ if c.is_vision() || !c.is_type("Goal") => return None,
-        Some("voyage") => "for the next days · ",
-        Some("epoch") => "long-term · ",
+        Some("voyage") => lang.page.days,
+        Some("epoch") => lang.page.long_term,
         _ => "",
     };
-    Some(format!("{reach}{}", why::over(c).unwrap_or("under way")))
+    Some(format!(
+        "{reach}{}",
+        why::over(c, lang).unwrap_or(lang.stand.under_way)
+    ))
 }
 
 /// How settled a concept is, or how a goal ended, in a word.
-fn concept_status(c: &Concept) -> &'static str {
+fn concept_status(c: &Concept, lang: Lang) -> &'static str {
     match c.status {
-        _ if let Some(over) = why::over(c) => over,
-        Some(theseus_canon::Status::Stable) => "settled",
-        Some(theseus_canon::Status::Draft) => "draft",
-        Some(theseus_canon::Status::Deprecated) => "no longer holds",
-        None => "not said whether it is settled",
+        _ if let Some(over) = why::over(c, lang) => over,
+        Some(theseus_canon::Status::Stable) => lang.stand.settled,
+        Some(theseus_canon::Status::Draft) => lang.stand.draft,
+        Some(theseus_canon::Status::Deprecated) => lang.stand.no_longer,
+        None => lang.stand.unsaid,
     }
 }
 
 /// Who vouched for a concept last, and when.
-fn verified(c: &Concept) -> String {
+fn verified(c: &Concept, lang: Lang) -> String {
     match c.verified.last() {
         Some(v) => {
             let by = v.by.strip_prefix("human:").unwrap_or(&v.by);
-            format!("confirmed by {by} on {}", when::label(&when::day(&v.at)))
+            lang.page
+                .confirmed(&by, &when::label(&when::day(&v.at), lang))
         }
-        None => "not confirmed by anybody yet".into(),
+        None => lang.page.unconfirmed.into(),
     }
 }
 
@@ -1647,6 +1710,23 @@ mod tests {
     use super::*;
     use crate::table::{Quiet, looks};
     use crate::{TuiOptions, model::Item};
+
+    #[test]
+    fn what_was_under_a_wide_character_is_drawn_when_it_shows_again() {
+        let button = Style::new().bg(Color::Blue);
+        let frame = |text: &str| {
+            let mut buf = Buffer::empty(Rect::new(0, 0, 5, 1));
+            buf.set_string(0, 0, text, button);
+            buf.set_style(buf.area, button);
+            mark_covered(&mut buf);
+            buf
+        };
+        // the last column was the second half of a character, and is a space now
+        let (was, now) = (frame("ab가"), frame("a나 "));
+        let sent: Vec<u16> = was.diff_iter(&now).map(|(x, _, _)| x).collect();
+        assert_eq!(sent, [1, 3]);
+        assert_eq!(now.diff_iter(&frame("a나 ")).count(), 0);
+    }
 
     /// History over a ledger of `n` entries, ten a day.
     fn history(dir: &std::path::Path, n: usize) -> Tui {
@@ -1698,7 +1778,7 @@ mod tests {
     fn what_is_laid_out_around_the_cursor_is_a_piece_of_the_whole_history() {
         let dir = tempfile::tempdir().unwrap();
         let tui = history(dir.path(), 60);
-        let (watches, s, h) = (tui.watches(), Sty::new(tui.ink()), 12);
+        let (watches, s, h) = (tui.watches(), Sty::new(tui.ink(), tui.lang), 12);
         let text = |rows: &[(Line, Option<Item>)]| -> Vec<String> {
             rows.iter().map(|(l, _)| l.to_string()).collect()
         };

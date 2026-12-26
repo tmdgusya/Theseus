@@ -37,6 +37,7 @@ pub use store::{Cut, CutReason, DreamRecord, Outcome, PhaseRecord, Sailor, Store
 pub use view::{Declined, FailedCall, LedgerView, Waking};
 
 use spec::Phase;
+use theseus_lang::{Lang, Phrase};
 
 #[derive(Debug, thiserror::Error)]
 pub enum DreamError {
@@ -65,6 +66,21 @@ pub enum DreamError {
     NoStep(Phase),
     #[error("{0}")]
     Call(String),
+    /// What the user asked for cannot be, in every language.
+    #[error("{}", .0.en())]
+    Told(Phrase),
     #[error(transparent)]
     Refused(#[from] Refused),
+}
+
+impl DreamError {
+    /// The same for whoever reads it on the bridge.
+    pub fn said(&self, lang: Lang) -> String {
+        match self {
+            DreamError::Ledger(e) => e.said(lang),
+            DreamError::Canon(e) => e.said(lang),
+            DreamError::Told(why) => why.is(lang).to_owned(),
+            e => e.to_string(),
+        }
+    }
 }

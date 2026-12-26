@@ -3,6 +3,7 @@
 //! means "act now" and nothing else: where the thread is bronze or gold, auto is blue.
 
 use ratatui::style::{Modifier, Style};
+use theseus_lang::Lang;
 use theseus_ledger::Mode;
 
 use crate::art::{ColorMode, Ink, Palette, Rgb};
@@ -62,12 +63,12 @@ pub(crate) fn style(palette: Palette, colors: ColorMode, mode: Mode) -> Style {
 }
 
 /// What the box says beside the name.
-pub(crate) fn word(mode: Mode) -> &'static str {
+pub(crate) fn word(mode: Mode, lang: Lang) -> &'static str {
     match mode {
-        Mode::Ask => "you start every piece",
-        Mode::Pilot => "you start work, its parts follow",
-        Mode::Auto => "as pilot, with fewer questions",
-        Mode::Yolo => "starts work by itself",
+        Mode::Ask => lang.mode.ask,
+        Mode::Pilot => lang.mode.pilot,
+        Mode::Auto => lang.mode.auto,
+        Mode::Yolo => lang.mode.yolo,
     }
 }
 

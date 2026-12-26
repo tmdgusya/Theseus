@@ -66,7 +66,7 @@ fn a_word_reaches_the_crew_at_work_and_theseus_once_there_is_none() {
     let offer = card(&l);
     let sentence = "Please dont make the music any faster.";
     assert_eq!(
-        offer.options[0].says,
+        offer.options[0].says.en(),
         format!("Tell the crew of “Write a tune”: “{sentence}”")
     );
     assert_eq!(l.told(TaskId(2)).unwrap().len(), 1, "a card tells nobody");
@@ -111,8 +111,8 @@ fn a_word_reaches_the_crew_at_work_and_theseus_once_there_is_none() {
         "{shown}"
     );
     assert_eq!(
-        helm.moot(&line).as_deref(),
-        Some("nobody works on it any more")
+        helm.moot(&line).unwrap().en(),
+        "nobody works on it any more"
     );
     assert!(helm.submit(&line).is_err());
 

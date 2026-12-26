@@ -33,13 +33,13 @@ impl Bridge for Engine {
             return Err("ledger: it is read-only".into());
         }
         self.sent.borrow_mut().push(line.to_owned());
-        Ok(String::new())
+        Ok("".into())
     }
     fn answer_petition(&mut self, _: PetitionId, _: &str) -> Reply {
-        Ok(String::new())
+        Ok("".into())
     }
     fn request_correction(&mut self, _: EntryId, _: &str) -> Reply {
-        Ok(String::new())
+        Ok("".into())
     }
     fn ground(&mut self, doubt: bool) -> Option<Trouble> {
         let mut trouble = self.trouble.borrow_mut();

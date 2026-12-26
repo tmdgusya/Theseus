@@ -8,9 +8,10 @@ use std::path::Path;
 use theseus_canon::{Bundle, ThreadEnd};
 use theseus_genesis::Line;
 
+use theseus_lang::{Lang, Phrase};
 use theseus_ledger::{
     ExecutionId, Origin, Ref, Status, TaskId, TaskStatus, WordId, answering, held, kept,
-    newer_offer,
+    newer_offer, words_column,
 };
 
 use crate::genesis::{CARD, label, line};
@@ -19,21 +20,33 @@ use crate::when::moment;
 use crate::worlds::{Past, Stood, Worlds, since};
 use crate::{flat, talk, why};
 
+/// What led each sentence in the conversation, and whether it holds the user's own words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Mark {
+    pub glyph: &'static str,
+    pub own: bool,
+}
+
+const fn mark(glyph: &'static str) -> Mark {
+    Mark { glyph, own: false }
+}
+
 /// One thing that happened: the mark the conversation gives it, and the sentence.
-pub(crate) type Told = (&'static str, String);
+pub(crate) type Told = (Mark, String);
 
-const YOU: &str = "● ";
-const THESEUS: &str = "│ ";
-const WORK: &str = "◇ ";
-const ENDED: &str = "░ ";
-const FAILED: &str = "✗ ";
-const GOING: &str = "█ ";
-const CUT: &str = "▒ ";
-const CHANGED: &str = "± ";
-const SERVES: &str = "◀ ";
-
-const UNFINISHED: &str = "The work is not finished";
-const WAITS: &str = "It waits for your answer";
+const YOU: Mark = mark("● ");
+const SAID: Mark = Mark {
+    own: true,
+    ..mark("● ")
+};
+const THESEUS: Mark = mark("│ ");
+const WORK: Mark = mark("◇ ");
+const ENDED: Mark = mark("░ ");
+const FAILED: Mark = mark("✗ ");
+const GOING: Mark = mark("█ ");
+const CUT: Mark = mark("▒ ");
+const CHANGED: Mark = mark("± ");
+const SERVES: Mark = mark("◀ ");
 
 /// Longest a quote gets.
 const QUOTE: usize = 160;
@@ -52,31 +65,33 @@ pub(crate) struct Decided {
 }
 
 /// The story of `cite`; empty when it is not about work, or not on record.
-pub(crate) fn story(conn: &Connection, worlds: Worlds<'_>, cite: &Cite) -> Vec<Told> {
+pub(crate) fn story(conn: &Connection, worlds: Worlds<'_>, cite: &Cite, lang: Lang) -> Vec<Told> {
     match cite {
-        Cite::Task(id) => reader::task(conn, *id).map(|t| of_task(conn, worlds, &t, None)),
-        Cite::Ref(Ref::Exec(id) | Ref::Call(id, _)) => of_execution(conn, worlds, *id),
+        Cite::Task(id) => reader::task(conn, *id).map(|t| of_task(conn, worlds, &t, None, lang)),
+        Cite::Ref(Ref::Exec(id) | Ref::Call(id, _)) => of_execution(conn, worlds, *id, lang),
         Cite::Ref(Ref::Petition(id)) => {
-            reader::petition(conn, *id).and_then(|p| of_execution(conn, worlds, p.execution))
+            reader::petition(conn, *id).and_then(|p| of_execution(conn, worlds, p.execution, lang))
         }
         Cite::Ref(Ref::Proposal(id)) => theseus_ledger::proposal(conn, *id)
             .ok()
             .flatten()
-            .and_then(|p| of_execution(conn, worlds, p.execution)),
-        Cite::Ref(Ref::Word(id)) => of_word(conn, worlds, *id),
+            .and_then(|p| of_execution(conn, worlds, p.execution, lang)),
+        Cite::Ref(Ref::Word(id)) => of_word(conn, worlds, *id, lang),
         _ => None,
     }
     .unwrap_or_default()
 }
 
 /// What `cite` is called on a page about it.
-pub(crate) fn subject(conn: Option<&Connection>, cite: &Cite) -> String {
+pub(crate) fn subject(conn: Option<&Connection>, cite: &Cite, lang: Lang) -> String {
     let named = conn.and_then(|conn| match cite {
-        Cite::Task(id) => reader::task(conn, *id).map(|t| t.title),
+        Cite::Task(id) => reader::task(conn, *id).map(|t| t.called(lang).to_owned()),
         Cite::Ref(Ref::Exec(id) | Ref::Call(id, _)) => {
-            reader::run_of(conn, *id).map(|(_, t)| t.title)
+            reader::run_of(conn, *id).map(|(_, t)| t.called(lang).to_owned())
         }
-        Cite::Ref(Ref::Petition(id)) => reader::petition(conn, *id).map(|p| p.question),
+        Cite::Ref(Ref::Petition(id)) => {
+            reader::petition(conn, *id).map(|p| p.question.is(lang).to_owned())
+        }
         Cite::Ref(Ref::Proposal(id)) => theseus_ledger::proposal(conn, *id)
             .ok()
             .flatten()
@@ -90,121 +105,130 @@ pub(crate) fn subject(conn: Option<&Connection>, cite: &Cite) -> String {
     named.unwrap_or_else(|| cite.to_string())
 }
 
-fn of_execution(conn: &Connection, worlds: Worlds<'_>, id: ExecutionId) -> Option<Vec<Told>> {
+fn of_execution(
+    conn: &Connection,
+    worlds: Worlds<'_>,
+    id: ExecutionId,
+    lang: Lang,
+) -> Option<Vec<Told>> {
     let (_, task) = reader::run_of(conn, id)?;
     let exec = reader::execution(conn, id)?;
-    Some(of_task(conn, worlds, &task, Some(&exec)))
+    Some(of_task(conn, worlds, &task, Some(&exec), lang))
 }
 
 /// The story of something you said to work under way: to which work, and what its crew did after it.
-fn of_word(conn: &Connection, worlds: Worlds<'_>, id: WordId) -> Option<Vec<Told>> {
+fn of_word(conn: &Connection, worlds: Worlds<'_>, id: WordId, lang: Lang) -> Option<Vec<Told>> {
     let told = theseus_ledger::told_word(conn, id).ok().flatten()?;
     let task = reader::task(conn, told.word.task)?;
-    let mut out = vec![(
-        WORK,
-        format!("“{}” was under way", short(&task.title, QUOTE)),
-    )];
-    out.extend(said_to_it(conn, &told));
+    let mut out = vec![(WORK, lang.story.was_under_way(&short(&task.title, QUOTE)))];
+    out.extend(said_to_it(conn, &told, lang));
     let answer = theseus_ledger::answer_to(conn, id).unwrap_or_default();
     if !told.heard.is_empty() {
         let steps = match answer.did.len() {
-            0 => "It took no step after that".to_owned(),
-            1 => "It took one more step after that".to_owned(),
-            n => format!("It took {n} more steps after that"),
+            0 => lang.story.no_step.to_owned(),
+            1 => lang.story.one_more_step.to_owned(),
+            n => lang.story.more_steps(n),
         };
         out.push((CHANGED, steps));
     }
-    out.extend(ending(conn, &task));
-    out.push((SERVES, serves(conn, worlds, &task)));
+    out.extend(ending(conn, &task, lang).map(End::told));
+    out.push((SERVES, serves(conn, worlds, &task, lang)));
     Some(out)
 }
 
 /// What you said to work under way, and who answered.
-fn said_to_it(conn: &Connection, told: &theseus_ledger::Told) -> Vec<Told> {
+fn said_to_it(conn: &Connection, told: &theseus_ledger::Told, lang: Lang) -> Vec<Told> {
     let when = moment(&told.word.at);
     let words = short(&told.word.text, QUOTE);
-    let mut out = vec![(YOU, format!("You said to it: “{words}” · {when}"))];
+    let mut out = vec![(SAID, lang.story.said_to_it(&words, &when))];
     let answer = theseus_ledger::answer_to(conn, told.word.id).unwrap_or_default();
     out.push(match (told.heard.first(), answer.said, told.passed) {
-        (Some(_), Some(said), _) => (WORK, format!("It answered: “{}”", short(&said, QUOTE))),
-        (_, _, Some(_)) => (
-            THESEUS,
-            "The work ended before that was answered, so Theseus took it".into(),
-        ),
-        (Some(_), None, None) => (WORK, "It has heard that".into()),
-        (None, ..) => (WORK, "It hears that after the step it is on".into()),
+        (Some(_), Some(said), _) => (WORK, lang.story.it_answered(&short(&said, QUOTE))),
+        (_, _, Some(_)) => (THESEUS, lang.story.passed_on.into()),
+        (Some(_), None, None) => (WORK, lang.story.heard.into()),
+        (None, ..) => (WORK, lang.story.will_hear.into()),
     });
     out
 }
 
 /// The story of `task`, or of one step of it.
-fn of_task(conn: &Connection, worlds: Worlds<'_>, task: &Task, step: Option<&Exec>) -> Vec<Told> {
+fn of_task(
+    conn: &Connection,
+    worlds: Worlds<'_>,
+    task: &Task,
+    step: Option<&Exec>,
+    lang: Lang,
+) -> Vec<Told> {
     let mut out = Vec::new();
     if is_conversation(conn, task.id) {
         // a step of an answer: what was said is its whole beginning
         if let Some(e) = step {
-            asked(conn, e.id, QUOTE, &mut out);
+            asked(conn, e.id, QUOTE, &mut out, lang);
             for title in offered_by(conn, e.id) {
-                out.push((WORK, format!("Theseus offered: “{}”", short(&title, QUOTE))));
+                out.push((WORK, lang.story.offered(&short(&title, QUOTE))));
             }
         }
     } else {
-        beginning(conn, task, QUOTE, &mut out);
-        questions(conn, task.id, &mut out);
+        beginning(conn, task, QUOTE, &mut out, lang);
+        questions(conn, task.id, &mut out, lang);
         let words = theseus_ledger::told(conn, task.id).unwrap_or_default();
         let earlier = words.len().saturating_sub(QUESTIONS);
         if earlier > 0 {
-            out.push((YOU, format!("You said {earlier} more to it before")));
+            out.push((SAID, lang.story.said_before(&earlier)));
         }
         for told in &words[earlier..] {
-            out.extend(said_to_it(conn, told));
+            out.extend(said_to_it(conn, told, lang));
         }
         if let Some(at) = stopped(conn, task.id) {
-            out.push((YOU, format!("You stopped it · {}", moment(&at))));
+            out.push((YOU, lang.story.stopped_it(&moment(&at))));
         }
     }
-    changes(conn, task.id, step, &mut out);
+    changes(conn, task.id, step, &mut out, lang);
     // while it waits for you, that is how it stands: said once, with the question
-    let waits = out.iter().any(|(_, t)| t == WAITS);
+    let waits = out.iter().any(|(mark, _)| *mark == GOING);
     let end = (!is_conversation(conn, task.id))
-        .then(|| ending(conn, task))
+        .then(|| ending(conn, task, lang))
         .flatten()
-        .filter(|(_, text)| !(waits && text == UNFINISHED));
+        .filter(|end| !(waits && end.mark == GOING && end.report.is_none()));
     if let Some(e) = step
         && !(waits && reader::waits(conn, e.id))
     {
-        let (glyph, mut text) = this_step(conn, task.id, e);
+        let mut this = this_step(conn, task.id, e, lang);
         // the step that ended the work gave the work's own report: once is enough
-        if let Some((head, report)) = text.split_once(": ")
-            && end.as_ref().is_some_and(|(_, t)| t.ends_with(report))
-        {
-            text = head.to_owned();
+        if this.report.is_some() && end.as_ref().is_some_and(|end| end.report == this.report) {
+            this.report = None;
         }
-        out.push((glyph, text));
+        out.push(this.told());
     }
-    out.extend(end);
-    out.push((SERVES, serves(conn, worlds, task)));
+    out.extend(end.map(End::told));
+    out.push((SERVES, serves(conn, worlds, task, lang)));
     out
 }
 
-fn asked(conn: &Connection, exec: ExecutionId, quote: usize, out: &mut Vec<Told>) -> bool {
+fn asked(
+    conn: &Connection,
+    exec: ExecutionId,
+    quote: usize,
+    out: &mut Vec<Told>,
+    lang: Lang,
+) -> bool {
     let said = reader::run_of(conn, exec).and_then(|(run, _)| talk::message_of(conn, run.id));
     if let Some((_, text)) = &said {
-        out.push((YOU, format!("You said: “{}”", short(text, quote))));
+        out.push((SAID, lang.story.you_said(&short(text, quote))));
     }
     said.is_some()
 }
 
 /// How `task` came to be, with what was said about it whole.
-pub(crate) fn begun(conn: &Connection, task: &Task) -> Vec<Told> {
+pub(crate) fn begun(conn: &Connection, task: &Task, lang: Lang) -> Vec<Told> {
     let mut out = Vec::new();
-    beginning(conn, task, WHOLE, &mut out);
+    beginning(conn, task, WHOLE, &mut out, lang);
     out
 }
 
 /// How the work came to be: from the words that asked for it down to `task`. `quote`: the most
 /// characters of what was said.
-fn beginning(conn: &Connection, task: &Task, quote: usize, out: &mut Vec<Told>) {
+fn beginning(conn: &Connection, task: &Task, quote: usize, out: &mut Vec<Told>, lang: Lang) {
     let mut line = vec![task.clone()];
     let mut offered = false;
     while let Some(parent) = line.last().and_then(|t| t.parent) {
@@ -221,60 +245,49 @@ fn beginning(conn: &Connection, task: &Task, quote: usize, out: &mut Vec<Told>) 
     let first = line.pop().unwrap_or_else(|| task.clone());
     let title = short(&first.title, QUOTE);
     let by = creator(conn, first.id);
-    let said = by.is_some_and(|(exec, _)| asked(conn, exec, quote, out));
+    let said = by.is_some_and(|(exec, _)| asked(conn, exec, quote, out, lang));
     if let Some(of) = tries(conn, first.id) {
         let ended = reader::task(conn, of).map_or_else(String::new, |t| match stopped(conn, of) {
-            Some(_) => ", which you had stopped".into(),
-            None => format!(", which ended {}", t.status),
+            Some(_) => lang.story.had_stopped.into(),
+            None => lang.story.had_ended(&t.status.said(lang)),
         });
         let at = decisions(conn, first.id).first().map(|d| moment(&d.at));
         let when = at.map_or_else(String::new, |at| format!(" · {at}"));
-        out.push((YOU, format!("You had “{title}” tried again{ended}{when}")));
+        out.push((YOU, lang.story.tried_again(&title, &ended, &when)));
     } else if offered && by.is_none() && picked(conn, &first).is_some() {
         // told with the first goal below
     } else if offered && by.is_none() {
         // no script offered it: it is there because you asked for it by name
-        out.push((YOU, format!("You asked for it yourself: “{title}”")));
+        out.push((YOU, lang.story.asked_yourself(&title)));
     } else if offered {
         if !said {
-            let lost = "What you said before it is not on record".to_owned();
+            let lost = lang.story.lost_before.to_owned();
             out.push((THESEUS, lost));
         }
-        out.push((WORK, format!("Theseus offered: “{title}”")));
+        out.push((WORK, lang.story.offered(&title)));
         let decided = decisions(conn, first.id);
         for d in &decided {
             let when = moment(&d.at);
             out.push(match (d.started, d.standing) {
-                (true, false) => (YOU, format!("You started it · {when}")),
-                (true, true) => (
-                    THESEUS,
-                    format!("Theseus started it, as you had told it to do without asking · {when}"),
-                ),
-                (false, _) => (YOU, format!("You said not yet · {when}")),
+                (true, false) => (YOU, lang.story.started_it(&when)),
+                (true, true) => (THESEUS, lang.story.started_by_order(&when)),
+                (false, _) => (SAID, lang.story.said_not_yet(&when)),
             });
         }
         if first.status == TaskStatus::Proposed && decided.is_empty() {
-            out.push((WORK, "It waits for you to start it".into()));
+            out.push((WORK, lang.story.waits_to_start.into()));
         }
     } else {
         out.push(match (by, first_origin(conn, first.id)) {
-            (Some(_), _) => (
-                WORK,
-                format!("Theseus proposed “{title}” during other work"),
-            ),
-            (None, Some(Origin::Dream)) => {
-                (THESEUS, format!("Theseus took up “{title}” in a dream"))
-            }
-            (None, _) => (
-                WORK,
-                format!("“{title}” was begun directly, not from the talk"),
-            ),
+            (Some(_), _) => (WORK, lang.story.proposed(&title)),
+            (None, Some(Origin::Dream)) => (THESEUS, lang.story.took_up(&title)),
+            (None, _) => (WORK, lang.story.begun_directly(&title)),
         });
     }
-    first_goal(conn, &first, out);
+    first_goal(conn, &first, out, lang);
     for part in line.iter().rev() {
         let title = short(&part.title, QUOTE);
-        out.push((WORK, format!("“{title}” was split off as a part of it")));
+        out.push((WORK, lang.story.split_off(&title)));
     }
 }
 
@@ -289,75 +302,76 @@ fn picked(conn: &Connection, task: &Task) -> Option<(i64, ExecutionId)> {
 }
 
 /// What you said about your first goal, and that you agreed to it, if `task` is the work on it.
-fn first_goal(conn: &Connection, task: &Task, out: &mut Vec<Told>) {
+fn first_goal(conn: &Connection, task: &Task, out: &mut Vec<Told>, lang: Lang) {
     let Some(g) = theseus_genesis::recall(conn).filter(|g| g.task == Some(task.id.0)) else {
         return;
     };
     if let Some((id, exec)) = picked(conn, task) {
-        asked(conn, exec, QUOTE, out);
+        asked(conn, exec, QUOTE, out, lang);
         let goal = short(&g.stated, QUOTE);
-        out.push((
-            THESEUS,
-            format!("Theseus put it on a card: “{goal}” · /why offer/{id}"),
-        ));
-        out.push((YOU, "You picked it as your first goal".into()));
+        out.push((THESEUS, lang.story.put_on_card(&goal, &id)));
+        out.push((YOU, lang.story.picked_first.into()));
     }
     if g.goal != g.stated {
         let goal = short(&g.goal, QUOTE);
-        out.push((YOU, format!("You changed it to “{goal}”")));
+        out.push((YOU, lang.story.changed_to(&goal)));
     }
     for l in CARD.into_iter().filter(|l| *l != Line::Goal) {
         out.push(match line(&g, l) {
-            Some(said) => (YOU, format!("{}: “{}”", label(&g, l), short(said, QUOTE))),
-            None => (THESEUS, format!("{}: you left it open", label(&g, l))),
+            Some(said) => (
+                YOU,
+                format!("{}: “{}”", label(&g, l, lang), short(said, QUOTE)),
+            ),
+            None => (THESEUS, lang.story.left_open(&label(&g, l, lang))),
         });
     }
     if let Some((_, at)) = &g.agreed {
-        out.push((YOU, format!("You agreed to start it · {}", moment(at))));
+        out.push((YOU, lang.story.agreed(&moment(at))));
     }
 }
 
 /// What was asked of you along the way, by the work or before it could begin.
-fn questions(conn: &Connection, task: TaskId, out: &mut Vec<Told>) {
+fn questions(conn: &Connection, task: TaskId, out: &mut Vec<Told>, lang: Lang) {
     let gates = if has_table(conn, "dispatches").unwrap_or(false) {
         "UNION SELECT gate FROM dispatches WHERE task_id = ?1 AND gate IS NOT NULL"
     } else {
         ""
     };
-    let found: Vec<(String, Option<String>, bool)> = collect(
+    let words = words_column(conn, "petitions").unwrap_or("NULL");
+    let found: Vec<(Phrase, Option<String>, bool)> = collect(
         conn,
         &format!(
             "SELECT question, answer,
-               EXISTS (SELECT 1 FROM executions e WHERE e.id = execution_id AND e.status = 'parked')
+               EXISTS (SELECT 1 FROM executions e WHERE e.id = execution_id AND e.status = 'parked'), {words}
              FROM petitions WHERE execution_id IN (
                SELECT c.execution_id FROM run_calls c JOIN runs r ON r.id = c.run_id
                WHERE r.task_id = ?1 {gates}) ORDER BY id"
         ),
         [task.0],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        |r| {
+            let words: Option<String> = r.get(3)?;
+            let question = Phrase::recorded(r.get(0)?, words.as_deref());
+            Ok((question, r.get(1)?, r.get(2)?))
+        },
     )
     .unwrap_or_default();
     let earlier = found.len().saturating_sub(QUESTIONS);
     if earlier > 0 {
-        let s = if earlier == 1 { "" } else { "s" };
-        out.push((
-            THESEUS,
-            format!("You were asked {earlier} earlier question{s}"),
-        ));
+        out.push((THESEUS, lang.story.earlier_questions(earlier)));
     }
     for (question, answer, open) in &found[earlier..] {
-        let question = short(question, QUOTE);
-        out.push((THESEUS, format!("You were asked: “{question}”")));
+        let question = short(question.is(lang), QUOTE);
+        out.push((THESEUS, lang.story.asked(&question)));
         out.push(match answer {
-            Some(a) => (YOU, format!("You answered: “{}”", short(a, QUOTE))),
-            None if *open => (GOING, WAITS.into()),
-            None => (ENDED, "It was stopped before you answered".into()),
+            Some(a) => (YOU, lang.story.answered(&short(a, QUOTE))),
+            None if *open => (GOING, lang.story.waits_for_you.into()),
+            None => (ENDED, lang.story.stopped_first.into()),
         });
     }
 }
 
 /// What the work, or one step of it, changed: as much as the journal tells.
-fn changes(conn: &Connection, task: TaskId, step: Option<&Exec>, out: &mut Vec<Told>) {
+fn changes(conn: &Connection, task: TaskId, step: Option<&Exec>, out: &mut Vec<Told>, lang: Lang) {
     let (of, id) = match step {
         Some(e) => ("execution_id = ?1", e.id.0),
         None => (
@@ -376,75 +390,73 @@ fn changes(conn: &Connection, task: TaskId, step: Option<&Exec>, out: &mut Vec<T
         .unwrap_or_default();
         if !targets.is_empty() {
             let targets = short(&targets.join(", "), QUOTE);
-            out.push((
-                CHANGED,
-                format!("It proposed changes to what Theseus knows: {targets}"),
-            ));
+            out.push((CHANGED, lang.story.proposed_changes(&targets)));
         }
     }
-    let count = |calls: &str| -> i64 {
+    let count = |calls: &str| -> usize {
         let sql = format!("SELECT count(*) FROM journal WHERE {of} AND state = 'done' AND {calls}");
         conn.query_row(&sql, [id], |r| r.get(0)).unwrap_or(0)
     };
     const ERROR: &str = "coalesce(json_extract(result, '$.err.name'), '')";
     let (writes, runs) = ("fn IN ('fs.write', 'fs.edit')", "fn = 'sh'");
     let refused = format!("{ERROR} IN ('NotGranted', 'Denied')");
-    let times = |n: i64, one: &str, many: &str| match n {
-        0 => None,
-        1 => Some(one.to_owned()),
-        n => Some(many.replace("{}", &n.to_string())),
+    let t = &lang.story;
+    let wrote = count(&format!("{writes} AND json_type(result, '$.err') IS NULL"));
+    // a command that failed was run all the same
+    let ran = count(&format!("{runs} AND NOT {refused}"));
+    let did = match (wrote, ran) {
+        (0, 0) => None,
+        (wrote, 0) => Some(t.wrote(wrote)),
+        (0, ran) => Some(t.ran(ran)),
+        (wrote, ran) => Some(t.wrote_and_ran(wrote, ran)),
     };
-    let did: Vec<String> = [
-        times(
-            count(&format!("{writes} AND json_type(result, '$.err') IS NULL")),
-            "wrote to a file once",
-            "wrote to files {} times",
-        ),
-        // a command that failed was run all the same
-        times(
-            count(&format!("{runs} AND NOT {refused}")),
-            "ran a command",
-            "ran {} commands",
-        ),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    if !did.is_empty() {
-        out.push((CHANGED, format!("It {}", did.join(" and "))));
+    out.extend(did.map(|did| (CHANGED, did)));
+    let kept_from = |calls: &str| count(&format!("{calls} AND {refused}")) > 0;
+    let tried = match (kept_from(writes), kept_from(runs)) {
+        (false, false) => None,
+        (true, false) => Some(t.no_writing),
+        (false, true) => Some(t.no_running),
+        (true, true) => Some(t.neither),
+    };
+    out.extend(tried.map(|tried| (THESEUS, tried.to_owned())));
+}
+
+/// How work or a step of it stands, and what it reported.
+struct End {
+    mark: Mark,
+    said: String,
+    report: Option<String>,
+}
+
+impl End {
+    fn of(mark: Mark, said: &str, report: Option<String>) -> End {
+        let said = said.to_owned();
+        End { mark, said, report }
     }
-    let kept_from: Vec<&str> = [(writes, "write to a file"), (runs, "run a command")]
-        .into_iter()
-        .filter(|(calls, _)| count(&format!("{calls} AND {refused}")) > 0)
-        .map(|(_, what)| what)
-        .collect();
-    if !kept_from.is_empty() {
-        let what = kept_from.join(" and to ");
-        out.push((THESEUS, format!("It tried to {what}, and was refused")));
+
+    fn told(self) -> Told {
+        let tail = self.report.map_or_else(String::new, |r| format!(": {r}"));
+        (self.mark, self.said + &tail)
     }
 }
 
 /// What came of one step.
-fn this_step(conn: &Connection, task: TaskId, e: &Exec) -> Told {
+fn this_step(conn: &Connection, task: TaskId, e: &Exec, lang: Lang) -> End {
     let report = e.outcome.as_ref().and_then(|o| {
         let said = o.pointer("/completion/report/summary")?.as_str()?;
         (!said.is_empty()).then(|| flat(said))
     });
-    let tail = |text: Option<String>| text.map_or_else(String::new, |t| format!(": {t}"));
+    let t = &lang.story;
     match e.status {
-        Status::Done => (ENDED, format!("This step is done{}", tail(report))),
+        Status::Done => End::of(ENDED, t.step_done, report),
         Status::Failed if stopped(conn, task).is_some() && aborted(e) => {
-            (ENDED, "This step was cut short by that".into())
+            End::of(ENDED, t.step_cut_short, None)
         }
-        Status::Failed | Status::Diverged => {
-            (FAILED, format!("This step failed{}", tail(e.cause())))
-        }
-        Status::Parked if reader::waits(conn, e.id) => {
-            (GOING, "This step waits for your answer".into())
-        }
-        Status::Parked => (GOING, "This step is paused".into()),
-        Status::Running if attended(conn, task, e) => (GOING, "This step is at work".into()),
-        Status::Running => (CUT, "This step was cut off; nobody works on it now".into()),
+        Status::Failed | Status::Diverged => End::of(FAILED, t.step_failed, e.cause()),
+        Status::Parked if reader::waits(conn, e.id) => End::of(GOING, t.step_waits, None),
+        Status::Parked => End::of(GOING, t.step_paused, None),
+        Status::Running if attended(conn, task, e) => End::of(GOING, t.step_at_work, None),
+        Status::Running => End::of(CUT, t.step_cut_off, None),
     }
 }
 
@@ -479,48 +491,47 @@ pub(crate) fn tries(conn: &Connection, task: TaskId) -> Option<TaskId> {
 }
 
 /// How the work stands, or ended and why.
-fn ending(conn: &Connection, task: &Task) -> Option<Told> {
+fn ending(conn: &Connection, task: &Task, lang: Lang) -> Option<End> {
     if task.was_stopped() {
-        return Some((ENDED, "What it did until then stays".into()));
+        return Some(End::of(ENDED, lang.story.what_it_did, None));
     }
     let report = talk::report(conn, task.id.0).ok().flatten();
-    let tail = report.map_or_else(String::new, |r| format!(": {}", flat(&r)));
+    let report = report.map(|r| flat(r.is(lang)));
+    let t = &lang.story;
     Some(match task.status {
         TaskStatus::Proposed => return None,
         TaskStatus::Replaced => {
             let newer = newer_offer(conn, task.id).ok().flatten();
             let newer = newer.and_then(|n| reader::task(conn, n));
-            let newer = newer.map_or_else(
-                || "a newer offer".to_owned(),
-                |t| format!("the newer offer “{}”", t.title),
-            );
-            (ENDED, format!("It never started: {newer} took its place"))
+            let said =
+                newer.map_or_else(|| t.replaced.to_owned(), |n| t.replaced_by(&n.called(lang)));
+            End::of(ENDED, &said, None)
         }
-        TaskStatus::Active => (GOING, format!("{UNFINISHED}{tail}")),
-        TaskStatus::Done => (ENDED, format!("The work is done{tail}")),
-        TaskStatus::Partial => (ENDED, format!("The work is done in part{tail}")),
-        TaskStatus::Blocked => (FAILED, format!("The work is blocked{tail}")),
-        TaskStatus::Failed => (FAILED, format!("The work failed{tail}")),
+        TaskStatus::Active => End::of(GOING, t.unfinished, report),
+        TaskStatus::Done => End::of(ENDED, t.work_done, report),
+        TaskStatus::Partial => End::of(ENDED, t.work_in_part, report),
+        TaskStatus::Blocked => End::of(FAILED, t.work_blocked, report),
+        TaskStatus::Failed => End::of(FAILED, t.work_failed, report),
     })
 }
 
 /// `It serves “Repo hygiene”, for “Halve the burden”, for “Theseus”, the purpose of this
 /// project`: the way up, by the names of then. What became of the goal since is said after it.
-fn serves(conn: &Connection, worlds: Worlds<'_>, task: &Task) -> String {
+fn serves(conn: &Connection, worlds: Worlds<'_>, task: &Task, lang: Lang) -> String {
     let id = task.serves.as_str();
     match worlds.of(Some(conn), task.id) {
         Stood::Then(Past::World(then)) => {
             let title = then.read(id).map(why::title);
-            let since = title.and_then(|title| since(worlds.now, id, title));
+            let since = title.and_then(|title| since(worlds.now, id, title, lang));
             let since = since.map_or_else(String::new, |s| format!(". {}", capital(&s)));
-            format!("{}{since}", way_up(&then, task))
+            format!("{}{since}", way_up(&then, task, lang))
         }
-        Stood::Then(Past::Reading) => format!("It serves {id}"),
+        Stood::Then(Past::Reading) => lang.story.serves(&id),
         Stood::Then(Past::Lost) => {
-            let up = way_up(worlds.now, task);
-            format!("{up}. That is by today's names: git no longer has those of then")
+            let up = way_up(worlds.now, task, lang);
+            lang.story.names_of_today(&up)
         }
-        Stood::Now => way_up(worlds.now, task),
+        Stood::Now => way_up(worlds.now, task, lang),
     }
 }
 
@@ -531,34 +542,33 @@ fn capital(text: &str) -> String {
         .map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
 }
 
-fn way_up(bundle: &Bundle, task: &Task) -> String {
+fn way_up(bundle: &Bundle, task: &Task, lang: Lang) -> String {
     let id = task.serves.as_str();
     let Some(first) = bundle.read(id) else {
         if crate::model::before_a_world(bundle, id) {
-            return "There is no goal yet for it to serve".into();
+            return lang.story.no_goal_yet.into();
         }
-        return format!("It serves {id}, which is not in this World");
+        return lang.story.serves_unknown(&id);
     };
     let mut text = match why::title(first) {
-        title if title == task.title => "It serves the goal of the same name".to_owned(),
-        title => format!("It serves “{title}”"),
+        title if title == task.title => lang.story.serves_same_name.to_owned(),
+        title => lang.story.serves_goal(&title),
     };
     let Some(up) = bundle.why(id) else {
         return text;
     };
     for hop in &up.hops {
         if let Some(c) = bundle.read(hop.to.as_str()) {
-            let name = why::called(bundle, c);
-            if name == why::OPEN {
-                text.push_str("; what that is for is not decided yet");
+            let Some(name) = why::called(bundle, c) else {
+                text.push_str(lang.story.not_decided_yet);
                 return text;
-            }
-            text.push_str(&format!(", for “{}”", short(&name, QUOTE)));
+            };
+            text.push_str(&lang.story.which_is_for(&short(&name, QUOTE)));
         }
     }
     text.push_str(match up.end {
-        ThreadEnd::Vision => ", the purpose of this project",
-        _ => ", and nothing says yet what that is for",
+        ThreadEnd::Vision => lang.story.the_purpose,
+        _ => lang.story.nothing_says,
     });
     text
 }
@@ -637,7 +647,7 @@ mod tests {
             now: bundle,
             then: &|_| Past::Lost,
         };
-        let story = story(conn, worlds, &Cite::Task(task)).into_iter();
+        let story = story(conn, worlds, &Cite::Task(task), Lang::En).into_iter();
         story.map(|(_, text)| text).collect()
     }
 
@@ -671,9 +681,9 @@ mod tests {
             name: "goal.first".into(),
             line: "/genesis A dry run".into(),
             button: "Start with this".into(),
-            says: String::new(),
+            says: String::new().into(),
             look: false,
-            note: String::new(),
+            note: String::new().into(),
             keeps: None,
         };
         let offer = l.offer_acts(exec, 1, &[option]).unwrap();

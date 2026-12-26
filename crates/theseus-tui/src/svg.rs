@@ -15,6 +15,7 @@ use image::RgbaImage;
 use resvg::tiny_skia::{Pixmap, Transform};
 use resvg::usvg::fontdb::{Database, Family, Query};
 use resvg::usvg::{FontdbResolver, ImageHrefResolver, Options, Resolvers, Tree};
+use theseus_lang::Phrase;
 
 /// The argument that makes this program draw, followed by the width and height in pixels.
 pub(crate) const WORD: &str = "draw-svg";
@@ -141,15 +142,15 @@ fn length(text: &str) -> Option<f64> {
 }
 
 /// The drawing at `path` as large as it fits into `(w, h)` pixels, from the left and the top.
-pub(crate) fn draw(path: &Path, size: (u32, u32)) -> Result<RgbaImage, String> {
+pub(crate) fn draw(path: &Path, size: (u32, u32)) -> Result<RgbaImage, Phrase> {
     if std::fs::metadata(path).map_err(|e| e.to_string())?.len() > BYTES {
-        return Err("too large to draw".into());
+        return Err(Phrase::of(|l| l.pic.too_large_to_draw));
     }
     draw_text(std::fs::read(path).map_err(|e| e.to_string())?, size)
 }
 
 /// The same of a drawing's text.
-pub(crate) fn draw_text(text: Vec<u8>, size: (u32, u32)) -> Result<RgbaImage, String> {
+pub(crate) fn draw_text(text: Vec<u8>, size: (u32, u32)) -> Result<RgbaImage, Phrase> {
     // the very program that runs, also when a newer one has taken its place on disk
     let myself = Path::new("/proc/self/exe");
     let program = match myself.exists() {
@@ -164,9 +165,9 @@ fn draw_with(
     text: Vec<u8>,
     (w, h): (u32, u32),
     time: Duration,
-) -> Result<RgbaImage, String> {
+) -> Result<RgbaImage, Phrase> {
     if text.len() as u64 > BYTES {
-        return Err("too large to draw".into());
+        return Err(Phrase::of(|l| l.pic.too_large_to_draw));
     }
     let mut child = program
         .args([WORD, &w.to_string(), &h.to_string()])
@@ -195,9 +196,9 @@ fn draw_with(
     // it is done, or will never be
     let _ = child.kill();
     let _ = child.wait();
-    let pixels = drawn.map_err(|_| "it takes too long to draw")?;
+    let pixels = drawn.map_err(|_| Phrase::of(|l| l.pic.too_slow))?;
     // it fell short: the drawing is broken, or asks for too much
-    RgbaImage::from_raw(w, h, pixels).ok_or_else(|| "it cannot be drawn".into())
+    RgbaImage::from_raw(w, h, pixels).ok_or_else(|| Phrase::of(|l| l.pic.cannot_draw))
 }
 
 /// Draws the text on stdin and writes the pixels to stdout, if that is what `args` ask for.
@@ -382,9 +383,12 @@ mod tests {
         };
         let long = Duration::from_secs(60);
         assert_eq!(by("printf abcd", long).unwrap(), b"abcd");
-        assert_eq!(by("printf abc", long).unwrap_err(), "it cannot be drawn");
+        assert_eq!(
+            by("printf abc", long).unwrap_err().en(),
+            "it cannot be drawn"
+        );
         let soon = Duration::from_millis(50);
         let late = by("exec sleep 60", soon).unwrap_err();
-        assert_eq!(late, "it takes too long to draw");
+        assert_eq!(late.en(), "it takes too long to draw");
     }
 }

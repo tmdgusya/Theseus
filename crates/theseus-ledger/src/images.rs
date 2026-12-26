@@ -3,8 +3,9 @@
 
 use rusqlite::{Connection, OptionalExtension, Params, Row, params};
 use serde::{Deserialize, Serialize};
+use theseus_lang::Phrase;
 
-use crate::proposals::has_table;
+use crate::proposals::{has_table, words_column};
 use crate::{AttachmentId, Error, Ledger, MessageId, Ref, Result, RunId, TaskId, content_hash};
 
 /// What a picture was made from.
@@ -75,7 +76,7 @@ pub struct ImageSend {
     pub run: RunId,
     pub attachment: AttachmentId,
     /// Why the model was not shown it. `None`: it was.
-    pub left_out: Option<String>,
+    pub left_out: Option<Phrase>,
     pub at: String,
 }
 
@@ -138,15 +139,22 @@ fn sends(conn: &Connection, by: &str, id: i64) -> Result<Vec<ImageSend>> {
         return Ok(Vec::new());
     }
     let mut stmt = conn.prepare(&format!(
-        "SELECT run_id, attachment, left_out, at FROM image_sends WHERE {by} = ?1
-         ORDER BY run_id, attachment"
+        "SELECT run_id, attachment, left_out, {}, at FROM image_sends WHERE {by} = ?1
+         ORDER BY run_id, attachment",
+        words_column(conn, "image_sends")?
     ))?;
     let rows = stmt.query_map([id], |r| {
         Ok(ImageSend {
             run: RunId(r.get(0)?),
             attachment: AttachmentId(r.get(1)?),
-            left_out: r.get(2)?,
-            at: r.get(3)?,
+            left_out: match r.get::<_, Option<String>>(2)? {
+                Some(why) => Some(Phrase::recorded(
+                    why,
+                    r.get::<_, Option<String>>(3)?.as_deref(),
+                )),
+                None => None,
+            },
+            at: r.get(4)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -154,7 +162,7 @@ fn sends(conn: &Connection, by: &str, id: i64) -> Result<Vec<ImageSend>> {
 
 /// What `run` left out that the last run of its Task which had it to show did not, and why: what is
 /// news to the sovereign.
-pub fn newly_left_out(conn: &Connection, run: RunId) -> Result<Vec<(Attachment, String)>> {
+pub fn newly_left_out(conn: &Connection, run: RunId) -> Result<Vec<(Attachment, Phrase)>> {
     let mut out = Vec::new();
     for send in pictures_shown(conn, run)? {
         let Some(why) = send.left_out else { continue };
@@ -219,9 +227,9 @@ pub fn picture_bytes(conn: &Connection, hash: &str) -> Result<Vec<u8>> {
         .optional()?
         .ok_or_else(|| Error::Invalid(format!("no picture {hash}")))?;
     if content_hash(&bytes) != hash {
-        return Err(Error::Invalid(format!(
-            "the picture {hash} is not what it was; it is not sent"
-        )));
+        return Err(Error::Told(Phrase::of(|l| {
+            l.records.changed_picture(&hash)
+        })));
     }
     Ok(bytes)
 }
@@ -292,7 +300,7 @@ impl Ledger {
     pub fn attachment(&self, id: AttachmentId) -> Result<Attachment> {
         read(&self.conn, "a.id = ?1", [id.0])?
             .pop()
-            .ok_or_else(|| Error::Invalid(format!("no {id}")))
+            .ok_or_else(|| Error::Missing(id.to_string()))
     }
 
     /// [`picture_bytes`].
@@ -319,7 +327,7 @@ impl Ledger {
     pub fn record_image_sends(
         &self,
         run: RunId,
-        sends: &[(AttachmentId, Option<String>)],
+        sends: &[(AttachmentId, Option<Phrase>)],
     ) -> Result<()> {
         // most messages have no picture, and an answer need not wait for the disk to say so
         if sends.is_empty() {
@@ -328,9 +336,14 @@ impl Ledger {
         let tx = self.write()?;
         for (attachment, left_out) in sends {
             tx.execute(
-                "INSERT INTO image_sends (run_id, attachment, left_out) SELECT ?1, ?2, ?3
+                "INSERT INTO image_sends (run_id, attachment, left_out, words) SELECT ?1, ?2, ?3, ?4
                  WHERE NOT EXISTS (SELECT 1 FROM image_sends WHERE run_id = ?1 AND attachment = ?2)",
-                params![run.0, attachment.0, left_out],
+                params![
+                    run.0,
+                    attachment.0,
+                    left_out.as_ref().map(Phrase::en),
+                    left_out.as_ref().and_then(Phrase::record),
+                ],
             )?;
         }
         tx.commit()?;

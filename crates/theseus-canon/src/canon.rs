@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use std::{fmt, fs, io};
 
 use chrono::NaiveDate;
+use theseus_lang::{Lang, Phrase};
 
 use crate::bundle::{Bundle, Concept, Diagnostic, Status};
 use crate::git::{COMMIT, git, git_within};
@@ -284,103 +285,127 @@ impl fmt::Display for LogDate {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
+/// Why the World could not be read or changed.
+#[derive(Debug)]
 pub enum Error {
-    #[error("no {0}")]
     UnknownProposal(ProposalId),
-    #[error("{0} is not open")]
     NotOpen(ProposalId),
-    #[error("{0} is not approved")]
     NotApproved(ProposalId),
-    #[error("{0}: an author cannot approve their own proposal")]
     SelfApproval(ProposalId),
-    #[error("{0}: Philosophy and Vision change only with a human's approval (charter article 1)")]
     NeedsHuman(ProposalId),
-    #[error("{0} is by somebody else than the others, so it cannot be in one commit with them")]
     Apart(ProposalId),
-    #[error("{0} is not a markdown path")]
     NotMarkdown(ConceptId),
-    #[error("{0} already exists")]
     Exists(ConceptId),
-    #[error("{0} is not a concept")]
     Missing(ConceptId),
-    #[error("{0} is deprecated, and deprecation is final")]
     Deprecated(ConceptId),
-    #[error("{0} is a sealed logbook page; sealed pages never reopen")]
     Sealed(ConceptId),
-    #[error("{0}: new content must be `status: draft`; only verification makes it stable")]
     NotDraft(ConceptId),
-    #[error("{0} is not a `type: Logbook` page")]
     NotLogbook(ConceptId),
-    #[error("{0} changed after the proposal was made")]
     Conflict(ConceptId),
-    #[error("{0}: its author cannot verify it (charter article 4)")]
     SelfVerification(ConceptId),
-    #[error("{0} is already verified by {1}")]
     AlreadyVerified(ConceptId, Verifier),
-    #[error("{0} has uncommitted changes; only committed content can be verified")]
     Uncommitted(ConceptId),
-    #[error("{0} has changes that are not committed; commit or undo them first")]
     Dirty(ConceptId),
-    #[error("{0} has text staged in git that its file does not have; commit or unstage it first")]
     Staged(ConceptId),
     /// `why` stopped a change, and somebody had written on the page meanwhile.
-    #[error(
-        "{why}. Meanwhile {id} was written over, by a commit hook or by somebody. Git keeps that text: git cat-file -p {blob}"
-    )]
     Meanwhile {
         id: ConceptId,
         blob: String,
         why: Box<Error>,
     },
-    #[error("another Theseus is writing to this World right now")]
     PenHeld,
-    #[error("{0} has no `status: draft` or `status: stable` to verify")]
     NoStatus(ConceptId),
-    #[error("not a verifier: {0:?} (human:<name>, process:<name>, captain, or auditor)")]
     BadVerifier(String),
-    #[error("the change would break the bundle: {}", list(.0))]
     Invalid(Vec<Diagnostic>),
-    #[error("not a YYYY-MM-DD date: {0:?}")]
     BadDate(String),
-    #[error("{}", plainly(.0))]
-    Io(#[from] io::Error),
-    #[error("git {0}")]
-    Git(String),
+    Io(io::Error),
+    Git(Phrase),
     /// Git's records are locked or gone: once that is mended, the same goes through.
-    #[error("{0}")]
-    Halted(String),
-    #[error(
-        "git {0} took longer than {1}, so it was stopped. A commit hook may be slow, or waiting for something"
-    )]
-    Slow(String, String),
-    #[error(
-        "git could not sign the commit. If the key wants a passphrase, unlock it first, for instance by signing something in a terminal: nobody can type one here (git said: {0})"
-    )]
+    Halted(Phrase),
+    /// Git was stopped at this command, after it took so long.
+    Slow(String, Duration),
     Unsigned(String),
-    #[error(
-        "a commit hook wanted the terminal, to ask something or to write there, and it has none here (git said: {0})"
-    )]
     Terminal(String),
 }
 
-/// An error of the file system by what it means to whoever reads it.
-fn plainly(e: &io::Error) -> String {
-    match e.kind() {
-        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => "the disk is full".into(),
-        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
-            "the World's folder is read-only".into()
+impl Error {
+    /// What went wrong, for whoever reads it on the bridge.
+    pub fn said(&self, lang: Lang) -> String {
+        let t = &lang.canon;
+        match self {
+            Error::UnknownProposal(id) => t.unknown(id),
+            Error::NotOpen(id) => t.not_open(id),
+            Error::NotApproved(id) => t.not_approved(id),
+            Error::SelfApproval(id) => t.self_approval(id),
+            Error::NeedsHuman(id) => t.needs_human(id),
+            Error::Apart(id) => t.apart(id),
+            Error::NotMarkdown(id) => t.not_markdown(id),
+            Error::Exists(id) => t.exists(id),
+            Error::Missing(id) => t.missing(id),
+            Error::Deprecated(id) => t.deprecated(id),
+            Error::Sealed(id) => t.sealed(id),
+            Error::NotDraft(id) => t.not_draft(id),
+            Error::NotLogbook(id) => t.not_logbook(id),
+            Error::Conflict(id) => t.conflict(id),
+            Error::SelfVerification(id) => t.self_verification(id),
+            Error::AlreadyVerified(id, by) => t.already_verified(id, by),
+            Error::Uncommitted(id) => t.uncommitted(id),
+            Error::Dirty(id) => t.dirty(id),
+            Error::Staged(id) => t.staged(id),
+            Error::Meanwhile { id, blob, why } => t.meanwhile(&why.said(lang), id, blob),
+            Error::PenHeld => t.pen_held.into(),
+            Error::NoStatus(id) => t.no_status(id),
+            Error::Invalid(all) => t.breaks(&list(all, lang)),
+            // an error of the file system by what it means to whoever reads it
+            Error::Io(e) => match e.kind() {
+                io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => t.disk_full.into(),
+                io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
+                    t.folder_read_only.into()
+                }
+                _ => e.to_string(),
+            },
+            Error::Git(said) | Error::Halted(said) => said.is(lang).into(),
+            Error::Slow(what, limit) => {
+                let limit = match limit.as_secs() {
+                    s if s >= 120 => t.long_minutes(s / 60),
+                    s => t.seconds(s as usize),
+                };
+                t.slow(what, &limit)
+            }
+            Error::Unsigned(said) => t.unsigned(said),
+            Error::Terminal(said) => t.terminal(said),
+            // only the command line and a crew name these
+            Error::BadVerifier(name) => format!(
+                "not a verifier: {name:?} (human:<name>, process:<name>, captain, or auditor)"
+            ),
+            Error::BadDate(date) => format!("not a YYYY-MM-DD date: {date:?}"),
         }
-        _ => e.to_string(),
     }
 }
 
-fn list(diagnostics: &[Diagnostic]) -> String {
-    diagnostics
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join("; ")
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.said(Lang::En))
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<io::Error> for Error {
+    fn from(e: io::Error) -> Error {
+        Error::Io(e)
+    }
+}
+
+impl From<Error> for Phrase {
+    fn from(e: Error) -> Phrase {
+        Phrase::with(|lang| e.said(lang))
+    }
+}
+
+fn list(diagnostics: &[Diagnostic], lang: Lang) -> String {
+    let all: Vec<_> = diagnostics.iter().map(|d| d.said(lang)).collect();
+    all.join("; ")
 }
 
 /// A Canon on disk: the bundle, the proposals waiting on it, and the only way to write it.
@@ -633,7 +658,7 @@ impl Canon {
             }
         }
         let Some((by, approver)) = hands else {
-            return Err(Error::Git("commit: there is nothing to write".into()).into());
+            return Err(Error::Git(Phrase::of(|l| l.git.nothing_to_write)).into());
         };
         let mut message = format!(
             "canon: {}\n\n{}\n\nProposed-by: {by}\nApproved-by: {approver}\n",
@@ -1217,7 +1242,10 @@ impl Canon {
             let why = current.unreadable().find(|(at, _)| *at == id);
             return Err(Error::Invalid(vec![Diagnostic::BadFrontmatter {
                 id: id.clone(),
-                error: why.map_or("it cannot be read", |(_, e)| e).to_owned(),
+                error: why.map_or_else(
+                    || Phrase::of(|l| l.canon.cannot_read),
+                    |(_, why)| why.clone(),
+                ),
             }]));
         }
         let mut written = Vec::new();
@@ -1260,7 +1288,7 @@ fn same(a: &str, b: &str) -> bool {
 fn unappendable(id: &ConceptId) -> Error {
     Error::Invalid(vec![Diagnostic::BadFrontmatter {
         id: id.clone(),
-        error: "a verification cannot be appended to this form of `verified`".to_owned(),
+        error: Phrase::of(|l| l.canon.no_form),
     }])
 }
 

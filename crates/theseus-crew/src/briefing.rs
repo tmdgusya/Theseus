@@ -273,7 +273,10 @@ fn earlier(ledger: &Ledger, task: &Task) -> Result<String, Failure> {
                 format!("It tries again what {of} reported {status}: {summary:?}\n")
             }
             None => {
-                let ended = last.map_or_else(|| "without a run".into(), |r| unreported(ledger, &r));
+                let ended = last.map_or_else(
+                    || "without a run".to_owned(),
+                    |r| unreported(ledger, &r).en().to_owned(),
+                );
                 format!("It tries again {of}, which ended {}\n", cut(&ended, each))
             }
         });
