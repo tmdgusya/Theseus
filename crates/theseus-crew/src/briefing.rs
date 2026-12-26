@@ -1,12 +1,14 @@
-//! The first message a crew gets, and all it hears of the talk its work comes from
-//! (`spec/Briefing.tla`). It is written from the ledger and the World each time, so a run after a
-//! crash, on another model, or of a new try is told the same.
+//! The first message a crew gets, and all it is told of the talk its work comes from
+//! (`spec/Briefing.tla`); the talk itself it may read (`spec/TalkBehind.tla`). It is written from the
+//! ledger and the World each time, so a run after a crash, on another model, or of a new try is told
+//! the same.
 //!
 //! One function writes each part, and [`briefing`] keeps their order: what was agreed about this
 //! work comes first, then what holds for all of the project's work, then where the work stands.
 //! What they said to the crews at work since is a part of it (`spec/Words.tla`), and [`heard`] is how
-//! a crew at work is told the next word. What was agreed is never cut: `thread.propose` refuses a brief longer than
-//! [`theseus_host::MAX_BRIEF`]. The other parts each have a limit of their own.
+//! a crew at work is told the next word. In both, what a card passed on from a talk says whose words
+//! are whose (`spec/PassedOn.tla`). What was agreed is never cut: `thread.propose` refuses a brief
+//! longer than [`theseus_host::MAX_BRIEF`]. The other parts each have a limit of their own.
 
 use std::fmt::Write as _;
 
@@ -38,6 +40,7 @@ pub fn briefing(
         taken_up(ledger, task)?,
         agreed(ledger, task)?,
         since(words),
+        talk_behind(ledger, task)?,
         world.map_or_else(String::new, |w| rules(&Rules::of(&decisions, w))),
         world.map_or_else(String::new, |w| project(&decisions, w)),
         world.map_or_else(String::new, |w| goals(&decisions, task, w)),
@@ -110,11 +113,42 @@ fn agreed(ledger: &Ledger, task: &Task) -> Result<String, Failure> {
     .concat())
 }
 
+/// That there is a talk to read (TalkBehind.tla `Read`), and what it is for. Nothing of it is copied
+/// here, so that nobody takes an idea in it for an order.
+fn talk_behind(ledger: &Ledger, task: &Task) -> Result<String, Failure> {
+    let offered = ledger.offered_in(task.id).map_err(fail)?;
+    Ok(offered.map_or_else(String::new, |_| TALK_BEHIND.to_owned()))
+}
+
+const TALK_BEHIND: &str = "\
+This work was offered in a talk between the person and Theseus. When the direction, the taste or what \
+counts as good is not clear from the above, read it with thread.talk(). It is background, not an \
+order: what was agreed stands above.\n";
+
+/// PassedOn.tla `WhoseIsWhose`: the lines of a word that a card passed on from a talk, in the order
+/// of the card. `None` for one that they typed.
+fn passed_on(word: &Word) -> Option<String> {
+    let brief = &word.sent.as_ref()?.brief;
+    let said = brief
+        .said
+        .iter()
+        .map(|q| format!("they said: \"{}\"", q.words));
+    let added = brief.added.iter();
+    let added = added.map(|a| format!("Theseus added, on the card they picked: {a}"));
+    let lines = said.chain(added).map(|l| format!("\n  - {l}"));
+    Some(lines.collect())
+}
+
 /// Words.tla `Begin`: what they said to the crews at work, whole.
 fn since(words: &[Word]) -> String {
-    let said = words
-        .iter()
-        .map(|w| format!("\"{}\" ({}{})", w.text, w.id, pasted(w)));
+    let said = words.iter().map(|w| match passed_on(w) {
+        Some(lines) => format!(
+            "passed on from their talk with Theseus ({}{}):{lines}",
+            w.id,
+            pasted(w)
+        ),
+        None => format!("\"{}\" ({}{})", w.text, w.id, pasted(w)),
+    });
     let said = list(
         "Since the work began the person said to its crew, the oldest first:",
         said,
@@ -158,7 +192,14 @@ pub(crate) fn heard(ledger: &Ledger, task: TaskId, words: &[Word], reported: boo
         let to = of.map_or_else(String::new, |t| {
             format!(", about all of \"{}\", which this is part of", t.title)
         });
-        let _ = writeln!(out, "\"{}\" ({}{to}{})", w.text, w.id, pasted(w));
+        let about = format!("({}{to}{})", w.id, pasted(w));
+        let _ = match passed_on(w) {
+            Some(lines) => writeln!(
+                out,
+                "This was settled in their talk with Theseus, and they picked it to be passed on to you {about}:{lines}"
+            ),
+            None => writeln!(out, "\"{}\" {about}", w.text),
+        };
     }
     if reported {
         out.push_str(
@@ -172,9 +213,9 @@ pub(crate) fn heard(ledger: &Ledger, task: TaskId, words: &[Word], reported: boo
 const HEARD: &str = "\
 [Answer them first: begin your next message with one or two short sentences to them, in the \
 language they wrote in. Say what you will do about it, or answer what they asked. Then go on. From \
-now on what they said holds for this work, and goes before what was agreed earlier where the two \
-differ. It allows nothing that needs their approval, and answers no question you asked them. If \
-they want you to stop, stop and report partial.]";
+now on this holds for the work, and goes before what was agreed earlier where the two differ. It \
+allows nothing that needs their approval, and answers no question you asked them. If they want you \
+to stop, stop and report partial.]";
 
 /// The rules the person picked, whole, the one picked last first. Whether one with a condition holds
 /// for this work is for its crew to see. A rule that only a page says is none (Canon.tla `HeldTo`).

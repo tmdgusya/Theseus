@@ -2,6 +2,8 @@
 
 ## 2026-12-26
 
+- Update: a crew can read the talk its work came from ([Conversation](architecture/conversation.md#the-talk-behind-the-work)), and what the talk settles for work under way is offered on a card and goes to its crew by a pick ([Passed on from the talk](architecture/conversation.md#passed-on-from-the-talk)). The page of a piece of work leads to its place in the talk, and back. `spec/TalkBehind.tla` and `spec/PassedOn.tla` are new and pass TLC (1,527,116 and 2,436,736 states), 24 mutations detected. Ledger schema v27.
+
 - Update: Theseus sets no limit of its own ([Harness Engine](architecture/harness-engine.md), [Dreaming](architecture/dreaming.md)). A run takes as many turns as it needs and a dream has no budget, unless the user sets one: `[budget] run = { turns = N }` is new. Work that a limit ended says which one, and "Continue" goes on from where it stopped. What a long run sends is fitted to the model's context window. `spec/AgentLoop.tla` passes TLC (27,348 states) with a limit and without, `spec/Dreaming.tla` and `spec/DreamingUncapped.tla` too (1,226 states each), 8 mutations detected.
 
 - Update: `Shift+Tab` asks before it enters yolo ([Conversation](architecture/conversation.md#the-question-before-yolo)). A second `Shift+Tab` passes yolo by, and only a pick that could be read enters it. `spec/BeforeYolo.tla` passes TLC (592 states), 10 mutations detected.
