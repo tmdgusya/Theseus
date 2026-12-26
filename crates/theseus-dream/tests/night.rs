@@ -910,7 +910,7 @@ async fn with_no_limit_set_a_sleep_does_all_its_work_and_ends_by_itself() {
     };
     assert!(said(&format!(
         "spent {} tokens; no limit is set.",
-        first.spent
+        theseus_lang::grouped(first.spent)
     )));
     assert!(!said("budget"));
     let brief = format!("{:?}", ledger.session(first.run).unwrap()[0].body);

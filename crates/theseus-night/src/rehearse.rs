@@ -17,7 +17,7 @@ use theseus_fantasy::{
 use theseus_improve::{
     Change, GateOutcome, Gates, Improvement, ImprovementId, Proposal, Stage, Store,
 };
-use theseus_lang::Phrase;
+use theseus_lang::{Phrase, grouped};
 use theseus_ledger::{ExecutionId, Ref};
 
 use crate::candidate::{self, Candidate, Reflected, fenced};
@@ -226,7 +226,7 @@ async fn rehearse(wright: &RefCell<Shipwright>, cx: &mut Cx<'_>) -> Result<StepE
         cut.push(Cut {
             phase: Phase::Rehearse,
             what: Phrase::of(|l| match allowance {
-                Some(most) => l.night.not_admitted_of(starved, &most),
+                Some(most) => l.night.not_admitted_of(starved, &grouped(most)),
                 None => l.night.not_admitted(starved),
             }),
             reason: CutReason::Budget,
@@ -310,8 +310,8 @@ async fn rehearse(wright: &RefCell<Shipwright>, cx: &mut Cx<'_>) -> Result<StepE
                 attempts.len(),
             ),
             match allowance {
-                Some(most) => t.fantasies_of(&spent, &most),
-                None => t.fantasies(&spent),
+                Some(most) => t.fantasies_of(&grouped(spent), &grouped(most)),
+                None => t.fantasies(&grouped(spent)),
             },
         ];
         said.extend((known > 0).then(|| t.known(known)));

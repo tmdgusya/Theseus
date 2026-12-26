@@ -10,7 +10,7 @@ use theseus_host::ledger::{
     self, Budgets, Cap, Ledger, Overrun, Remaining, Spend, SpendGroup, SpendOf, SpendRow, Spender,
     out_of_turns,
 };
-use theseus_lang::{Lang, Phrase};
+use theseus_lang::{Lang, Phrase, grouped};
 
 use crate::config::{Config, Found, typed};
 use crate::words::Wrong;
@@ -371,17 +371,4 @@ fn remaining(r: &Remaining, lang: Lang) -> Option<String> {
         (None, Some(m)) => Some(format!("${m:.4}")),
         (Some(n), Some(m)) => Some(t.tokens_and(&grouped(n), m)),
     }
-}
-
-/// `1234567` as `1,234,567`.
-pub fn grouped(n: u64) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (i, d) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(d);
-    }
-    out
 }

@@ -26,7 +26,7 @@ use std::fmt;
 use std::ops::Deref;
 
 pub use ear::{Ear, heard};
-pub use letters::{columns, padded};
+pub use letters::{columns, grouped, padded};
 pub use phrase::Phrase;
 pub use retold::{retold, seen};
 pub use texts::Texts;

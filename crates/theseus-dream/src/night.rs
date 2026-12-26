@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use theseus_ai::{CancellationToken, Message, ToolCallId};
 use theseus_canon::Canon;
 use theseus_host::{Completion, RunOutcome};
-use theseus_lang::{Lang, Phrase};
+use theseus_lang::{Lang, Phrase, grouped};
 use theseus_ledger::{
     EntryKind, Execution, ExecutionId, Ledger, NewExecution, NewRun, NewTask, Origin, PlankSet,
     Ref, RunId, RunStatus, Status, TEND, TaskId, TaskStatus,
@@ -439,9 +439,10 @@ impl Night {
         let spent = |l: Lang| match record.cap {
             Some(cap) => {
                 let percent = record.spent as f64 * 100.0 / cap.max(1) as f64;
-                l.night.spent_of(&record.spent, &cap, percent)
+                l.night
+                    .spent_of(&grouped(record.spent), &grouped(cap), percent)
             }
-            None => l.night.spent(&record.spent),
+            None => l.night.spent(&grouped(record.spent)),
         };
         cx.log(
             "summary",
