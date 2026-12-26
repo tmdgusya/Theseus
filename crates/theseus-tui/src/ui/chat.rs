@@ -19,7 +19,7 @@ use super::md::{self, Link};
 use super::models::{MEND, unreadable};
 use super::*;
 use crate::ground::Trouble;
-use theseus_ledger::{Attachment, Brief, Mode, Part, TaskId, TaskStatus};
+use theseus_ledger::{Attachment, Brief, Mode, OfferId, Part, TaskId, TaskStatus};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::question::rows_of;
@@ -154,8 +154,50 @@ pub(crate) struct Said {
     begins: bool,
     /// The first and the last row that say how this work ended.
     pub over: Option<TaskId>,
+    /// It is the first row of this.
+    pub spot: Option<Spot>,
     /// The picture it is a row of, which of them it is, and the column the picture begins at.
     picture: Option<(Rc<SlicedProtocol>, u16, u16)>,
+}
+
+/// What a stretch of rows of the conversation is, whatever stands above it: whoever scrolled up
+/// keeps their place by it when other rows there become more or fewer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Spot {
+    /// A message, or how work ended, by its line in the talk, and the answer to it.
+    Line(i64),
+    Answer(i64),
+    Work(TaskId),
+    Card(OfferId),
+    /// What was said beside the talk, by its place.
+    Aside(usize),
+    /// A card below the talk: what kind of card, and what it is about.
+    Below(u8, i64),
+}
+
+/// The rows of `out` from the row `from` on are of `spot`.
+fn begins(out: &mut [Said], from: usize, spot: Spot) {
+    if let Some(row) = out.get_mut(from) {
+        row.spot = Some(spot);
+    }
+}
+
+/// The row now that was `row` when the rows were those of `was`. What is gone gives its place to
+/// what followed it.
+fn moved(was: &[(Spot, usize)], now: &[(Spot, usize)], rows: usize, row: usize) -> usize {
+    let next = was.partition_point(|(_, start)| *start <= row);
+    if next == 0 {
+        // above the first of them stands what Theseus says before anything was said
+        return row;
+    }
+    let find = |spot: &Spot| now.iter().position(|(s, _)| s == spot);
+    let end = |i: usize| now.get(i + 1).map_or(rows, |(_, start)| *start);
+    let (spot, start) = was[next - 1];
+    if let Some(i) = find(&spot) {
+        return (now[i].1 + row - start).min(end(i).saturating_sub(1));
+    }
+    let after = was[next..].iter().find_map(|(spot, _)| find(spot));
+    after.map_or(row, |i| now[i].1)
 }
 
 enum Words {
@@ -206,7 +248,11 @@ impl Said {
             over: self.over,
             ..Said::new(self.knot.clone(), spans)
         };
-        rows.into_iter().map(row).collect()
+        let mut rows: Vec<Said> = rows.into_iter().map(row).collect();
+        if let Some(spot) = self.spot {
+            begins(&mut rows, 0, spot);
+        }
+        rows
     }
 
     fn of(knot: Span<'static>, line: Words) -> Said {
@@ -220,6 +266,7 @@ impl Said {
             apart: Vec::new(),
             begins: false,
             over: None,
+            spot: None,
             picture: None,
         }
     }
@@ -817,6 +864,7 @@ impl Tui {
                 if self.fold_card(was, rows.len() - newest + open.len() <= room) {
                     open = self.first_goal_rows(w, s);
                 }
+                begins(&mut open, 0, Spot::Below(11, 0));
                 self.chat.goal_at = (!open.is_empty()).then(|| (rows.len(), self.goal_card()));
                 (rows, open)
             }
@@ -834,6 +882,19 @@ impl Tui {
         };
         let height = usize::from(top - body.y);
         let last = rows.len().saturating_sub(height);
+        // whoever reads further up keeps their place, whatever became more or fewer rows above it
+        let spots = rows.iter().enumerate();
+        let spots: Vec<_> = spots.filter_map(|(i, r)| Some((r.spot?, i))).collect();
+        if let Some(row) = self.chat.top {
+            let to = moved(&self.chat.spots, &spots, rows.len(), row);
+            if to != row {
+                // it stands where it stood, so nothing goes by on the way there
+                self.chat.glides = None;
+                self.chat.seen = to.min(last);
+                self.chat.top = Some(to);
+            }
+        }
+        self.chat.spots = spots;
         // a long reply is read from its beginning
         let full = usize::from(low - body.y);
         if let Some(row) = rows.iter().position(|r| r.begins)
@@ -1065,6 +1126,7 @@ impl Tui {
                 let first = out.len();
                 self.block(out, knot, &a.text, style, w, s);
                 out[first].begins = self.chat.from == Some(told);
+                begins(out, first, Spot::Aside(told));
                 out.push(bare(s));
                 told += 1;
             }
@@ -1087,6 +1149,7 @@ impl Tui {
             self.answers_told(&mut out, from, line.id, w, s);
             from = line.id;
             aside(&mut out, line.id);
+            let first = out.len();
             match &line.what {
                 What::Said {
                     text,
@@ -1120,6 +1183,7 @@ impl Tui {
                         self.block(&mut out, span("│", s.dim), line, s.dim, w, s);
                     }
                     out.push(bare(s));
+                    let answer = out.len();
                     match reply {
                         Reply::Given {
                             text,
@@ -1207,17 +1271,22 @@ impl Tui {
                             out.push(bare(s));
                         }
                     }
+                    begins(&mut out, answer, Spot::Answer(line.id));
                     for o in offers {
+                        let from = out.len();
                         if back == Some(o) {
                             let line = format!("{} · its card is below", o.title);
                             out.push(Said::new(span("◇", s.dim), span(fit(&line, w), s.dim)));
                         } else {
                             self.offer(&mut out, o, w, s);
                         }
+                        begins(&mut out, from, Spot::Work(o.task));
                         out.push(bare(s));
                     }
                     for a in acts {
+                        let from = out.len();
                         self.act(&mut out, a, newest == Some(line.id), w, s);
+                        begins(&mut out, from, Spot::Card(a.id));
                         out.push(bare(s));
                     }
                     if again.is_some_and(|(id, ..)| id.0 == line.id) {
@@ -1292,40 +1361,57 @@ impl Tui {
                     out.push(bare(s));
                 }
             }
+            begins(&mut out, first, Spot::Line(line.id));
         }
         self.answers_told(&mut out, from, i64::MAX, w, s);
         aside(&mut out, i64::MAX);
+        self.below(&mut out, back, w, s);
+        self.wrapped.borrow_mut().sweep();
+        out
+    }
+
+    /// The cards that stand below the talk, whatever they are about.
+    fn below(&self, out: &mut Vec<Said>, back: Option<&Offer>, w: usize, s: Sty) {
+        let mut card = |kind: u8, id: i64, draw: &dyn Fn(&mut Vec<Said>)| {
+            let from = out.len();
+            draw(out);
+            begins(out, from, Spot::Below(kind, id));
+        };
         if self.help_is_folded() {
-            out.push(self.choice_row(&[(Choice::AllHelp, "Every command, view and key")], s));
-            out.push(bare(s));
+            card(0, 0, &|out| {
+                out.push(self.choice_row(&[(Choice::AllHelp, "Every command, view and key")], s));
+                out.push(bare(s));
+            });
         }
-        self.font_rows(&mut out, w, s);
+        card(1, 0, &|out| self.font_rows(out, w, s));
         if let Some(o) = back {
-            self.offer(&mut out, o, w, s);
-            out.push(bare(s));
+            card(2, o.task.0, &|out| {
+                self.offer(out, o, w, s);
+                out.push(bare(s));
+            });
         }
         if let Some(p) = self.change_shown() {
-            self.change_card(&mut out, p, w, s);
+            card(3, p.id.0, &|out| self.change_card(out, p, w, s));
         }
-        self.rule_cards(&mut out, w, s);
+        card(4, 0, &|out| self.rule_cards(out, w, s));
         for t in self.left_elsewhere() {
             if let Some(task) = self.snap.task(t) {
-                self.block(&mut out, span("◆", s.dim), &task.title, s.bold, w, s);
-                self.left(&mut out, t, w, s);
-                out.push(bare(s));
+                card(5, t.0, &|out| {
+                    self.block(out, span("◆", s.dim), &task.title, s.bold, w, s);
+                    self.left(out, t, w, s);
+                    out.push(bare(s));
+                });
             }
         }
         for (work, parts) in self.parts_cards() {
-            self.parts_card(&mut out, work, &parts, w, s);
+            card(6, work.0, &|out| self.parts_card(out, work, &parts, w, s));
         }
         for p in self.snap.open_petitions() {
-            self.question(&mut out, p, w, s);
+            card(7, p.id.0, &|out| self.question(out, p, w, s));
         }
-        self.held_card(&mut out, w, s);
-        self.unseen_card(&mut out, w, s);
-        self.ground_card(&mut out, w, s);
-        self.wrapped.borrow_mut().sweep();
-        out
+        card(8, 0, &|out| self.held_card(out, w, s));
+        card(9, 0, &|out| self.unseen_card(out, w, s));
+        card(10, 0, &|out| self.ground_card(out, w, s));
     }
 
     /// A Task Theseus offered: what it is, what it serves, and where it stands.
@@ -1846,7 +1932,11 @@ impl Tui {
 
 #[cfg(test)]
 mod tests {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
     use super::*;
+    use crate::underway::tests::Ship;
 
     #[test]
     fn in_tmux_a_picture_takes_the_cursor_along() {
@@ -1917,6 +2007,44 @@ mod tests {
         let (rows, at) = typed(&long, 50, 5);
         assert_eq!((rows.len(), at), (BOX_ROWS, (BOX_ROWS - 1, 0)));
         assert_eq!(typed(&long, 0, 5).1, (0, 0));
+    }
+
+    #[test]
+    fn a_row_is_found_again_by_what_it_is_a_row_of() {
+        let line = |n| Spot::Line(n);
+        let was = [(line(1), 0), (line(2), 6), (line(3), 9), (line(4), 12)];
+        // the first is four rows shorter
+        let now = [(line(1), 0), (line(2), 2), (line(3), 5), (line(4), 8)];
+        assert_eq!([6, 7, 13].map(|row| moved(&was, &now, 12, row)), [2, 3, 9]);
+        // whoever read what became shorter stays there
+        assert_eq!(moved(&was, &now, 12, 5), 1);
+        // and what followed takes the place of what is gone
+        let now = [(line(1), 0), (line(4), 6)];
+        assert_eq!(moved(&was, &now, 10, 7), 6);
+        assert_eq!(moved(&[], &now, 10, 7), 7, "nothing was drawn yet");
+        let greeted = [(line(1), 3)];
+        assert_eq!([0, 2].map(|row| moved(&greeted, &greeted, 9, row)), [0, 2]);
+    }
+
+    #[test]
+    fn a_talk_that_grows_above_while_a_page_goes_by_is_drawn() {
+        let ship = Ship::new();
+        for n in 0..9 {
+            ship.l.say(ship.talk, &format!("Word {n}"), None).unwrap();
+        }
+        let mut tui = ship.bridge();
+        tui.motion = true;
+        let mut term = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        let mut draw = |tui: &mut Tui| {
+            term.draw(|f| tui.render(f)).unwrap();
+        };
+        draw(&mut tui);
+        // a page up, and what is on top there stands further down by now
+        tui.chat.top = Some(1);
+        let last = tui.chat.spots.last().unwrap().0;
+        tui.chat.spots = vec![(last, 0)];
+        draw(&mut tui);
+        assert!(tui.chat.seen + tui.chat.height <= tui.chat.rows);
     }
 
     #[test]

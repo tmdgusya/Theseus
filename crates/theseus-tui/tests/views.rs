@@ -3940,6 +3940,55 @@ fn under_way(h: &Harness) -> (Talk, TaskId, RunId) {
     (talk, task, crew)
 }
 
+/// A talk of twelve questions and answers, and further up work that was offered.
+fn long_talk(h: &Harness) -> (Talk, TaskId) {
+    let talk = Talk::new(h);
+    let end = |run| talk.end(run, serde_json::json!({ "reason": "stop" }));
+    let run = talk.answer(talk.say("Sort my notes"), "I can sort them.");
+    let task = talk.offer(run, "c1", "Sort the notes");
+    end(run);
+    for n in 1..=12 {
+        end(talk.answer(talk.say(&format!("Question {n}")), &format!("Answer {n}.")));
+    }
+    (talk, task)
+}
+
+/// What of the talk is on the screen.
+fn talk_rows(h: &mut Harness) -> Vec<String> {
+    let s = h.screen();
+    let rows = s.lines().skip_while(|l| !l.contains("───")).skip(1);
+    let rows = rows.take_while(|l| !l.contains("↓ ") && !l.contains("Talk to Theseus"));
+    rows.map(|l| l.trim_end().to_owned()).collect()
+}
+
+#[test]
+fn whoever_reads_further_up_keeps_their_place_when_a_card_above_it_changes() {
+    let mut h = at_ease(100, 24);
+    let (talk, task) = long_talk(&h);
+    h.tui.refresh();
+    h.screen();
+    h.press(KeyCode::PageUp);
+    let before = talk_rows(&mut h);
+    assert!(
+        before.iter().any(|r| r.contains("Question 7")),
+        "{before:#?}"
+    );
+    // at work, its card has a row more or less than before
+    talk.l.decide_offer(task, true).unwrap();
+    talk.l.create_run(&talk.run(task)).unwrap();
+    let _hold = Hold::take(&h.fx.ledger, &task).unwrap().unwrap();
+    h.tui.refresh();
+    // the line above the box takes the last row
+    let now = talk_rows(&mut h);
+    assert_eq!(now, before[..before.len() - 1]);
+    // the keys go on from there
+    h.press(KeyCode::Up);
+    assert_eq!(talk_rows(&mut h)[1..], now[..now.len() - 1]);
+    // whoever follows the newest still does
+    h.press(KeyCode::End);
+    assert!(talk_rows(&mut h).iter().any(|r| r.contains("Answer 12.")));
+}
+
 #[test]
 fn work_shows_as_under_way_only_while_somebody_does_it() {
     let mut h = at_ease(120, 50);

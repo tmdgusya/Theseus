@@ -416,6 +416,8 @@ pub(crate) struct ChatScroll {
     pub at: usize,
     pub height: usize,
     pub rows: usize,
+    /// Where each part of the talk began in it.
+    pub spots: Vec<(crate::ui::chat::Spot, usize)>,
     /// The first row it showed, which is another than `at` on the way there, and where it was
     /// between two rows when.
     pub seen: usize,

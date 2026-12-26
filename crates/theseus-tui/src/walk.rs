@@ -26,7 +26,7 @@ use crate::app::{Choice, DeckKey, LogKey, Prompt, Tui, View};
 use crate::attach::spaced;
 use crate::is_command;
 use crate::model::Item;
-use crate::ui::chat::column;
+use crate::ui::chat::{Spot, column};
 use crate::ui::status::Place;
 use crate::ui::width;
 
@@ -437,6 +437,8 @@ struct Before {
     /// ↑ chooses in the first goal, so it brings nothing back.
     chooses: bool,
     cursors: Vec<(&'static str, String)>,
+    /// What whoever scrolled up in the talk has on top.
+    reads: Option<Spot>,
     /// The rows of the card in the talk whose words Enter would take.
     takes: Vec<String>,
 }
@@ -576,6 +578,7 @@ impl<S: Ship> Walker<S> {
             means: matches!(tui.chat.pick, Some(Choice::Verdict(_, false))),
             chooses: !tui.goal_choices().is_empty(),
             cursors: self.cursors(),
+            reads: self.reads(),
             takes: {
                 let on_screen = |line: &Line| {
                     let mut row = Buffer::empty(Rect::new(0, 0, 400, 1));
@@ -591,6 +594,14 @@ impl<S: Ship> Walker<S> {
                 rows.iter().map(on_screen).collect()
             },
         }
+    }
+
+    /// What stands on top of the talk for whoever scrolled up in it.
+    fn reads(&self) -> Option<Spot> {
+        let chat = &self.tui.chat;
+        let up = self.tui.view == View::Chat && chat.top.is_some();
+        let above = chat.spots.iter().rfind(|(_, row)| *row <= chat.at);
+        above.filter(|_| up).map(|(spot, _)| *spot)
     }
 
     /// Everything the sovereign typed that did not go out yet, and where it is.
@@ -755,10 +766,19 @@ impl<S: Ship> Walker<S> {
         Ok(())
     }
 
-    /// News never moves a cursor onto something else.
+    /// News never moves a cursor onto something else, nor the talk away from what is read there.
     fn steady(&self, step: &Step, before: &Before) -> Check {
         if !matches!(step, Step::Ship(_)) || before.models != self.tui.connect.is_open() {
             return Ok(());
+        }
+        let chat = &self.tui.chat;
+        let there = |spot: &Spot| chat.spots.iter().any(|(s, _)| s == spot);
+        let end = chat.at + chat.height >= chat.rows;
+        if let (Some(was), Some(now)) = (before.reads.filter(there), self.reads())
+            && was != now
+            && !end
+        {
+            return fault("news moved the talk", format!("from {was:?} to {now:?}"));
         }
         let now = self.cursors();
         for (list, was) in &before.cursors {
