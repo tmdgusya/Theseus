@@ -19,6 +19,7 @@ pub struct Waking {
     code: String,
     outcome: Option<RunOutcome>,
     ended_at: String,
+    task: Option<TaskId>,
     serves: Option<String>,
 }
 
@@ -41,6 +42,11 @@ impl Waking {
 
     pub fn ended_at(&self) -> &str {
         &self.ended_at
+    }
+
+    /// The Task the execution worked on, when it ran inside a run.
+    pub fn task(&self) -> Option<TaskId> {
+        self.task
     }
 
     /// The Goal the execution's Task served, when it ran inside a run.
@@ -82,7 +88,8 @@ pub struct LedgerView {
     conn: Connection,
 }
 
-const WAKING_COLUMNS: &str = "e.id, e.origin, e.status, e.code, e.outcome, e.ended_at, t.serves";
+const WAKING_COLUMNS: &str =
+    "e.id, e.origin, e.status, e.code, e.outcome, e.ended_at, t.serves, t.id";
 const WAKING_FROM: &str = "executions e
     LEFT JOIN run_calls rc ON rc.execution_id = e.id
     LEFT JOIN runs r ON r.id = rc.run_id
@@ -107,6 +114,7 @@ fn waking_row(row: &Row) -> Result<Waking, DreamError> {
         outcome: outcome.and_then(|o| serde_json::from_str(&o).ok()),
         ended_at: row.get(5)?,
         serves: row.get(6)?,
+        task: row.get::<_, Option<i64>>(7)?.map(TaskId),
     })
 }
 
@@ -142,6 +150,11 @@ impl LedgerView {
                 OR e.id IN (SELECT execution_id FROM dream_digested WHERE run_id = ?2))",
             params![until, run.0],
         )
+    }
+
+    /// Every waking execution that ended by `until`, digested or not.
+    pub fn finished_by(&self, until: &str) -> Result<Vec<Waking>, DreamError> {
+        self.waking("e.ended_at <= ?1", [until])
     }
 
     /// Every waking execution that ended by `until` and succeeded: the scripts habits form from.

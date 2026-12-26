@@ -293,6 +293,10 @@ mod tests {
                 ko.seen_once(&ko.declined, &"run/4"),
             ),
             (
+                en.seen(&en.lessons, &7, &"run/4"),
+                ko.seen(&ko.lessons, &7, &"run/4"),
+            ),
+            (
                 en.seen(&en.call_failed(&"fs.read", &"NotFound"), &2, &"run/4"),
                 ko.seen(&ko.call_failed(&"fs.read", &"NotFound"), &2, &"run/4"),
             ),

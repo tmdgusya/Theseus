@@ -81,7 +81,7 @@ async fn rehearse(wright: &RefCell<Shipwright>, cx: &mut Cx<'_>) -> Result<StepE
     let failures: Vec<Value> = cx
         .earlier
         .get(&Phase::Replay)
-        .and_then(|s| s["proposals"].as_array().cloned())
+        .and_then(|s| s["failures"].as_array().cloned())
         .unwrap_or_default();
     let anchors: Vec<ExecutionId> = failures
         .iter()

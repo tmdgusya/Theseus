@@ -3607,6 +3607,7 @@ pub const TEXTS: Texts = Texts {
         diverged: "다시 실행했을 때 기록과 달라진 작업",
         reported: |status| format!("크루가 보고한 결과: {status}"),
         declined: "거절된 요청",
+        lessons: "되풀이된 오류에서 얻은 교훈",
     },
     night: Night {
         asleep: |n| format!("끝난 작업을 돌아보기 시작했어요. 살펴볼 기록은 {n}개예요."),

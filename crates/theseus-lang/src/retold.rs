@@ -37,6 +37,9 @@ pub fn seen(title: &str, lang: Lang) -> Cow<'_, str> {
     if title == en.declined {
         return to.declined.into();
     }
+    if title == en.lessons {
+        return to.lessons.into();
+    }
     let status = |said: &str| {
         let (en, to) = (&Lang::En.status, &lang.status);
         let all = [
