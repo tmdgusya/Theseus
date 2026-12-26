@@ -88,7 +88,7 @@ On 2026-12-26, on Linux 7.3 with bubblewrap 0.13.1 and util-linux 2.42:
 - **Theseus's own git:** hooks and `core.fsmonitor` run and reach no Ledger; one that hangs is ended, and leaves no `index.lock`.
 - **Theseus's own test suite** for the binary passed as a whole with the shield on for every command.
 - **A real build:** Theseus built itself from an empty target folder in one shielded `sh`, with the user's toolchain and crate cache, in 2 min 31 s with two jobs.
-- **Older versions:** the same tests of the shield pass with bubblewrap 0.6.1, 0.8.0 and 0.9.0, built from source here.
+- **Older versions:** the tests of the shield pass with bubblewrap 0.6.1, 0.8.0 and 0.9.0 too, built from source here, but for the one about a missing `bwrap`, which cannot be tried that way.
 - **`theseus` inside a command:** `why`, `log`, `petitions`, `budget` and the other commands that only read work. `exec` says that the Ledger is read-only there and that the shield is why; with `--db` and a Ledger of its own it works, and says that it can raise no second shield.
 
 Not tried: Ubuntu, Debian, Fedora, WSL and macOS themselves. CI is set up to run the tests on Ubuntu 24.04 and to fail if the shield cannot be had there.
