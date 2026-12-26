@@ -16,8 +16,8 @@ use theseus_host::ledger::{Mode, ModeChangeId};
 use super::{Aboard, Context, Flight, Voyage, block_on, text};
 use crate::lock;
 
-/// How long yolo stands before it acts on what was already there. Shift+Tab goes through yolo on
-/// the way round to ask, and passing it sends nobody out.
+/// How long yolo stands before it acts on what was already there: a moment to take it back in, and
+/// nobody was sent out.
 pub(super) const PASSING: Duration = Duration::from_secs(2);
 
 impl Context {

@@ -363,7 +363,10 @@ impl Bridge for Engine {
         self.0.borrow().mode
     }
 
-    fn set_mode(&mut self, mode: Mode, _how: &str) -> Reply {
+    fn set_mode(&mut self, mode: Mode, how: &str) -> Reply {
+        if mode == Mode::Yolo && how == "Shift+Tab" {
+            self.decided("yolo".into(), &["Switch to yolo"]);
+        }
         self.0.borrow_mut().mode = Some(mode);
         Ok(format!("{mode}: that is how it goes on from now"))
     }

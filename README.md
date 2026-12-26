@@ -75,7 +75,7 @@ Somebody has a box of their grandmother's recipe cards. They open `theseus` in t
 
 ### How much it asks
 
-At first, Theseus offers work, and you start it. Large work may come in parts; once you start it, its parts follow. Say "ask me less", or press `Shift+Tab`, to change that:
+At first, Theseus offers work, and you start it. Large work may come in parts; once you start it, its parts follow. Say "ask me less", or press `Shift+Tab`, to change that. It starts work without asking only after you picked that yourself:
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/images/ask-less-light.png">

@@ -1114,6 +1114,12 @@ impl Action {
     }
 }
 
+/// What the card says that offers `name`, an action that takes nothing along.
+pub fn card(name: &str) -> Option<ActOption> {
+    let action = ACTIONS.iter().find(|a| a.name == name)?;
+    action.wants.is_none().then(|| action.option(None))
+}
+
 /// What is done to one piece of work: never a choice between two of them, so each is on a card of
 /// its own and picking one leaves the other open.
 const APART: [&str; 4] = ["start", "start.parts", "stop", "again"];

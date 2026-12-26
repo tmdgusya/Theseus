@@ -37,7 +37,7 @@ The user talks with Theseus in plain words. Theseus answers, looks things up, an
 
 ## How much Theseus does by itself
 
-The bridge has four modes. The name of the one in force is always beside the box, in a colour of its own. `Shift+Tab` goes to the next, `/autonomy <mode>` to the one named, and `/autonomy` says what each does.
+The bridge has four modes. The name of the one in force is always beside the box, in a colour of its own. `Shift+Tab` goes to the next and [asks before `yolo`](#the-question-before-yolo), `/autonomy <mode>` goes to the one named, and `/autonomy` says what each does.
 
 | Mode | Level | Work offered in the talk | [Parts](#parts-of-started-work) of started work | Other ready Tasks | Colour |
 |---|---|---|---|---|---|
@@ -47,7 +47,7 @@ The bridge has four modes. The name of the one in force is always beside the box
 | `yolo` | L2 | starts by itself | start by themselves | go out by themselves | magenta, the whole box |
 
 - **A mode is the sovereign's act.** Only a key or a command on the bridge changes it. The next decision is made under it, also when crews are at sea. Theseus may offer a change on a card, and only the user's pick makes it. The card for `yolo` says what goes unasked, what does not, and how to leave.
-- **Yolo is a standing order.** It covers what is offered while it is in force. Earlier offers, and those put off, keep waiting. So does an offer that brings back work the user stopped: one in answer to a message about that work, also a word its crew did not hear any more, one with its title, and one that takes the place of such an offer (`StoppedNeedsAPick`). Leaving yolo ends the order at once; work already started goes on. `/stop all` leaves yolo for `pilot`, or the next work Theseus offers would start. Ready Tasks go out once yolo has stood for two seconds, so passing it with `Shift+Tab` sends nobody. At most `--max` crews are out at once, those for offers and for ready Tasks together; the rest wait undecided and stay so if yolo is left.
+- **Yolo is a standing order.** It covers what is offered while it is in force. Earlier offers, and those put off, keep waiting. So does an offer that brings back work the user stopped: one in answer to a message about that work, also a word its crew did not hear any more, one with its title, and one that takes the place of such an offer (`StoppedNeedsAPick`). Leaving yolo ends the order at once; work already started goes on. `/stop all` leaves yolo for `pilot`, or the next work Theseus offers would start. Ready Tasks go out once yolo has stood for two seconds, so whoever takes it back at once has sent nobody. At most `--max` crews are out at once, those for offers and for ready Tasks together; the rest wait undecided and stay so if yolo is left.
 - **Yolo starts Tasks and nothing else.** It picks nothing on a card of `bridge.offer`, answers no Petition, agrees to no first goal, approves no change to the Philosophy or the keel, and lifts no budget. How the hull changes is a separate setting, `/improve`.
 - **A mode lasts for one session.** The bridge opens as `--autonomy` says, else as `autonomy` under `[bridge]` in the user's own `~/.config/theseus/config.toml` says, else in `pilot`. So yolo comes back only where the user asked for that.
 - **A project may ask for less, never for more.** The same key in the project's `.theseus/config.toml` counts only when it makes Theseus ask more than the user's level does. A crew can write that file, and a cloned repository can bring one. A higher mode there is ignored, and the bridge says so once when it opens, with the file and how to choose the mode oneself. A file named with `--config`, and the one beside a ledger named with `--db`, count as the project's. `theseus dispatch` and `theseus watch` do not read the key: their level is their `--autonomy` option.
@@ -57,6 +57,17 @@ The bridge has four modes. The name of the one in force is always beside the box
 The `Guarded` tool policy is not tied to `ask`. It asks about every edit and every command, builds and tests included, a script can call its own command idempotent and pass, and `theseus resume` would take the same run up without it. `ask` therefore gates which work goes out, not each step a crew takes.
 
 [`spec/StandingOrder.tla`](../../spec/StandingOrder.tla) checks the modes with `EveryStartCovered` and `ModeOnlyBySovereign`, and [`spec/DispatchLevels.tla`](../../spec/DispatchLevels.tla) a level that changes under way.
+
+### The question before yolo
+
+`Shift+Tab` goes round the modes at once, but yolo starts work by itself. So there the key only asks. Above the box, on every view, stands what the card for `yolo` says: what goes unasked, what does not, and how to leave.
+
+- **Only a pick enters yolo**: "Switch to yolo", lit with an arrow, then `Enter`. An `Enter` counts only once the question could be read, and a second one sends nothing out of the box.
+- **It is asked every time**, not only the first. `Shift+Tab` again goes on to `ask`, so the way round never ends there. `Esc` and "Not now" leave the mode as it was.
+- **What is in the box stays.** Whoever types goes on with that, and the question goes away. A "yes" typed into the empty box is an answer to it, though: the question is back with its button lit, and `Enter` picks it.
+- **Who names yolo is not asked again**: `/autonomy yolo`, `--autonomy yolo`, the user's own configuration, or the card Theseus offers when they ask for it in the talk.
+
+[`spec/BeforeYolo.tla`](../../spec/BeforeYolo.tla) checks this with `NoKeyEntersYolo`, `OnlyByAPick`, `NeverStuck` and `DraftStays`.
 
 ## Which words come back
 
