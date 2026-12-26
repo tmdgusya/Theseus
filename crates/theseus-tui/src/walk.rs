@@ -1153,8 +1153,17 @@ impl<S: Ship> Walker<S> {
         }
         let text = shown(self.frame());
         let commit = |word: &str| word.len() >= 7 && word.chars().all(|c| c.is_ascii_hexdigit());
+        // what a script calls
+        let call = |word: &str| {
+            let parts = word.split_once('.');
+            parts.is_some_and(|(of, name)| {
+                let letters = |w: &str| !w.is_empty() && w.chars().all(|c| c.is_ascii_lowercase());
+                letters(of) && letters(name)
+            })
+        };
         let names_a_thing = |word: &str| {
             commit(word)
+                || call(word)
                 || word.contains(['/', '_', '<', '`', '@'])
                 || word.contains(".md")
                 || word.contains(".toml")
