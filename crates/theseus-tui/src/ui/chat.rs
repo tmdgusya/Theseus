@@ -1416,7 +1416,7 @@ impl Tui {
         }
     }
 
-    /// What its crew is told besides the title: the sovereign's words, and apart from them what
+    /// What a crew is told besides a title: the sovereign's words, and apart from them what
     /// Theseus added (Briefing.tla `AgreedIsTold`).
     pub(super) fn agreed(&self, out: &mut Vec<Said>, brief: &Brief, w: usize, s: Sty) {
         for line in agreed_lines(brief) {

@@ -2,7 +2,7 @@
 //! the sovereign decided about each, and what came of it. That nothing is decided twice, late, or
 //! without a message behind it is the schema's rule, so no caller can get around it.
 
-use rusqlite::{OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::{
     ActChoice, ActOffer, ActOption, Error, ExecutionId, Ledger, MessageId, OfferId, Result, Seq,
@@ -78,6 +78,17 @@ impl Ledger {
         rows.map(|r| r?).collect()
     }
 
+    /// The cards, of every conversation, that offer to pass something on to the crew of `task`.
+    pub fn acts_that_tell(&self, task: TaskId) -> Result<Vec<ActOffer>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} WHERE EXISTS (
+               SELECT 1 FROM json_each(o.options) x
+               WHERE json_extract(x.value, '$.tells.task') = ?1) ORDER BY o.id"
+        ))?;
+        let rows = stmt.query_map([task.0], |r| Ok(offer_row(r)))?;
+        rows.map(|r| r?).collect()
+    }
+
     /// The cards decided after line `from` of the conversation and before line `to` was said.
     pub fn acts_decided(
         &self,
@@ -108,24 +119,35 @@ impl Ledger {
     /// only shows something, and one that a later answer replaced.
     pub fn choose_act(&self, offer: OfferId, option: Option<usize>) -> Result<()> {
         let tx = self.write()?;
-        let taken = tx
-            .query_row(
-                "SELECT 1 FROM action_choices WHERE offer = ?1",
-                [offer.0],
-                |_| Ok(()),
-            )
-            .optional()?;
-        if taken.is_some() {
-            return Err(Error::Invalid(format!("{offer} is already decided")));
-        }
-        tx.execute(
-            "INSERT INTO action_choices (offer, option, after)
-             VALUES (?1, ?2, (SELECT max(t.id) FROM talk t JOIN action_offers o
-                              ON o.conversation = t.conversation WHERE o.id = ?1))",
-            params![offer.0, option.map(|n| n as i64)],
-        )?;
+        choose(&tx, offer, option)?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// PassedOn.tla `Pick`: the sovereign chooses `option` of a card, which passes something on to a
+    /// crew at work. The choice, the word and what came of it are one commit, so no crash leaves a
+    /// choice that reached nobody. `told`: what to say when it went. Returns what came of it: `Err`
+    /// says why no crew hears it.
+    pub fn pass_on(
+        &self,
+        offer: OfferId,
+        option: usize,
+        told: &str,
+    ) -> Result<std::result::Result<String, String>> {
+        let card = self.act_offer(offer)?;
+        let tells = card.options.get(option).and_then(|o| o.tells.as_ref());
+        let tells =
+            tells.ok_or_else(|| Error::Invalid(format!("{offer} passes nothing on there")))?;
+        let tx = self.write()?;
+        choose(&tx, offer, Some(option))?;
+        let came = match self.say_from_card(&tx, offer, tells) {
+            Ok(_) => Ok(told.to_owned()),
+            Err(Error::Invalid(why)) => Err(why),
+            Err(e) => return Err(e),
+        };
+        write_came(&tx, offer, &came)?;
+        tx.commit()?;
+        Ok(came)
     }
 
     /// What came of the option chosen (ConversationActs.tla `Tell`), as it was said on the bridge.
@@ -134,16 +156,46 @@ impl Ledger {
         offer: OfferId,
         came: &std::result::Result<String, String>,
     ) -> Result<()> {
-        let (ok, text) = match came {
-            Ok(said) => (true, said),
-            Err(why) => (false, why),
-        };
-        self.conn.execute(
-            "INSERT INTO action_outcomes (offer, ok, text) VALUES (?1, ?2, ?3)",
-            params![offer.0, ok, text],
-        )?;
-        Ok(())
+        write_came(&self.conn, offer, came)
     }
+}
+
+/// [`Ledger::choose_act`], in the caller's transaction.
+fn choose(tx: &Connection, offer: OfferId, option: Option<usize>) -> Result<()> {
+    let taken = tx
+        .query_row(
+            "SELECT 1 FROM action_choices WHERE offer = ?1",
+            [offer.0],
+            |_| Ok(()),
+        )
+        .optional()?;
+    if taken.is_some() {
+        return Err(Error::Invalid(format!("{offer} is already decided")));
+    }
+    tx.execute(
+        "INSERT INTO action_choices (offer, option, after)
+         VALUES (?1, ?2, (SELECT max(t.id) FROM talk t JOIN action_offers o
+                          ON o.conversation = t.conversation WHERE o.id = ?1))",
+        params![offer.0, option.map(|n| n as i64)],
+    )?;
+    Ok(())
+}
+
+/// [`Ledger::act_came`], in the caller's transaction.
+fn write_came(
+    conn: &Connection,
+    offer: OfferId,
+    came: &std::result::Result<String, String>,
+) -> Result<()> {
+    let (ok, text) = match came {
+        Ok(said) => (true, said),
+        Err(why) => (false, why),
+    };
+    conn.execute(
+        "INSERT INTO action_outcomes (offer, ok, text) VALUES (?1, ?2, ?3)",
+        params![offer.0, ok, text],
+    )?;
+    Ok(())
 }
 
 fn offer_row(r: &Row) -> Result<ActOffer> {

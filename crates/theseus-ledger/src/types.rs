@@ -714,7 +714,7 @@ pub struct ActOption {
     pub line: String,
     /// The words on the button.
     pub button: String,
-    /// What will happen, in plain words.
+    /// What will happen, in plain words. Of one that [`tells`](Self::tells), who is told.
     pub says: String,
     /// What to know before choosing it; may be empty.
     #[serde(default)]
@@ -725,6 +725,17 @@ pub struct ActOption {
     /// The rule that choosing it keeps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keeps: Option<KeptRule>,
+    /// What choosing it passes on to a crew at work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tells: Option<Tells>,
+}
+
+/// What a card passes on from the talk to the crew of `task` (`spec/PassedOn.tla`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tells {
+    pub task: TaskId,
+    #[serde(flatten)]
+    pub brief: Brief,
 }
 
 /// A rule on a card, as it is written into the World once the sovereign picks it.

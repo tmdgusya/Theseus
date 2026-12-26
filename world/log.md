@@ -2,6 +2,8 @@
 
 ## 2026-12-26
 
+- Update: a crew can read the talk its work came from ([Conversation](architecture/conversation.md#the-talk-behind-the-work)), and what the talk settles for work under way is offered on a card and goes to its crew by a pick ([Passed on from the talk](architecture/conversation.md#passed-on-from-the-talk)). The page of a piece of work leads to its place in the talk, and back. `spec/TalkBehind.tla` and `spec/PassedOn.tla` are new and pass TLC (1,527,116 and 2,436,736 states), 24 mutations detected. Ledger schema v27.
+
 - Update: what the user types into work under way reaches its crew ([Conversation](architecture/conversation.md#said-to-a-crew-at-work)): on record first, heard between two steps, once and in order, also over a crash; what no crew answered goes to Theseus. A part that starts again hears what was said to the part before it. `spec/Words.tla`, `spec/WordsAgain.tla` and `spec/WordsAnswered.tla` pass TLC (3,038,276, 7,501,221 and 22,254 states), 18 mutations detected. Yolo does not start again what the user stopped: an offer that brings it back waits for a pick (`spec/StoppedWork.tla`, 511,476 states, 4 mutations detected). Ledger schema v25; v26 lets a long conversation be answered as quickly as a short one.
 
 - Update: a commit hook that rewrites the first goal's pages no longer stops the work; what it made of them is told and not signed (`spec/Genesis.tla`).

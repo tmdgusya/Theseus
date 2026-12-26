@@ -110,18 +110,28 @@ Without a model nothing of this is there: the bridge says how to connect one, an
 
 ## What was agreed
 
-A crew does not hear the talk. It gets the title of its work and a brief: `thread.propose({ title, brief: { said, added } })`.
+A crew is told the title of its work and a brief, `thread.propose({ title, brief: { said, added } })`, and holds to them. The talk itself it [can read](#the-talk-behind-the-work), but nothing there is an order.
 
 - **`said` is the user's own words.** The host looks each quote up in what the user said in this conversation, [without the pages they pasted](#what-holds-from-now-on). It has to stand there, spaces, case and punctuation aside. A small slip of spelling in a longer word does not matter ("instead" for the "insted" they typed) when only one passage can be meant. What turns a sentence round never passes for a slip: a number, a "not", an opposite, a Korean ending. Otherwise the offer is refused, and the refusal gives the nearest sentence the user did say. The Ledger keeps the words as the user typed them, and the message they are from.
 - **A quote brings its whole sentence.** "push to main" may stand in "Never push to main", and in Korean the turn comes at the end. So the card and the crew always get the sentence, once however many quotes are from it. It ends at a full stop or a "!" with a space after it, or at an empty line. A line break by itself ends nothing, because many people break lines and never type a stop. A question goes on to its answer, and what has a colon in it to the end of its paragraph. A list is never taken apart: "Never do these:" may stand above it, over an item with others below it, or after it, so the whole list comes with the lines before and after it. Too much of what they said misleads nobody. Too long a brief is refused, never cut. Whether the sentence beside it belongs to it ("Only on Fridays. Push to main.") nobody can know: the card shows what the crew will be told.
 - **Changed work is offered anew, and the earlier card closes.** `thread.propose({ …, replaces: 'task/N' })` names the offer it changes. The commit that makes the new one closes the old one, whose card then says "replaced by the card below". Nothing starts it any more: no button, no command, no yolo, no pick made on a screen drawn before. What came after the old one comes after the new one. A model may forget the name, so an offer with the same title in the same talk closes the older one by itself. Titles that are only near stay open, both of them, and the model is told so. Closing the wrong one would lose work without a word; an open card starts nothing by itself. Work that has started is not replaced, nor offered a second time under the same title: Theseus offers to stop it first.
 - **Each crew is told which part is its own.** One message may ask for three things. Every crew hears the whole of what was quoted, then "Your part of that", and that the rest is for others.
-- **`added` is what Theseus decided or promised.** The card shows the two apart, before Start.
+- **`added` is what no sentence of theirs says**: what the two concluded together, what Theseus promised, what their words point at. The card shows the two apart, before Start. The brief is to carry the direction and what the result will be judged by, from anywhere in the talk, and not only the tasks. Ideas that were dropped stay out.
 - **What the card shows is what the crew is told**, in every run: after a crash, on another model, and when the work is tried again. The lines are in `brief_lines`, append-only. Saying more changes no offer; Theseus offers the work [anew](#what-was-agreed).
-- **Parts inherit it.** Work that a crew splits off has the brief of the whole. The crew may add to it, and that is told as the crew's. It quotes nobody, because it did not hear the talk.
-- **One briefing, in one order**, from `crates/theseus-crew/src/briefing.rs`: the title, what the user said, what Theseus added, what a planning crew added, [the rules the user keeps](#what-holds-from-now-on), what the user decided about the project (the Vision, who it is for, the principles), the Thread, the work before this. What nobody has decided yet is left out. A brief holds at most 6,000 characters and is never cut; a longer one is refused when it is offered. The other parts have limits, and say so where they are cut.
+- **Parts inherit it.** Work that a crew splits off has the brief of the whole. The crew may add to it, and that is told as the crew's. It quotes nobody: it was not in the talk.
+- **One briefing, in one order**, from `crates/theseus-crew/src/briefing.rs`: the title, what the user said, what Theseus added, what a planning crew added, [the rules the user keeps](#what-holds-from-now-on), what the user decided about the project (the Vision, who it is for, the principles), the Thread, the work before this. What nobody has decided yet is left out. A brief holds at most 6,000 characters and is never cut; a longer one is refused when it is offered. The refusal says how much to take out, which line is the longest and what to keep, and that the crew can read the rest in the talk. The other parts have limits, and say so where they are cut.
 
 Work ordered outright (`/task`, a first goal) and offers from before version 14 of the Ledger have no brief.
+
+## The talk behind the work
+
+A brief says what was agreed, not how it came to that. So a crew can look the talk up with `thread.talk({ before, after, limit, search })` ([`spec/TalkBehind.tla`](../../spec/TalkBehind.tla)). It changes nothing.
+
+- **The talk the work was offered in, and no other.** A part, and work tried again, reaches the talk of its whole or of its first try. There is no way to name another talk or another project. Work that nobody offered in a talk (`theseus run`, `/task`, a first goal) is told that there is none to read.
+- **Who said what, in order.** Each entry is a message and what Theseus answered to it. A page holds 20 of them unless the crew asks for another number, up to 100, and about 40,000 characters. It ends with the message that led to the offer; `before` and `after` read on from there, and `earlier` and `further` say how much is left. What was said after the offer is marked `later`. `search` finds the messages with all of the given words.
+- **Background, never an order.** Its briefing says in two sentences that the talk is there and when to read it: when the direction, the taste or what counts as good is not clear from the brief. Nothing of the talk is copied there. Each page comes with a reminder that the brief is what holds and that an idea may have been dropped. What was pasted into the talk stands apart, as data.
+- **Every crew has it**, whatever its role grants, as it has `thread.task` and `report`. Only the role that talks with the user has not: it is in the talk.
+- **On record like every call.** A run that is taken up after a crash sees the page it saw before, also when the talk went on meanwhile.
 
 ## Said to a crew at work
 
@@ -132,8 +142,17 @@ Whoever opens a piece of work and types into its box speaks to its crew ([`spec/
 - **It holds from then on**, like what was agreed: for every later run of that work, for its parts, and when the work is tried again. It goes before what was agreed earlier where the two differ.
 - **It comes too late only when there is no more step.** A crew cannot report while a word waits: it hears it first. When the work was stopped or broke off before the crew said anything to it, Theseus gets the word in the commit that ends the work, and answers without being asked again: with another try, which is told the word too, or with new work. Where nobody ever talked with Theseus, as after `theseus run`, the word waits, and is the first thing in the first talk.
 - **It decides nothing.** It approves nothing, starts and stops nothing, and lets the crew do nothing it could not do before. While the crew waits for an answer, words that may be that answer come back first with "Answer with this" and "Just talking". What is just talk is heard once the question has its answer.
-- **It can be asked for.** Theseus puts `tell` on a card with the user's own words, whole sentences, looked up like [a quote](#what-was-agreed). `/tell task/N <words>` and `theseus tell task/N "<words>"` do the same. What was pasted is told to the crew as pasted: to be read, asking for nothing by itself.
+- **It can be asked for in the talk**, and what was asked for goes on [a card](#passed-on-from-the-talk). `/tell task/N <words>` and `theseus tell task/N "<words>"` say something to it at once. What was pasted is told to the crew as pasted: to be read, asking for nothing by itself.
 - A picture goes to Theseus, not to the crew. One word holds at most 6,000 characters, and all words to one piece of work 24,000; more is refused, never cut.
+
+### Passed on from the talk
+
+What the talk settles later can concern work that is under way. Theseus offers by itself to pass it on ([`spec/PassedOn.tla`](../../spec/PassedOn.tla)): "Tell the crew of “Write a tune”".
+
+- **The card has the two parts of a brief**: `said`, the user's own words, looked up as [a quote](#what-was-agreed), and `added`, what the two concluded. The crew is told which is which: "they said", and "Theseus added, on the card they picked".
+- **Only a pick sends it**, in yolo too. The pick, the word and what came of it are one commit, so no crash leaves a pick that reached nobody. From there it is a word like any other: heard between two steps, once and in order, by the parts and by later runs as well. When it comes too late, Theseus gets it back, and does not take its own lines for the user's.
+- **Not for small talk, and not twice.** The host refuses a card that holds only what the brief of the work or an earlier card for its crew told already, and one that holds only what a card offered before and the user did not pick. That one comes again only when the user asks for it.
+- **`/why word/N`** leads from what the crew was told to the pick, to the messages it is from, and to what the crew did next.
 
 ## Parts of started work
 
@@ -207,4 +226,4 @@ Every answer sends the conversation so far again, so all answers go to the provi
 - Cards on the command line. `theseus say` prints them and says to pick on the bridge.
 - A summary of what no longer fits in the window.
 - Amending an offer in place. Say what should change, and Theseus offers it again.
-- A Genesis that asks questions of its own. The three it asks are fixed. The crew of the first goal gets what was agreed on, not the talk before it.
+- A Genesis that asks questions of its own. The three it asks are fixed. The crew of the first goal gets what was agreed on, and cannot read the talk before it.

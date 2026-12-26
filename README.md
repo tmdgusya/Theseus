@@ -31,7 +31,7 @@ Somebody has a box of their grandmother's recipe cards. They open `theseus` in t
   <img src="docs/images/card-dark.png" alt="The card, This is what I understood: what gets better, what to keep to, who it is for, and what to work on. The choice Looks right, start is selected.">
 </picture>
 
-**Watch it work, and stop it when you like.** Open any piece of work, and it reads like a session: what you asked, what it says and does, what it asks you, what came of it. Talk to the crew while it works. It hears you after the step it is on, and you see when it did. "Stop it" stops the work, and what was done stays.
+**Watch it work, and stop it when you like.** Open any piece of work, and it reads like a session: what you asked, what it says and does, what it asks you, what came of it. Talk to the crew while it works. It hears you after the step it is on, and you see when it did. It can look up the talk its work came from, and what you settle there later goes to it when you pick it. "Stop it" stops the work, and what was done stays.
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/images/work-light.png">

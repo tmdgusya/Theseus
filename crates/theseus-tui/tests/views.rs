@@ -20,7 +20,7 @@ use theseus_ledger::{
     ActOption, Attempt, Brief, Budgets, CallKey, Cap, Decider, EntryId, EntryKind, ExecutionId,
     Grade, Hold, Inscription, Ledger, LeftOut, Look, MessageId, Mode, NewChange, NewExecution,
     NewLogEntry, NewModeChange, NewProposal, NewRun, NewTask, OfferId, Orders, Origin, PetitionId,
-    PlankSet, ProposalAuthor, ProposalId, Quoted, Ref, RunId, TaskId, TaskStatus, Verdict,
+    PlankSet, ProposalAuthor, ProposalId, Quoted, Ref, RunId, TaskId, TaskStatus, Tells, Verdict,
 };
 use theseus_tui::art::{PALETTES, contrast, seen};
 use theseus_tui::when::{clock, day, moment};
@@ -233,6 +233,11 @@ impl Bridge for Recorder {
         self.sent.borrow_mut().push(Sent::Choose(offer, option));
         if let Some(path) = self.ledger.borrow().as_ref() {
             let l = Ledger::open(path).map_err(|e| e.to_string())?;
+            let card = l.act_offer(offer).map_err(|e| e.to_string())?;
+            if let Some(n) = option.filter(|n| card.options[*n].tells.is_some()) {
+                let _ = l.pass_on(offer, n, "told").map_err(|e| e.to_string())?;
+                return Ok(String::new());
+            }
             l.choose_act(offer, option).map_err(|e| e.to_string())?;
             if option.is_some() {
                 l.act_came(offer, &Ok("it is done".into()))
@@ -2687,6 +2692,7 @@ fn option(line: &str, button: &str, says: &str) -> ActOption {
         note: "What was learned stays.".into(),
         look: line.starts_with("/open"),
         keeps: None,
+        tells: None,
     }
 }
 
@@ -3443,6 +3449,7 @@ fn models_open_at_once_when_they_are_asked_for() {
     let look = ActOption {
         look: true,
         keeps: None,
+        tells: None,
         ..option("/models", "Open it", "Connect a model")
     };
     talk.card(run, &[look]);
@@ -7915,6 +7922,207 @@ fn hears(talk: &Talk, run: RunId) {
         serde_json::json!({ "role": "user", "content": [{ "type": "text", "text": text }] })
     });
     assert!(said.unwrap().is_some());
+}
+
+/// PassedOn.tla `WhoseIsWhose`: the card, the page of the work and why each keep apart what they
+/// said and what Theseus added, and lead back to the message.
+#[test]
+fn what_is_passed_on_from_the_talk_says_whose_words_are_whose() {
+    let mut h = at_ease(100, 60);
+    let (talk, task, crew) = worked(&h);
+    let _aboard = Hold::take(&h.fx.ledger, &task).unwrap().unwrap();
+    let read = step(&talk, crew, "s3", "return await thread.talk();");
+    call(&talk.l, read, 1, "thread.talk", &[]);
+    let page = serde_json::json!({ "ok": { "offered": "talk/1", "entries": [] } });
+    talk.l.commit_done(read, 1, &page).unwrap();
+    let said = talk.say("Two groups are enough");
+    let run = talk.answer(said, "Shall I tell its crew?");
+    let quote = Quoted {
+        words: "Two groups are enough".into(),
+        message: said,
+        pasted: false,
+    };
+    let added = "It is done when no note is in both groups.".to_owned();
+    let tells = Tells {
+        task,
+        brief: Brief {
+            said: vec![quote],
+            added: vec![added],
+        },
+    };
+    let card = talk.card(
+        run,
+        &[ActOption {
+            note: String::new(),
+            tells: Some(tells),
+            ..option("/tell", "Tell them", "Tell the crew of “Sort the notes”")
+        }],
+    );
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    let in_order = |s: &str, lines: &[&str]| {
+        let find = |line: &&str| s.find(*line).unwrap_or_else(|| panic!("{line}\n{s}"));
+        assert!(lines.iter().map(find).is_sorted(), "{s}");
+    };
+    let shown = [
+        "◇  Tell the crew of “Sort the notes”",
+        "│  you said: “Two groups are enough”",
+        "│  I add: It is done when no note is in both groups.",
+        " Tell them ",
+        " Not now ",
+    ];
+    in_order(&h.screen(), &shown);
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Enter);
+    assert_eq!(h.sent().last(), Some(&Sent::Choose(card, Some(0))));
+
+    h.tui.refresh();
+    let s = h.screen();
+    let shown = [
+        "◆  Tell the crew of “Sort the notes”",
+        "│  you said: “Two groups are enough”",
+        "│  I add: It is done when no note is in both groups.",
+        "│  told",
+    ];
+    in_order(&s, &shown);
+    assert!(!s.contains(" Tell them "), "{s}");
+
+    hears(&talk, crew);
+    h.tui.refresh();
+    open_row(&mut h, "Sort the notes");
+    let shown = [
+        "▸ looked up the talk it came from",
+        "●  Passed on from the talk",
+        "│  you said: “Two groups are enough”",
+        "│  I add: It is done when no note is in both groups.",
+        "│  heard at step 2",
+    ];
+    in_order(&h.screen(), &shown);
+
+    let word = talk.l.told(task).unwrap()[0].word.id;
+    h.say(&format!("/why {word}"));
+    let s = h.screen();
+    assert!(s.contains("You had this passed on to it"), "{s}");
+    let shown = [
+        "you sent it from a talk",
+        &format!("“Two groups are enough” · {said}"),
+        "added    It is done when no note is in both groups.",
+        &format!("picked on {card}"),
+    ];
+    in_order(&s, &shown);
+}
+
+/// TalkBehind.tla: the page of a piece of work leads to the place in the talk it came from, and
+/// back; also when the talk went on, and when another is open by now.
+#[test]
+fn the_page_of_work_leads_to_the_talk_it_came_from_and_back() {
+    for (w, rows) in [(60, 20), (100, 30)] {
+        let mut h = at_ease(w, rows);
+        let talk = Talk::new(&h);
+        let turn = |said: &str, answer: &str| {
+            let run = talk.answer(talk.say(said), answer);
+            talk.end(run, serde_json::json!({ "reason": "stop" }));
+        };
+        for n in 1..=45 {
+            turn(&format!("Early thought {n}"), &format!("Early answer {n}"));
+        }
+        let run = talk.answer(talk.say("Sort my notes by month"), "I offer it.");
+        let task = talk.offer(run, "c1", "Sort the notes");
+        talk.end(run, serde_json::json!({ "reason": "stop" }));
+        for n in 1..=45 {
+            turn(&format!("Later thought {n}"), &format!("Later answer {n}"));
+        }
+        talk.l.decide_offer(task, true).unwrap();
+        // another talk by now
+        talk.l.open_conversation("Talk", "world.md").unwrap();
+        h.tui.refresh();
+        open_row(&mut h, "Sort the notes");
+        let line = "▸ From the talk · ";
+        let s = h.screen();
+        assert!(row_of(&s, line) < 8, "{s}");
+        assert!(s.contains(": “Sort my notes by month”"), "{s}");
+        // ↑ from the first row leads to it, and so does the last →
+        for key in [KeyCode::Up, KeyCode::Right] {
+            for _ in 0..12 {
+                if h.screen().contains("Enter open it") {
+                    break;
+                }
+                h.press(key);
+            }
+            let s = h.screen();
+            assert!(s.contains("Enter open it"), "{key}: {s}");
+            h.press(KeyCode::Enter);
+            let s = h.screen();
+            assert!(s.contains("The talk that “Sort the notes” came"), "{s}");
+            let at = row_of(&s, "●  You: Sort my notes by month");
+            assert!(at < 8, "{s}");
+            assert!(s.contains("◆  Offered here"), "{s}");
+            assert!(row_of(&s, "●  You: Later thought 1") > at, "{s}");
+            assert!(!s.contains("Early"), "{s}");
+            h.press(KeyCode::Esc);
+            assert!(h.screen().contains(line), "{}", h.screen());
+        }
+
+        // it is read whole, from there to both ends, each thing once and in order
+        h.press(KeyCode::Up);
+        h.press(KeyCode::Enter);
+        let read = |h: &mut Harness, key: KeyCode, end: &str| {
+            let mut seen = String::new();
+            for _ in 0..400 {
+                let s = h.screen();
+                seen += &s;
+                if s.contains(end) {
+                    return seen;
+                }
+                h.press(key);
+            }
+            panic!("{end} never came: {}", h.screen());
+        };
+        let up = read(&mut h, KeyCode::PageUp, "Early thought 1 ");
+        assert!((1..=45).all(|n| up.contains(&format!("Early thought {n} "))));
+        let down = read(&mut h, KeyCode::PageDown, "Later answer 45");
+        assert!((1..=45).all(|n| down.contains(&format!("Later thought {n} "))));
+        for (key, end) in [
+            (KeyCode::Home, "Early thought 1 "),
+            (KeyCode::End, "Later answer 45"),
+        ] {
+            h.press(KeyCode::Esc);
+            h.press(KeyCode::Up);
+            h.press(KeyCode::Enter);
+            h.press(key);
+            assert!(h.screen().contains(end), "{}", h.screen());
+        }
+
+        // the same by a line, or by what Theseus offers to look at; Esc goes back to the talk
+        h.press(KeyCode::Esc);
+        h.press(KeyCode::Esc);
+        h.press(KeyCode::F(1));
+        h.say(&format!("/talk {task}"));
+        assert!(h.screen().contains("◆  Offered here"));
+    }
+}
+
+/// What was ordered has no talk behind it, and its page promises none.
+#[test]
+fn work_that_was_ordered_leads_to_no_talk() {
+    let mut h = at_ease(100, 30);
+    let talk = Talk::new(&h);
+    let task = talk.l.order_task(
+        talk.id,
+        "Count the pears",
+        "goals/voyage-hygiene.md",
+        "crew",
+    );
+    let task = task.unwrap();
+    h.tui.refresh();
+    open_row(&mut h, "Count the pears");
+    assert!(!h.screen().contains("From the talk"), "{}", h.screen());
+    h.say(&format!("/talk {task}"));
+    assert!(
+        h.screen().contains("It was not offered in a talk"),
+        "{}",
+        h.screen()
+    );
 }
 
 /// Words.tla: how far a word came stands under it, on the page where it was said.

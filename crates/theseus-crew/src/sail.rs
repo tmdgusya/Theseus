@@ -47,7 +47,7 @@ from the top and calls already made are answered from the journal, so write each
 would be content to see replayed.
 
 - Your briefing names your Task and the thread from it up to the Vision; `thread.task()` reads them \
-  again. The Canon holds the World's knowledge; nobody writes it directly.
+  again, and `thread.talk()` the talk it came from. The Canon holds the World's knowledge; nobody writes it directly.
 - You may call only the host functions declared below. Any other call is refused, and the refusal \
   is journaled.
 - Errors come back as data. Look at them; never hide one.

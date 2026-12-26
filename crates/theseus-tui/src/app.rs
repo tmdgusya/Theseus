@@ -186,6 +186,8 @@ pub(crate) enum Choice {
     Changes(TaskId),
     /// The parts of work, each with what it waits for.
     ShowParts(TaskId),
+    /// The talk that work came from.
+    Talk(TaskId),
     /// Why work was done, and where a card led.
     WhyWork(TaskId),
     WhyCard(OfferId),
@@ -227,6 +229,7 @@ impl Choice {
             | Choice::TalkOver(t)
             | Choice::Changes(t)
             | Choice::ShowParts(t)
+            | Choice::Talk(t)
             | Choice::WhyWork(t) => (0, t.0),
             Choice::Do(o, _) | Choice::NotNow(o) | Choice::Look(o) | Choice::WhyCard(o) => (1, o.0),
             Choice::Resend | Choice::Rewrite => (5, 0),
@@ -277,7 +280,11 @@ impl Choice {
     pub(crate) fn reads(self) -> bool {
         matches!(
             self,
-            Choice::Changes(_) | Choice::ShowParts(_) | Choice::WhyWork(_) | Choice::WhyCard(_)
+            Choice::Changes(_)
+                | Choice::ShowParts(_)
+                | Choice::Talk(_)
+                | Choice::WhyWork(_)
+                | Choice::WhyCard(_)
         )
     }
 }
@@ -2048,6 +2055,7 @@ impl Tui {
             Choice::Rule(shown, pick) => return self.pick_rule(shown, pick),
             Choice::Changes(t) => return self.show(&format!("/changes {t}")),
             Choice::ShowParts(t) => return self.open_from_the_talk(t),
+            Choice::Talk(t) => return self.show(&format!("/talk {t}")),
             Choice::WhyWork(t) => return self.show(&format!("/why {t}")),
             Choice::WhyCard(o) => return self.show(&format!("/why {o}")),
             Choice::AllHelp => return self.hear(Ok(self.all_help())),
@@ -2434,7 +2442,15 @@ impl Tui {
         // whoever waits longer than this sees that something goes on
         const MOST: Duration = Duration::from_millis(if cfg!(test) { 10_000 } else { 150 });
         let verb = text.split(' ').next().unwrap_or_default();
-        let opens = ["/changes", "/history", "/proposals", "/read", "/why"].contains(&verb);
+        let opens = [
+            "/changes",
+            "/history",
+            "/proposals",
+            "/read",
+            "/talk",
+            "/why",
+        ]
+        .contains(&verb);
         let passes = command && opens && from != View::Chat;
         self.still = passes.then(|| Instant::now() + MOST);
         let reply = self.converse(text, from);

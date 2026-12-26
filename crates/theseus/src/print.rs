@@ -6,7 +6,9 @@ use std::path::Path;
 
 use theseus_ai::{Message, ToolCallId};
 use theseus_crew::{Crew, CrewEvent, Role, Tally};
-use theseus_host::ledger::{DispatchDecision, Ledger, Petition, SpendOf, Talk, TaskId, plain};
+use theseus_host::ledger::{
+    Brief, DispatchDecision, Ledger, Petition, SpendOf, Talk, TaskId, plain,
+};
 use theseus_host::{declarations, host_api_hash};
 use theseus_loop::{Exit, LoopEvent, StopReason};
 
@@ -215,13 +217,7 @@ pub fn reply(
             .agreed(task.id)
             .map_err(|e| theseus_crew::Failure(e.to_string()))?;
         out.push_str(&format!("\n◇ {} {:?}\n", task.id, task.title));
-        for q in &agreed.brief.said {
-            let by = if q.pasted { " (pasted)" } else { "" };
-            out.push_str(&format!("  you said{by}: “{}”\n", q.words));
-        }
-        for line in &agreed.brief.added {
-            out.push_str(&format!("  I add: {line}\n"));
-        }
+        out.push_str(&brief(&agreed.brief));
         out.push_str(&format!("  start it with: theseus start {}\n", task.id));
     }
     let cards = ledger
@@ -230,10 +226,15 @@ pub fn reply(
     for card in cards.iter().filter(|c| c.message == message.id) {
         for o in &card.options {
             out.push_str(&format!("\n◇ {}\n", o.says));
+            out.push_str(
+                &o.tells
+                    .as_ref()
+                    .map_or_else(String::new, |t| brief(&t.brief)),
+            );
             for line in o.note.lines() {
                 out.push_str(&format!("  {line}\n"));
             }
-            if o.keeps.is_some() {
+            if o.keeps.is_some() || o.tells.is_some() {
                 out.push_str("  pick it on the bridge: run theseus\n");
                 continue;
             }
@@ -245,6 +246,16 @@ pub fn reply(
         }
     }
     Ok(out)
+}
+
+/// What a card shows of a talk, and whose words are whose.
+fn brief(brief: &Brief) -> String {
+    let said = brief.said.iter().map(|q| {
+        let by = if q.pasted { " (pasted)" } else { "" };
+        format!("  you said{by}: “{}”\n", q.words)
+    });
+    let added = brief.added.iter().map(|line| format!("  I add: {line}\n"));
+    said.chain(added).collect()
 }
 
 /// The end of `theseus run` or of one run resumed: how the Task's last run ended.
