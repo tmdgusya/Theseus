@@ -1860,6 +1860,7 @@ mod tests {
     mod pictures;
     mod port;
     mod rules;
+    mod shield;
     mod walk;
     mod words;
 

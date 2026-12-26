@@ -31,14 +31,16 @@ Two things are often called a sandbox. They are separate choices.
 
 | | Protects | Costs the work |
 |---|---|---|
-| **Shield** | Theseus's Ledger, settings, sign-ins and program from the crews | Nothing we found but `sudo` and the user's session services |
+| **Shield** | Theseus's Ledger, settings, sign-ins and program from the crews | `sudo`, the user's session services, and sandboxes inside the shield ([below](#what-it-costs-the-work)) |
 | **Fence** (left out) | The rest of the computer from the crews | Caches, toolchains, installs, network |
 
 With the shield, YOLO stays: no question, no approval, and files, builds, network and pushes as before. What changes is that "only the user decides" is true against a command too, not only against accidents.
 
 ## What a crew can do
 
-| | Today | Shielded |
+Each row is a test that runs real commands, with the shield off and on (`crates/theseus-host/tests/shield.rs`).
+
+| | Off, as before | Shielded |
 |---|---|---|
 | Read the Ledger (`theseus why`, `theseus log`) | yes | yes |
 | Write, delete, move or hard-link the Ledger | yes | no |
@@ -46,51 +48,73 @@ With the shield, YOLO stays: no question, no approval, and files, builds, networ
 | Read the stored sign-ins | yes | no |
 | Replace the `theseus` program | yes | no |
 | Write project files, commit, write in the home folder, use the network | yes | yes |
-| Leave a process running after its run with `setsid` | yes | expected no |
+| Leave a process running after its run with `setsid` | yes | no |
 | Start a program through the user's service manager | yes | no |
-| Use `sudo` where it asks for no password | yes | expected no |
+| Gain rights through a program such as `sudo` | yes | no |
 
 ## How
 
-1. **Commands.** On Linux, `sh` starts its command through `bwrap` (bubblewrap): the whole file system as it is, `.theseus/`, the settings folder and the running program's own file read-only, the sign-ins empty, a process space of its own, and the user's runtime folder (`/run/user/<id>`) empty.
-2. **File calls.** `fs.write` and `fs.edit` run inside Theseus, not in a command. They refuse the same paths, compared after links are followed, and `fs.read` refuses the sign-ins.
-3. **Theseus's own `git`.** A crew can write `.git/hooks` and `.git/config`, and Theseus runs `git` when it commits a page. Such a hook would run outside the shield. So Theseus's own `git` runs behind it too, and hooks go on working.
-4. **One list.** What is protected is named in one place, and all three use it.
-5. **macOS.** `sandbox-exec` can express "everything but these paths". It is marked deprecated, and nothing here was tried on a Mac.
+1. **Commands.** On Linux, the commands of one run share a space that `bwrap` (bubblewrap) makes when the first of them needs it: the whole file system as it is, with `.theseus/`, the settings folder and the running program's file read-only, the sign-ins absent, and processes of its own. The doors to the user's session are shut: the runtime folder (`/run/user/<id>`), the folders of tmux, zellij and screen, every socket that the environment names, the user's terminals, and the devices that can type. A command joins the space with `nsenter`. When the run ends, or Theseus does in whatever way, the system ends all that is in the space.
+2. **Two `bwrap`, one in the other.** The first lays the covers. The second copies them into another space of users and then allows no further one. With one alone a command could take the covers off, in two ways ([below](#what-the-first-design-had-wrong)).
+3. **File calls.** `fs.write` and `fs.edit` run inside Theseus, not in a command. They refuse the same paths, compared after links are followed, and `fs.read` refuses the sign-ins.
+4. **Theseus's own `git`.** A crew can write `.git/hooks` and `.git/config`, and Theseus runs `git` when it commits a page. Such a hook would run outside the shield. So Theseus's own `git` runs behind it too, wherever it runs, and so do the gates of [self-improvement](../architecture/self-improvement.md). Commit hooks go on working.
+5. **One list.** What is protected is named in one place (`crates/theseus-shield/src/kept.rs`), and all of these use it: the Ledger wherever `--db` puts it, with the files SQLite and Theseus keep beside it; the settings under `XDG_CONFIG_HOME` and `~/.config`; the sign-ins; the program; the ship that is in no project. What is not there yet is made first, empty, because what is not there cannot be covered. A folder on the way to one of these cannot be moved aside.
+6. **macOS and others.** Only the file calls are checked. Turning the shield on there says that commands are not shielded. `sandbox-exec` could express "everything but these paths", but it is marked deprecated, and nobody tried it on a Mac.
 
-**Where it cannot be had.** This matters only once the user turned it on. Some systems have no `bwrap`, or forbid the user namespaces it needs, as some Ubuntu releases do. Theseus tries it by running it, when it opens or when the shield is turned on. If that fails, work goes on without a shield, the bridge says so once with the way to get it, and each run records whether it was shielded.
+**Where it cannot be had.** This matters only once the user turned it on. Some systems have no `bwrap`, or forbid the user namespaces it needs, as some Ubuntu releases do. Theseus tries it by running it, on a thread of its own, when it opens or when the shield is turned on. The trial attempts what must fail, and the shield counts as up only if it did. If it is not up, work goes on without, the bridge says so once with the way to get it, and the box does not say `shield`. A shield that was up and cannot be raised over one command is another matter: that command does not run, and the crew is told why.
 
-**Choosing.** Off by default. `[crew] shield = true` in the user's own configuration turns it on, or saying so and picking. A project's file can neither turn it on nor off.
+**On record.** For each `sh`, the Ledger keeps whether it ran behind the shield, and if not though it was wanted, why (`command_shields`, schema v27). It keeps each turning on and off that was said in the bridge too (`shield_turns`). `theseus why` and the page of a piece of work tell it.
 
-## What was tried
+**Choosing.** Off by default. `[crew] shield = true` in the user's own configuration turns it on, or saying so and picking, or `/shield on`. All three write that one file. A project's file can neither turn it on nor off, and a command behind the shield cannot write the user's. A change holds for each command that begins after it, in every window, also for crews that are out. A command that is running goes on as it began.
 
-On 2026-12-26, bubblewrap 0.13.1, Linux 7.3, with a scratch Ledger in write-ahead mode:
+**Off is off.** Without the setting there is no trial, no further process, no message and no row in the Ledger.
 
-- Writing, deleting, renaming and hard-linking the Ledger failed. So did unmounting the cover, also from a nested user namespace, and going around it through `/proc/<pid>/root` of a process outside.
-- Reading the Ledger from inside worked while a writer outside went on, and a new reader saw the new rows.
-- Committing with git, writing in the home folder and listening on a port worked.
-- With read-only mounts alone, `systemd-run --user` still started a program outside. With the runtime folder empty it could not.
-- Killing `bwrap` ended a `setsid` process inside. What a finished command had left in the background, such as a server the next command needs, lived on.
-- A command inside could end a process outside only without a process space of its own.
-- A command took about 2 ms instead of 1 ms to start (median of 60).
+## What it costs the work
 
-Not tried: Ubuntu, WSL, macOS, a real build under it, `sudo`, and a Theseus with this built in, so also not how a stop reaches what runs behind the shield.
+- `sudo`, and every program that takes on another user's rights when it starts, such as `crontab` and Podman without root.
+- A sandbox inside the shield: Chrome's own (it runs with `--no-sandbox`), `bwrap`, Flatpak. No command may make a user namespace, because one that may can make itself a view without the covers. A filter of system calls could forbid only that and let the rest be; it would be code of our own at the lowest level, so it is left out until somebody misses it.
+- What asks the session: `systemctl --user`, the keyring (and `gh`, where its token is kept there), notifications, a passphrase for gpg. The ssh agent stays open, and so does Docker.
+- A terminal: a command has none, not even `/dev/tty`. It had the bridge's before.
+- `ps` shows only the run's processes, files of root look like nobody's, and a move between a folder on the way to the Ledger and another becomes a copy.
+- Time: MEASURED
+
+## What was measured
+
+BUILT
+
+## What the first design had wrong
+
+- **Read-only mounts alone do not hold.** The first build started each command through one `bwrap`. A command then kept a folder open, let its view of the files end, and found `.theseus/` writable through that folder: the covers of a view fall off when it ends. A second one made itself a new view without the covers and moved `.theseus/` aside from there. Both are tests now, and both fail against the build.
+- **`--die-with-parent` is a trap.** It follows the thread that started the command, not the process, and it would end what a finished command had left running. Instead a shell waits on a pipe from Theseus, which the system closes however Theseus ends.
+- **Whoever opens a Ledger file and closes it breaks the Ledger.** That drops every lock SQLite holds on it in this process. To cover the files beside a Ledger they are made without being opened.
+- **The runtime folder is not the only door.** tmux listens in `/tmp`. A command could also write to the terminal that the bridge asks on.
 
 ## What it does not stop
 
-- **What the user starts later.** A command can still change `~/.bashrc` or a program in the user's path, and that runs outside when the user next opens a shell.
-- **Other doors out.** The Docker socket, `ssh` to the same computer, and programs that take orders over an abstract socket or a local port run things outside.
-- **Harm to the rest of the computer.** Files elsewhere, pushes and payments are as open as today. That would be the fence.
+It stops accidents and direct attempts, and makes a forged pick hard. It is no wall against a program made to break out.
 
-So it stops accidents and direct attempts, and makes a forged pick hard. It is no wall against a program made to break out, and the documents must say so.
+**What runs outside later.** A command can write whatever the user or Theseus starts afterwards:
 
-## What would be built
+- `~/.bashrc`, a program in the user's path, a hook or a setting of a repository that the user's own `git` obeys, what starts at sign-in, and what a desktop reads anew when its file changes.
+- What Theseus itself starts outside the shield, found by the user's path: the clipboard tools, `fc-list`, the programs that draw pictures, and `credential_process` in `~/.aws/config`.
+- The next build of Theseus, where the project is Theseus: a program that runs from the project's own folder is not protected, or nobody could build it anew. A change to the hull that passes its gates can alter the shield's code as well; `crates/theseus-shield` is not keel.
 
-1. The list of protected paths and the check in `fs.write` and `fs.edit`. This works on every system.
-2. `bwrap` for `sh` and for Theseus's own `git`, the trial at the start, and the record per run.
-3. The setting, by configuration and by talking, and the README.
-4. The table above as tests that run real commands, and a build of Theseus itself under the shield.
-5. macOS, once somebody can try it on one.
+**Doors out.**
+
+- Docker and Podman sockets, libvirt, `ssh` to the same computer.
+- What takes orders over a local port or an abstract socket, such as an X server or a kitty with remote control, and system services that grant the user something.
+
+**What is not on the list.**
+
+- The Ledgers of other projects, and a Ledger named with `--db` in another window.
+- Keys in environment variables, which every command inherits, and sign-ins of other programs.
+- A link on the way to one of Theseus's things: a command can point it elsewhere, and the next session follows it. `/shield` names such links.
+
+**What was prepared before it was on:** a second name of the Ledger, or a process that already left its run. `/shield` names a second name.
+
+**Getting in the way.** A command can still fill the disk, and can hold a lock on the Ledger, which it may read. That stops work and forges nothing.
+
+**Harm to the rest of the computer.** Files elsewhere, pushes and payments are as open as before. That would be the fence.
 
 ## Still to decide
 

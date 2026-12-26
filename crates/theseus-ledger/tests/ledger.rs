@@ -1049,3 +1049,41 @@ fn what_a_call_changed_is_told_before_it_and_never_after() {
         Some(theseus_ledger::content_hash(b"y"))
     );
 }
+
+#[test]
+fn how_a_command_stood_to_the_shield_is_told_by_its_last_time_and_stays_on_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let l = ledger(dir.path());
+    let id = execution(&l, Origin::Waking);
+    let told = || l.shields_of(SpendOf::Execution(id)).unwrap().told();
+    for seq in 1..=3 {
+        l.commit_intent(id, seq, &key("sh"), Grade::Once).unwrap();
+    }
+    assert_eq!(told(), None, "it was off all the time");
+
+    l.record_shield(id, 1, None).unwrap();
+    assert_eq!(told().unwrap(), "up for 1 of 3 commands, off for 2");
+    // the second began without it, and once more after a crash
+    l.record_shield(id, 2, Some("No bwrap.")).unwrap();
+    l.record_shield(id, 3, None).unwrap();
+    assert_eq!(
+        told().unwrap(),
+        "up for 2 of 3 commands, on without effect for 1: No bwrap."
+    );
+    l.record_shield(id, 2, None).unwrap();
+    assert_eq!(told().unwrap(), "up for all 3 commands");
+
+    assert_eq!(l.last_shield_turn().unwrap(), None);
+    l.record_shield_turn(true, "/shield on").unwrap();
+    l.record_shield_turn(false, "/shield off").unwrap();
+    let last = l.last_shield_turn().unwrap().unwrap();
+    assert_eq!((last.on, &*last.how), (false, "/shield off"));
+
+    let conn = raw(dir.path());
+    for table in ["command_shields", "shield_turns"] {
+        let change = rejected(&conn, &format!("UPDATE {table} SET up = 1 - up"));
+        assert!(change.contains("append-only"), "{change}");
+        let gone = rejected(&conn, &format!("DELETE FROM {table}"));
+        assert!(gone.contains("append-only"), "{gone}");
+    }
+}

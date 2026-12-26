@@ -156,8 +156,9 @@ pub fn describe(db: &Path) -> String {
     out.push_str(&format!(
         "\n{LIMITS} A program that a command puts in your path or into your shell's settings runs \
          outside of it when you start it.\n\n\
-         sudo, and what asks your session for something (systemctl --user, the keyring), does not \
-         work behind it.\n\n\
+         What does not work behind it: sudo, a program that makes a sandbox of its own (Chrome \
+         does, unless it is started with --no-sandbox), and what asks your session for something \
+         (systemctl --user, the keyring).\n\n\
          /shield off turns it off. So does `shield = false` under `[crew]` in \
          ~/.config/theseus/config.toml; the same line in a project's own file does nothing."
     ));

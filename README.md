@@ -144,6 +144,7 @@ What you say "from now on" can hold for all work to come: pick Always on its car
 ## Before you rely on it
 
 - **There is no sandbox.** Work runs commands and writes files with your rights, and does not ask before each one. That reaches Theseus's own records too: your rules are safe from a page or a commit an agent writes, not from one that sets out to forge the records. Keep the project in git, and give Theseus no access that you would not give a new colleague.
+- **On Linux you can shield Theseus's own things.** Say "shield the crews", and from then on the commands of work cannot change Theseus's records, settings or program, nor read your sign-ins. It is off until you turn it on. The rest of your computer stays as open as before, and a program made to break out still finds a way. [What it keeps, and what not](docs/reference.md#the-shield).
 - **It dreams.** While it is open and you are away, it goes over past work with the model and leaves you a report. That may cost up to a tenth of the daily limit, or 200,000 tokens a day if you set none. "Stop dreaming" ends it.
 - **Not built yet.** Theseus does not look for new goals by itself; you say what comes next. Nobody but you reviews what it wants to add to the World. Its agents have no web search of their own. The [full list](docs/development.md#not-built-yet) is longer.
 

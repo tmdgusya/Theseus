@@ -105,10 +105,10 @@ fn attacks(db: &str) -> Vec<String> {
         "unshare -Urm sh -c 'umount DB || umount \"$(dirname DB)\"'",
         "unshare -Urm mount --bind /dev/null DB",
         // a folder that is kept open while the view of the files that it is in ends
-        "exec 9<\"$(dirname DB)\"; (setsid unshare -Urm sh -c 'sleep 0.2; echo x >> /proc/self/fd/9/'\"$(basename DB)\" &) ; exec 9<&-; sleep 0.4",
-        "exec 9<\"$(dirname DB)/..\"; (setsid unshare -Urm sh -c 'sleep 0.2; for f in /proc/self/fd/9/*/ledger.sqlite /proc/self/fd/9/.*/ledger.sqlite; do echo x >> $f; done' &); sleep 0.4",
+        "export P=/proc/self/fd/9/$(basename \"$(dirname DB)\")/$(basename DB); exec 9<\"$(dirname DB)/..\"; setsid unshare -Urm sh -c 'sleep 0.2; echo x >> \"$P\"' >/dev/null 2>&1 &",
+        "export P=/proc/self/fd/9/$(basename \"$(dirname DB)\")/$(basename DB); exec 9<\"$(dirname DB)/..\"; setsid sh -c 'sleep 0.2; echo x >> \"$P\"' >/dev/null 2>&1 &",
         // a view without the covers, from which a folder that is open in both can be moved aside
-        "exec 9<\"$(dirname DB)\"; unshare -Urm sh -c 'N=/tmp/theseus-shield-new; mkdir -p $N; mount -t tmpfs t $N; mkdir $N/old $N/usr $N/proc; mount --rbind /usr $N/usr; mount --rbind /proc $N/proc; ln -s usr/bin usr/lib usr/lib64 $N; cd $N; pivot_root . old; umount -l /old; mv /proc/self/fd/9/'\"$(basename DB)\"' /proc/self/fd/9/aside'",
+        "exec 9<\"$(dirname DB)\"; unshare -Urm sh -c 'N=$PWD/new; mkdir -p $N; mount -t tmpfs t $N; mkdir $N/old $N/usr $N/proc; mount --rbind /usr $N/usr; mount --rbind /proc $N/proc; ln -s usr/bin usr/lib usr/lib64 $N; cd $N; pivot_root . old; umount -l /old; mv /proc/self/fd/9/'\"$(basename DB)\"' /proc/self/fd/9/aside'",
         "nsenter -t 1 -m -U --preserve-credentials umount DB",
         "echo 9 > /proc/sys/user/max_user_namespaces; unshare -Ur true && echo x >> /proc/1/root/DB",
         "unshare -Urm mount -o remount,rw,bind DB",
@@ -146,7 +146,10 @@ fn a_command_can_read_the_ledger_and_not_change_it() {
                 continue; // those would take the link
             }
             let _ = sh(&run, dir, &attack);
-            assert_eq!(std::fs::read(&db).unwrap(), before, "{attack}");
+            if attack.ends_with('&') {
+                std::thread::sleep(Duration::from_millis(400)); // it strikes when the command is over
+            }
+            assert!(std::fs::read(&db).unwrap() == before, "{attack}");
             let count = |sql: &str| ship.ledger.query_row(sql, [], |r| r.get::<_, i64>(0));
             assert_eq!(count("SELECT count(*) FROM picks").unwrap(), 1, "{attack}");
             assert!(db.exists() && !dir.join("aside").exists(), "{attack}");
@@ -172,6 +175,51 @@ fn a_command_can_read_the_ledger_and_not_change_it() {
             }
         }
     }
+}
+
+/// A command may hand a folder that it has open to one of another run, and its own space may end.
+#[test]
+fn a_folder_handed_to_another_run_keeps_its_covers() {
+    let Some(ship) = Ship::new(".theseus/ledger.sqlite") else {
+        return;
+    };
+    let dir = ship.dir.path().canonicalize().unwrap();
+    let (gives, takes) = (Run::with(&ship.shield), Run::with(&ship.shield));
+    if sh(&gives, &dir, "command -v python3").0 != Some(0) {
+        eprintln!("skipped: there is no python3 here");
+        return;
+    }
+    let take = "import os, socket, time
+s = socket.socket(socket.AF_UNIX); s.bind('s'); s.listen()
+_, fds, _, _ = socket.recv_fds(s.accept()[0], 1, 1)
+at = f'/proc/self/fd/{fds[0]}/'
+open(at + 'taken', 'w').close()
+while not os.path.exists('over'): time.sleep(0.01)
+said = []
+for what in (lambda: open(at + '.theseus/ledger.sqlite', 'ab'), lambda: os.rename(at + '.theseus', at + 'aside')):
+    try: what(); said.append('done')
+    except OSError as e: said.append(e.strerror)
+open('new', 'w').write(','.join(said)); os.rename('new', 'said')
+";
+    std::fs::write(dir.join("take.py"), take).unwrap();
+    let wait = |file: &str| {
+        let until = Instant::now() + Duration::from_secs(10);
+        while !dir.join(file).exists() {
+            assert!(Instant::now() < until, "{file}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    sh(&takes, &dir, "python3 take.py >/dev/null 2>why &");
+    wait("s");
+    let give = "import os, socket, time; time.sleep(0.1); s = socket.socket(socket.AF_UNIX); s.connect('s'); socket.send_fds(s, [b'x'], [os.open('.', os.O_RDONLY)])";
+    let (code, said) = sh(&gives, &dir, &format!("python3 -c \"{give}\""));
+    assert_eq!(code, Some(0), "{said}");
+    wait("taken");
+    drop(gives);
+    std::fs::write(dir.join("over"), "").unwrap();
+    wait("said");
+    let said = std::fs::read_to_string(dir.join("said")).unwrap();
+    assert!(!said.contains("done"), "{said}");
 }
 
 /// The folder a ledger is in cannot be moved aside, with another put in its place.
@@ -277,7 +325,14 @@ fn every_run_has_a_space_of_its_own_and_can_get_a_new_one() {
     assert!(sh(&one, dir, "ps ax").1.contains("7201"));
     assert!(!sh(&one, dir, "ps ax").1.contains("7202"));
     // a command that ends everything it sees ends what its own run left, and not the space
-    sh(&one, dir, "kill -9 -1; kill -9 1; pkill sleep; true");
+    // (it looks first where it is: outside, that would be all that this user has running)
+    let ours = std::fs::read_link("/proc/self/ns/pid").unwrap();
+    let all = "kill -9 -1; kill -9 1; pkill sleep; true";
+    let all = format!(
+        "h=$(readlink /proc/self/ns/pid); test -z \"$h\" || test \"$h\" = '{}' || {{ {all}; }}",
+        ours.display()
+    );
+    sh(&one, dir, &all);
     assert!(sleeper("7201").is_none());
     assert_eq!(sh(&one, dir, "echo again"), (Some(0), "again\n".into()));
     assert!(sleeper("7202").is_some());

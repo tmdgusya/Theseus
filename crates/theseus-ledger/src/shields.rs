@@ -43,7 +43,8 @@ impl Shields {
         if self.off > 0 {
             told.push_str(&format!(", off for {}", self.off));
         }
-        if let Some(why) = &self.why {
+        // one that ran again behind it has the reason of its first time on record too
+        if let Some(why) = self.why.as_ref().filter(|_| self.without > 0) {
             told.push_str(&format!(", on without effect for {}: {why}", self.without));
         }
         Some(told)
