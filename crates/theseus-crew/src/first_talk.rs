@@ -8,6 +8,7 @@ use std::path::Path;
 use theseus_genesis::{Genesis, Line, Ship, Stage, Store, place};
 use theseus_host::Grant;
 use theseus_host::canon::{Bundle, Canon};
+use theseus_lang::Lang;
 
 use crate::role::{Crew, VOICE};
 use crate::sail::open_world;
@@ -107,7 +108,8 @@ pub(crate) fn goal_note(setup: &Setup, world: &Path) -> Result<Option<String>, F
                 "there is no goal yet, and nothing is written into the project".to_owned();
             if let Err(why) = place::berth(world) {
                 note.push_str(&format!(
-                    ". None can begin now, so offer none; when they want work done, tell them: {why}"
+                    ". None can begin now, so offer none; when they want work done, tell them: {}",
+                    why.en()
                 ));
             }
             Some(note)
@@ -125,13 +127,16 @@ fn being_settled(g: &Genesis) -> String {
                 true => "for everything done here",
                 false => "for this goal only",
             };
-            out.push_str(&format!(". \"{}\": \"{said}\" ({holds})", g.question(q)));
+            out.push_str(&format!(
+                ". \"{}\": \"{said}\" ({holds})",
+                g.question(q, Lang::En)
+            ));
         }
     }
     let open = match (g.stage, g.asking()) {
         (_, Some(q)) => format!(
             "on their screen \"{}\" is open; they answer it there, or skip it",
-            g.question(q)
+            g.question(q, Lang::En)
         ),
         (Stage::Card, _) => {
             "on their screen is a card with these lines, which they agree to or change there".into()

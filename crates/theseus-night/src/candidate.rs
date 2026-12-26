@@ -6,6 +6,7 @@ use serde_json::Value;
 use theseus_dream::spec::Phase;
 use theseus_dream::{Asked, Cut, CutReason, Cx, DreamError};
 use theseus_improve::{Change, ModelRef, Patch, RiggingKind, RiggingPlank, Store};
+use theseus_lang::{Phrase, seen};
 use theseus_ledger::{ExecutionId, Ref, content_hash};
 
 const SHIPWRIGHT: &str = "\
@@ -25,7 +26,7 @@ pub(crate) struct Candidate {
     /// The waking executions it answers.
     pub motives: Vec<ExecutionId>,
     /// Where it came from, in words.
-    pub source: String,
+    pub source: Phrase,
 }
 
 impl Candidate {
@@ -105,7 +106,7 @@ pub(crate) fn habits(summary: &Value) -> Vec<Candidate> {
                 ),
                 author: "theseus/abstract".parse().ok()?,
                 motives: executions(&c["derived_from_runs"]),
-                source: format!("the habit {name}"),
+                source: Phrase::of(|l| l.night.the_habit(&name)),
             })
         })
         .collect()
@@ -135,10 +136,10 @@ pub(crate) async fn reflect(
             in_force.join(", ")
         }
     );
-    let cut = |what: String, reason| {
+    let cut = |what: Phrase, reason| {
         Ok(Reflected::Cut(Cut {
             phase: Phase::Rehearse,
-            what: format!("{title}: {what}"),
+            what: Phrase::with(|l| format!("{}: {}", seen(title, l), what.is(l))),
             reason,
         }))
     };
@@ -146,18 +147,20 @@ pub(crate) async fn reflect(
         Asked::Answer { text, .. } => text,
         Asked::Preempted => return Ok(Reflected::Preempted),
         Asked::NoMind => {
-            return cut(
-                "no model was set to write a candidate against it".into(),
-                CutReason::Failed,
-            );
+            return cut(Phrase::of(|l| l.night.no_writer), CutReason::Failed);
         }
         Asked::OverBudget => {
             return cut(
-                "the sleep's budget could not cover writing a candidate".into(),
+                Phrase::of(|l| l.night.no_budget_to_write),
                 CutReason::Budget,
             );
         }
-        Asked::Failed(why) => return cut(format!("the model failed: {why}"), CutReason::Failed),
+        Asked::Failed(why) => {
+            return cut(
+                Phrase::of(|l| l.night.model_failed(&why)),
+                CutReason::Failed,
+            );
+        }
     };
     let author = cx
         .mind()
@@ -166,12 +169,9 @@ pub(crate) async fn reflect(
     let (change, author) = match (parse(&answer, base), author.parse::<ModelRef>()) {
         (Ok(change), Ok(author)) => (change, author),
         (Err(why), _) => {
-            return cut(
-                format!("the Shipwright's answer is no change: {why}"),
-                CutReason::Failed,
-            );
+            return cut(Phrase::of(|l| l.night.no_change(&why)), CutReason::Failed);
         }
-        (_, Err(e)) => return cut(format!("no author to sign it: {e}"), CutReason::Failed),
+        (_, Err(e)) => return cut(Phrase::of(|l| l.night.no_author(&e)), CutReason::Failed),
     };
     Ok(Reflected::Candidate(Box::new(Candidate {
         title: format!("Rig against: {title}"),
@@ -179,7 +179,7 @@ pub(crate) async fn reflect(
         expected: format!("Waking runs stop ending this way: {title}."),
         author,
         motives: executions(&failure["executions"]),
-        source: format!("Replay's \"{title}\""),
+        source: Phrase::with(|l| l.night.what_was_seen(&seen(title, l))),
     })))
 }
 

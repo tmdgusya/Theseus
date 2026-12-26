@@ -6,6 +6,8 @@
 //! less, so what is left over shows as a gap beside each. Another font to fall back on changes
 //! nothing about it, unless its letters are wider.
 
+use theseus_lang::Phrase;
+
 use super::config::{Choice, Kind, choice};
 use super::look::{Aside, Letters, Why, elsewhere};
 use super::machine::{Machine, Place};
@@ -107,25 +109,23 @@ pub(super) fn measured(m: &Machine) -> Result<Option<Loose>, Why> {
         return Err(why);
     }
     if place == Place::Mac {
-        return Err(Why::never("macOS does not say which fonts it takes"));
+        return Err(Why::never(Phrase::of(|l| l.fonts.mac_fonts)));
     }
     let terminal = m
         .terminal()
-        .ok_or_else(|| Why::never("this terminal does not say which one it is"))?;
+        .ok_or_else(|| Why::never(Phrase::of(|l| l.fonts.which_terminal)))?;
     let kind = Kind::of(terminal)
-        .ok_or_else(|| Why::never(format!("I cannot read the settings of {}", terminal.name)))?;
+        .ok_or_else(|| Why::never(Phrase::of(|l| l.fonts.cannot_read_settings(&terminal.name))))?;
     let choice = choice(m, kind).map_err(Why::again)?;
-    let set = choice.main.clone().ok_or_else(|| {
-        Why::again(format!(
-            "{} draws in the font it brings along; name one in its settings first",
-            terminal.name
-        ))
-    })?;
-    let gone = || Why::again("fontconfig, which programs here find fonts with, is not installed");
+    let set = choice
+        .main
+        .clone()
+        .ok_or_else(|| Why::again(Phrase::of(|l| l.fonts.name_one(&terminal.name))))?;
+    let gone = || Why::again(Phrase::of(|l| l.fonts.no_fontconfig));
     let found = best(m, &pattern(&set)).ok_or_else(gone)?;
     let named = found.families.iter().any(|f| f.eq_ignore_ascii_case(&set));
     if kind == Kind::Ghostty && !named {
-        return Err(Why::again(format!("there is no font here called {set}")));
+        return Err(Why::again(Phrase::of(|l| l.fonts.no_such_font(&set))));
     }
     let main = match named {
         true => set.clone(),
@@ -133,7 +133,7 @@ pub(super) fn measured(m: &Machine) -> Result<Option<Loose>, Why> {
     };
     let cell = found
         .measure(|font| font.cell())
-        .ok_or_else(|| Why::never(format!("I cannot tell how wide the letters of {main} are")))?;
+        .ok_or_else(|| Why::never(Phrase::of(|l| l.fonts.width_unknown(&main))))?;
     let wide = |f: &Found| f.measure(|font| font.advance('한'));
     let own = choice.more.iter().find_map(|(name, size)| {
         let found = best(m, &pattern(name))?;
@@ -147,7 +147,7 @@ pub(super) fn measured(m: &Machine) -> Result<Option<Loose>, Why> {
         let drawn = wide(&found)?;
         Some((found, drawn))
     });
-    let (korean, drawn) = korean.ok_or_else(|| Why::again("no font here has Korean letters"))?;
+    let (korean, drawn) = korean.ok_or_else(|| Why::again(Phrase::of(|l| l.fonts.no_korean)))?;
     let cells = 2.0 * cell.width;
     let close = cells <= 1.0 / CLOSE || drawn >= CLOSE * cells;
     Ok((!close).then(|| Loose {
@@ -182,13 +182,14 @@ impl Loose {
     }
 
     /// What is wrong, in a sentence or two.
-    pub fn told(&self) -> String {
-        format!(
-            "Korean letters stand too far apart in {}: each gets two columns, and a letter of {} fills only {:.0}% of two columns of {}.",
-            self.terminal,
-            self.korean,
-            100.0 * self.drawn / (2.0 * self.cell.width),
-            self.main,
-        )
+    pub fn told(&self) -> Phrase {
+        Phrase::of(|l| {
+            l.fonts.too_far_apart(
+                &self.terminal,
+                &self.korean,
+                100.0 * self.drawn / (2.0 * self.cell.width),
+                &self.main,
+            )
+        })
     }
 }

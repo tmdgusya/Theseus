@@ -5,10 +5,12 @@ use std::thread;
 
 use theseus_crew::{Sender, talk};
 use theseus_host::ledger::{Autonomy, Mode, TaskId, TaskStatus};
+use theseus_lang::Phrase;
 use theseus_tui::Reply;
 
 use super::yolo::PASSING;
 use super::{Context, Helm, Voyage, text};
+use crate::words::Wrong;
 
 impl Context {
     /// A crew came home: what it planned goes out as far as the sovereign picked it, and yolo looks
@@ -29,7 +31,7 @@ impl Context {
         }
     }
 
-    fn some_picked(&self) -> Result<bool, String> {
+    fn some_picked(&self) -> Result<bool, Wrong> {
         let (ledger, level) = (self.ledger()?, self.orders.autonomy.level());
         for task in ledger.ready_tasks().map_err(text)? {
             if ledger.pick_for(task, level).map_err(text)?.is_some() {
@@ -60,7 +62,7 @@ impl Context {
     }
 
     /// `task` is a part of started work, not an offer.
-    pub(super) fn is_part(&self, task: TaskId) -> Result<bool, String> {
+    pub(super) fn is_part(&self, task: TaskId) -> Result<bool, Wrong> {
         let ledger = self.ledger()?;
         let task = ledger.task(task).map_err(text)?;
         match task.parent.filter(|_| task.status == TaskStatus::Proposed) {
@@ -70,7 +72,7 @@ impl Context {
     }
 
     /// Why `parts` cannot be started now, for a card that offers it.
-    pub(super) fn parts_moot(&self, parts: &[TaskId]) -> Option<String> {
+    pub(super) fn parts_moot(&self, parts: &[TaskId]) -> Option<Phrase> {
         self.ledger().ok()?.startable(parts).ok()?.err()
     }
 }
@@ -78,13 +80,11 @@ impl Context {
 impl Context {
     /// What to say of `work`, started or tried again by a line that promised nothing: the box may
     /// say that its parts follow, and they will not. Empty where there is nothing to say.
-    pub(super) fn parts_will_wait(&self, work: TaskId) -> String {
+    pub(super) fn parts_will_wait(&self, work: TaskId) -> Phrase {
         let follow = matches!(self.orders.autonomy.mode(), Mode::Pilot | Mode::Auto);
         match follow && talk::plans(&self.setup, &self.world, work).unwrap_or(false) {
-            true => {
-                "It plans the work first. The parts it plans wait for you to start them.".into()
-            }
-            false => String::new(),
+            true => Phrase::of(|l| l.helm.plans_first),
+            false => Phrase::default(),
         }
     }
 }
@@ -96,8 +96,8 @@ impl Helm {
         talk::start_parts(&ctx.setup, &ctx.world, parts).map_err(text)?;
         ctx.send_picked();
         Ok(match ctx.full() {
-            true => "They start as soon as a crew is free.".into(),
-            false => String::new(),
+            true => Phrase::of(|l| l.helm.when_free),
+            false => Phrase::default(),
         })
     }
 }

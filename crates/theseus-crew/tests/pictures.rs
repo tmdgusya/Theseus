@@ -163,6 +163,7 @@ fn ship(talk: &str, crew: &str, answer: Box<Answer>) -> Ship {
         reach: None,
         cancel: Default::default(),
         fleet: Default::default(),
+        speaks: Default::default(),
     };
     Ship { dir, setup, kept }
 }
@@ -188,10 +189,10 @@ impl Ship {
         let talk = l.conversation().unwrap().unwrap();
         let talker = Talker::take(&self.setup).unwrap().of("bridge");
         let next = talker.next(&self.setup, &self.world(), talk, None).await;
-        let (message, _) = next.map_err(|e| e.0)?.expect("a message waits");
+        let (message, _) = next.map_err(|e| e.to_string())?.expect("a message waits");
         let said = l.talk(talk).unwrap();
         let said = said.iter().find(|m| m.id == message).unwrap();
-        talk::answer(&l, said).map_err(|e| e.0)
+        talk::answer(&l, said).map_err(|e| e.to_string())
     }
 
     fn runs(&self) -> Vec<Run> {
@@ -202,7 +203,10 @@ impl Ship {
     /// Which pictures a run showed, and why it left out the others.
     fn sends(&self, run: RunId) -> Vec<Option<String>> {
         let sends = self.ledger().image_sends(run).unwrap();
-        sends.into_iter().map(|s| s.left_out).collect()
+        sends
+            .into_iter()
+            .map(|s| s.left_out.map(|why| why.en().to_owned()))
+            .collect()
     }
 }
 
@@ -355,7 +359,7 @@ async fn a_picture_goes_along_for_three_more_messages() {
     let gone = |i: usize| newly_left_out(&conn, runs[i].id).unwrap();
     assert_eq!([0, 1, 2, 3, 4].map(|i| gone(i).len()), [0, 0, 0, 0, 1]);
     let why = "a picture goes only with the 3 messages after its own";
-    assert_eq!(gone(4)[0].1, why);
+    assert_eq!(gone(4)[0].1.en(), why);
     assert!(asked[4].to_string().contains(why));
 }
 

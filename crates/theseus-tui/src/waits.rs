@@ -48,19 +48,19 @@ impl Tui {
         let (glyph, state) = match status {
             TaskStatus::Proposed => return Some(("▒", self.waits_for(task)?)),
             TaskStatus::Active => match self.stands(task) {
-                Standing::Works => ("█", "working"),
-                Standing::Asks => ("▒", "for your answer"),
-                Standing::Parts => ("▒", "waits for its own parts"),
-                Standing::Stopping => ("▒", "stopping"),
-                Standing::Starting => ("▒", "setting out"),
+                Standing::Works => ("█", self.lang.stand.working),
+                Standing::Asks => ("▒", self.lang.stand.for_your_answer),
+                Standing::Parts => ("▒", self.lang.stand.its_own_parts),
+                Standing::Stopping => ("▒", self.lang.stand.stopping),
+                Standing::Starting => ("▒", self.lang.stand.setting_out),
                 Standing::Left => return Some(("▒", self.why_left(task))),
             },
-            TaskStatus::Done => ("░", "done"),
+            TaskStatus::Done => ("░", self.lang.stand.done),
             TaskStatus::Replaced => return None,
-            _ if self.snap.stopped(task) => ("·", "stopped"),
-            TaskStatus::Partial => ("░", "done in part"),
-            TaskStatus::Blocked => ("✗", "blocked"),
-            TaskStatus::Failed => ("✗", "failed"),
+            _ if self.snap.stopped(task) => ("·", self.lang.stand.stopped),
+            TaskStatus::Partial => ("░", self.lang.stand.in_part),
+            TaskStatus::Blocked => ("✗", self.lang.stand.blocked),
+            TaskStatus::Failed => ("✗", self.lang.stand.failed),
         };
         Some((glyph, state.to_owned()))
     }
@@ -75,24 +75,24 @@ impl Tui {
         let asks = self.parts_to_start();
         let offered = t.parent.is_some_and(|p| self.snap.talks.contains(&p));
         Some(if self.snap.asking.contains(&task) {
-            "for your answer".to_owned()
+            self.lang.stand.for_your_answer.to_owned()
         } else if offered || asks.values().flatten().any(|p| p.task == task) {
             match after {
-                Some(after) => format!("for you to start, {after}"),
-                None => "for you to start".to_owned(),
+                Some(after) => self.lang.stand.yours_to_start_after(&after),
+                None => self.lang.stand.yours_to_start.to_owned(),
             }
         } else if let Some(after) = after {
             after
         } else if t.parent.is_some_and(|p| self.plans_still(p)) {
-            "until the plan is complete".to_owned()
+            self.lang.stand.plan_first.to_owned()
         } else if let Some(why) = self.engine_says(task) {
             why.to_owned()
         } else if !self.of_a_talk(task) {
-            "until you type /dispatch".to_owned()
+            self.lang.stand.until_dispatch.to_owned()
         } else if self.at_work().next().is_some() {
-            "until a crew is free".to_owned()
+            self.lang.stand.no_crew_free.to_owned()
         } else {
-            "setting out".to_owned()
+            self.lang.stand.setting_out.to_owned()
         })
     }
 
@@ -104,7 +104,7 @@ impl Tui {
             .iter()
             .find_map(|b| Some((self.snap.task(*b)?, self.undone_how(*b)?)));
         if let Some((first, how)) = undone {
-            return Some(format!("after “{}”, which {how}", first.title));
+            return Some(self.lang.stand.after_undone(&first.title, &how));
         }
         let open = |t: &&Task| matches!(t.status, TaskStatus::Proposed | TaskStatus::Active);
         let mut left = before
@@ -113,8 +113,8 @@ impl Tui {
             .filter(open);
         let first = left.next()?;
         Some(match left.count() {
-            0 => format!("after “{}”", first.title),
-            n => format!("after “{}” and {n} more", first.title),
+            0 => self.lang.stand.after(&first.title),
+            n => self.lang.stand.after_more(&first.title, n),
         })
     }
 

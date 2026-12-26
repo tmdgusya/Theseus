@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+use theseus_lang::Phrase;
 use tokio_util::sync::CancellationToken;
 
 use super::Secret;
@@ -109,14 +110,14 @@ impl Store {
             AiError::config("no home directory, so there is nowhere to store credentials")
         })?;
         let lock_path = path.with_extension("lock");
-        let failed = |e: std::io::Error| AiError::config(format!("{}: {e}", lock_path.display()));
+        let failed = |e: std::io::Error| AiError::config(Phrase::at(lock_path.display(), e));
         if let Some(dir) = path.parent() {
             let mut builder = DirBuilder::new();
             builder
                 .recursive(true)
                 .mode(0o700)
                 .create(dir)
-                .map_err(|e| AiError::config(format!("{}: {e}", dir.display())))?;
+                .map_err(|e| AiError::config(Phrase::at(dir.display(), e)))?;
         }
         // The lock is on a file of its own, because auth.json is replaced by every write.
         let file = OpenOptions::new()
@@ -135,10 +136,9 @@ impl Store {
             match file.try_lock() {
                 Ok(()) => return Ok(Lock { _file: file, path }),
                 Err(TryLockError::WouldBlock) if tokio::time::Instant::now() >= deadline => {
-                    return Err(AiError::config(format!(
-                        "another process has held {} for too long",
-                        lock_path.display()
-                    )));
+                    return Err(AiError::config(Phrase::of(|l| {
+                        l.sign.held(&lock_path.display())
+                    })));
                 }
                 Err(TryLockError::WouldBlock) => {
                     tokio::select! {
@@ -225,11 +225,11 @@ impl Lock {
                 None => all.remove(&provider),
             };
             self.replace(&all)
-                .map_err(|e| AiError::config(format!("{}: {e}", self.path.display())))?;
+                .map_err(|e| AiError::config(Phrase::at(self.path.display(), e)))?;
             Ok(before.is_some())
         })
         .await
-        .map_err(|_| AiError::config("writing the credential store did not finish"))?
+        .map_err(|_| AiError::config(Phrase::of(|l| l.sign.not_written)))?
     }
 
     fn replace(&self, all: &BTreeMap<String, Stored>) -> std::io::Result<()> {
@@ -259,16 +259,13 @@ fn read(path: &PathBuf) -> Result<BTreeMap<String, Stored>, AiError> {
     let text = match std::fs::read(path) {
         Ok(text) => text,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(BTreeMap::new()),
-        Err(e) => return Err(AiError::config(format!("{}: {e}", path.display()))),
+        Err(e) => return Err(AiError::config(Phrase::at(path.display(), e))),
     };
     // serde's own message may quote the file, and the file is all secrets.
     serde_json::from_slice(&text).map_err(|e| {
-        AiError::config(format!(
-            "{} is not a credential store (line {}, column {}); repair it or move it away",
-            path.display(),
-            e.line(),
-            e.column()
-        ))
+        AiError::config(Phrase::of(|l| {
+            l.sign.broken_store(&path.display(), &e.line(), &e.column())
+        }))
     })
 }
 

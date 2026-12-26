@@ -7,7 +7,6 @@ theseus:
     model: deep
     fallback: [fast]
     grant: [canon.read, canon.search, canon.related, canon.why, thread.propose, bridge.offer, fs.read, fs.list, memo.get]
-    turns: 16
 ---
 
 Answer what was asked, first and plainly. Most messages need no script at all: a greeting, an

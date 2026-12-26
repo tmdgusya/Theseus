@@ -2,6 +2,7 @@
 //! scheduled sleep comes next. [`should_sleep`] is the pure decision the keeper ticks.
 
 use chrono::{DateTime, NaiveTime, TimeZone, Utc};
+use theseus_lang::Phrase;
 
 use crate::spec::{Action, Constants, Mode, Vars};
 
@@ -21,16 +22,23 @@ pub struct Clock {
 pub struct Refused(pub Action);
 
 /// Why `/dream now` cannot put Theseus to sleep.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotNow {
-    #[error("I am looking back over finished work already")]
     Dreaming,
-    #[error("work is under way; I look back over it when it is finished")]
     CrewSailing,
-    #[error("dreaming is off")]
     Off,
-    #[error("there is no finished work to look back over yet")]
     NothingToDigest,
+}
+
+impl NotNow {
+    pub fn said(self) -> Phrase {
+        Phrase::of(|l| match self {
+            NotNow::Dreaming => l.dream.at_it,
+            NotNow::CrewSailing => l.dream.work_under_way,
+            NotNow::Off => l.dream.is_off,
+            NotNow::NothingToDigest => l.dream.nothing_yet,
+        })
+    }
 }
 
 impl Clock {

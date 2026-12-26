@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::Value;
+use theseus_lang::Phrase;
 
 use crate::{
     Decider, Error, ExecutionId, Ledger, ProposalAuthor, ProposalId, Ref, Result, Seq, Verdict,
@@ -59,9 +60,9 @@ pub enum Inscription {
         commit: String,
     },
     /// The change no longer fits. The proposal has ended.
-    Refused(String),
+    Refused(Phrase),
     /// It could not be written this time.
-    Failed(String),
+    Failed(Phrase),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -209,7 +210,7 @@ pub fn decided(conn: &Connection) -> Result<Vec<Decided>> {
 const COLUMNS: &str =
     "p.id, p.execution_id, p.seq, p.target, p.change, p.rationale, p.sovereign, p.at,
      p.author, p.base, d.verdict, d.decided_by, d.reason, d.mark, d.at,
-     i.state, i.files, i.commit_id, i.error, i.at
+     i.state, i.files, i.commit_id, i.error, i.at, i.words
      FROM proposals p
      LEFT JOIN proposal_decisions d ON d.proposal = p.id
      LEFT JOIN inscriptions i ON i.id = (SELECT max(id) FROM inscriptions WHERE proposal = p.id)";
@@ -217,8 +218,16 @@ const COLUMNS: &str =
 /// The same columns on a ledger from before decisions were kept.
 const OLD_COLUMNS: &str =
     "p.id, p.execution_id, p.seq, p.target, p.change, p.rationale, p.sovereign, p.at,
-     'crew', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+     'crew', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
      FROM proposals p";
+
+/// The column of `table` that has its text in every language of the bridge, or `NULL` in a ledger
+/// from before there was one.
+pub fn words_column(conn: &Connection, table: &str) -> rusqlite::Result<&'static str> {
+    let sql = "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name = 'words')";
+    let has: bool = conn.query_row(sql, [table], |r| r.get(0))?;
+    Ok(if has { "words" } else { "NULL" })
+}
 
 pub(crate) fn has_table(conn: &Connection, name: &str) -> Result<bool> {
     let found = conn
@@ -249,7 +258,11 @@ fn read(conn: &Connection, id: Option<ProposalId>, waiting: bool) -> Result<Vec<
         return Ok(Vec::new());
     }
     let decided = has_table(conn, "proposal_decisions")?;
-    let columns = if decided { COLUMNS } else { OLD_COLUMNS };
+    let columns = match (decided, words_column(conn, "inscriptions")?) {
+        (true, "NULL") => COLUMNS.replace("i.words", "NULL"),
+        (true, _) => COLUMNS.to_owned(),
+        (false, _) => OLD_COLUMNS.to_owned(),
+    };
     // nothing was ever decided on the older ledger
     let filter = if waiting && decided { WAITS } else { "true" };
     let mut stmt = conn.prepare(&format!(
@@ -285,8 +298,14 @@ fn proposal_row(row: &Row) -> Result<Proposal> {
         Some("applied") => Some(Inscription::Applied {
             commit: row.get(17)?,
         }),
-        Some("refused") => Some(Inscription::Refused(row.get(18)?)),
-        Some(_) => Some(Inscription::Failed(row.get(18)?)),
+        Some(refused) => {
+            let words: Option<String> = row.get(20)?;
+            let why = Phrase::recorded(row.get(18)?, words.as_deref());
+            Some(match refused == "refused" {
+                true => Inscription::Refused(why),
+                false => Inscription::Failed(why),
+            })
+        }
     };
     Ok(Proposal {
         id: ProposalId(row.get(0)?),
@@ -342,7 +361,7 @@ impl Ledger {
     }
 
     pub fn proposal(&self, id: ProposalId) -> Result<Proposal> {
-        proposal(&self.conn, id)?.ok_or_else(|| Error::Invalid(format!("no {id}")))
+        proposal(&self.conn, id)?.ok_or_else(|| Error::Missing(id.to_string()))
     }
 
     /// Records the decision on an open proposal: Canon.tla `Approve` or `Reject`. It is final, and
@@ -355,9 +374,12 @@ impl Ledger {
         reason: Option<&str>,
     ) -> Result<()> {
         let tx = self.write()?;
-        let p = proposal(&tx, id)?.ok_or_else(|| Error::Invalid(format!("no {id}")))?;
+        let p = proposal(&tx, id)?.ok_or_else(|| Error::Missing(id.to_string()))?;
         if let Some(d) = p.decision {
-            return Err(Error::Invalid(format!("{id} is already {}", d.verdict)));
+            return Err(Error::Told(Phrase::of(|l| match d.verdict {
+                Verdict::Approved => l.records.approved(&id),
+                Verdict::Rejected => l.records.rejected(&id),
+            })));
         }
         tx.execute(
             "INSERT INTO proposal_decisions (proposal, verdict, decided_by, reason) VALUES (?1, ?2, ?3, ?4)",
@@ -385,8 +407,16 @@ impl Ledger {
             Inscription::Failed(why) => ("failed", None, None, Some(why)),
         };
         self.conn.execute(
-            "INSERT INTO inscriptions (proposal, state, files, commit_id, error) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![id.0, state, files, commit, error],
+            "INSERT INTO inscriptions (proposal, state, files, commit_id, error, words)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                id.0,
+                state,
+                files,
+                commit,
+                error.map(Phrase::en),
+                error.and_then(Phrase::record)
+            ],
         )?;
         Ok(())
     }

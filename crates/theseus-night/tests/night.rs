@@ -350,7 +350,7 @@ fn open_with(
     crew: &Arc<Crew>,
     now: DateTime<Utc>,
     intrude: bool,
-    daily_budget: u64,
+    daily_budget: Option<u64>,
 ) -> (DreamKeeper, KeeperHandle, Rc<Cell<usize>>) {
     let config = DreamConfig {
         risk_after: 2,
@@ -478,7 +478,7 @@ async fn a_night_turns_a_recurring_failure_into_an_applied_plank_traceable_to_th
     );
     let tokens = &rehearse["fantasy_tokens"];
     assert!(tokens["spent"].as_u64().unwrap() > 0);
-    assert!(tokens["spent"].as_u64().unwrap() <= tokens["allowance"].as_u64().unwrap());
+    assert!(tokens["allowance"].is_null(), "nobody set a limit");
 
     // The guard is proposed with the waking builds for motive and its rehearsals for practice.
     let guard = improvement(&store, PLANK);
@@ -610,6 +610,7 @@ async fn a_night_turns_a_recurring_failure_into_an_applied_plank_traceable_to_th
 
     // `theseus why`: the plank, back through the dream and its rehearsals to the waking builds.
     let why = lineage(&w.db, PLANK, 1).unwrap();
+    let why = why.en();
     println!("── theseus why {PLANK}@v1 ──\n{why}");
     assert!(why.contains(&format!("◀ {id} ")));
     assert!(why.contains(&format!("proposed by the dream {} ", record.run)));
@@ -737,7 +738,7 @@ async fn fantasies_never_spend_more_than_their_share_of_rehearse() {
     let now = Utc::now();
     // A sleep of 4000 tokens: enough for Replay's reading and the Shipwright's candidate, but
     // 30% of what is left for Rehearse does not cover one solve of a fantasy.
-    let (mut keeper, _handle, _) = open_with(&w, &crew, now, false, 40_000);
+    let (mut keeper, _handle, _) = open_with(&w, &crew, now, false, Some(40_000));
     let record = woke(dream_now(&mut keeper, now).await);
 
     let rehearse = summary(&record, Phase::Rehearse);
@@ -763,7 +764,7 @@ async fn fantasies_never_spend_more_than_their_share_of_rehearse() {
         .find(|c| c.phase == Phase::Rehearse)
         .expect("the report says what was cut");
     assert_eq!(starved.reason, theseus_dream::CutReason::Budget);
-    assert!(starved.what.contains("2 fantasies were not admitted"));
+    assert!(starved.what.en().contains("2 fantasies were not admitted"));
 
     // Real failures are practice material all the same.
     let store = Store::open(&w.db).unwrap();

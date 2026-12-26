@@ -118,6 +118,7 @@ impl LedgerView {
             path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
+        theseus_ledger::files::opened(path);
         conn.busy_timeout(theseus_ledger::patience())?;
         conn.pragma_update(None, "query_only", true)?;
         Ok(LedgerView { conn })

@@ -4,6 +4,8 @@ use std::{fmt, fs, io};
 
 use serde::Deserialize;
 use serde_yaml_ng::Value;
+use theseus_lang::{Lang, Phrase};
+use theseus_ledger::files;
 
 use crate::id::{ConceptId, Resolved};
 use crate::measure::{self, Measure};
@@ -117,7 +119,7 @@ impl Concept {
 pub enum Diagnostic {
     BadFrontmatter {
         id: ConceptId,
-        error: String,
+        error: Phrase,
     },
     MissingType {
         id: ConceptId,
@@ -137,17 +139,22 @@ pub enum Diagnostic {
     },
 }
 
+impl Diagnostic {
+    pub fn said(&self, lang: Lang) -> String {
+        let t = &lang.canon;
+        match self {
+            Self::BadFrontmatter { id, error } => t.bad_header(id, &error.is(lang)),
+            Self::MissingType { id } => t.no_type(id),
+            Self::DanglingRelation { id, rel, to } => t.no_target(id, rel, to),
+            Self::WordlessWay { id } => t.wordless(id),
+            Self::BrokenLink { id, target } => t.no_link(id, target),
+        }
+    }
+}
+
 impl fmt::Display for Diagnostic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::BadFrontmatter { id, error } => write!(f, "{id}: bad frontmatter: {error}"),
-            Self::MissingType { id } => write!(f, "{id}: missing `type`"),
-            Self::DanglingRelation { id, rel, to } => {
-                write!(f, "{id}: {rel} -> {to} does not exist")
-            }
-            Self::WordlessWay { id } => write!(f, "{id}: a Way needs `theseus.said`"),
-            Self::BrokenLink { id, target } => write!(f, "{id}: link {target} does not resolve"),
-        }
+        f.write_str(&self.said(Lang::En))
     }
 }
 
@@ -235,7 +242,7 @@ impl Bundle {
         let mut markdown = BTreeMap::new();
         let mut unread = Vec::new();
         for id in files.iter().filter(|id| id.as_str().ends_with(".md")) {
-            match fs::read_to_string(root.join(id.as_str())) {
+            match files::read_to_string(root.join(id.as_str())) {
                 Ok(text) => {
                     markdown.insert(id.clone(), text);
                 }
@@ -243,8 +250,8 @@ impl Bundle {
                 Err(e) => unread.push(Diagnostic::BadFrontmatter {
                     id: id.clone(),
                     error: match e.kind() {
-                        io::ErrorKind::InvalidData => "it is not UTF-8 text".into(),
-                        _ => e.to_string(),
+                        io::ErrorKind::InvalidData => Phrase::of(|l| l.canon.not_text),
+                        _ => e.into(),
                     },
                 }),
             }
@@ -255,23 +262,23 @@ impl Bundle {
     }
 
     /// The files that are left out because they cannot be read, and what is wrong with each.
-    pub fn unreadable(&self) -> impl Iterator<Item = (&ConceptId, &str)> {
+    pub fn unreadable(&self) -> impl Iterator<Item = (&ConceptId, &Phrase)> {
         self.problems.iter().filter_map(|p| match p {
-            Diagnostic::BadFrontmatter { id, error } => Some((id, error.as_str())),
+            Diagnostic::BadFrontmatter { id, error } => Some((id, error)),
             _ => None,
         })
     }
 
     /// What is wrong with the World's own page, `world.md`, when it is there and nothing in the
     /// bundle says what the World is for.
-    pub fn broken_page(&self) -> Option<&str> {
+    pub fn broken_page(&self) -> Option<Phrase> {
         let page = |id: &ConceptId| id.as_str() == "world.md";
         if let Some((_, why)) = self.unreadable().find(|(id, _)| page(id)) {
-            return Some(why);
+            return Some(why.clone());
         }
         let said = |c: &Concept| c.is_type("World") || c.is_vision();
         (self.files.iter().any(page) && !self.concepts().any(said))
-            .then_some("it no longer says what this project is for")
+            .then(|| Phrase::of(|l| l.canon.no_purpose))
     }
 
     /// The bundle of a World nobody has written yet: `root` need not exist.
@@ -588,14 +595,14 @@ struct RawRelation {
 }
 
 fn parse(id: &ConceptId, text: String, problems: &mut Vec<Diagnostic>) -> Parsed {
-    let bad = |error: String| Diagnostic::BadFrontmatter {
+    let bad = |error: Phrase| Diagnostic::BadFrontmatter {
         id: id.clone(),
         error,
     };
     let (yaml, body_start) = match split_frontmatter(&text) {
         Frontmatter::None => return Parsed::Plain(text),
         Frontmatter::Unterminated => {
-            problems.push(bad("no closing `---`".into()));
+            problems.push(bad(Phrase::of(|l| l.canon.no_end)));
             return Parsed::Broken;
         }
         Frontmatter::Found { yaml, body_start } => (yaml, body_start),
@@ -606,7 +613,7 @@ fn parse(id: &ConceptId, text: String, problems: &mut Vec<Diagnostic>) -> Parsed
         match serde_yaml_ng::from_str(yaml) {
             Ok(front) => front,
             Err(e) => {
-                problems.push(bad(e.to_string()));
+                problems.push(bad(e.to_string().into()));
                 return Parsed::Broken;
             }
         }
@@ -762,7 +769,7 @@ mod tests {
         let page = dir.path().join("world.md");
         let broken = || {
             let bundle = Bundle::load(dir.path()).unwrap();
-            bundle.broken_page().map(str::to_owned)
+            bundle.broken_page().map(|why| why.en().to_owned())
         };
         assert_eq!(broken(), None);
         fs::write(&page, "nothing of the kind\n").unwrap();
@@ -771,5 +778,25 @@ mod tests {
         assert!(broken().unwrap().contains("UTF-8"));
         fs::write(&page, "---\ntype: World\ntitle: Shop\n---\n").unwrap();
         assert_eq!(broken(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_page_that_leads_to_the_ledger_is_not_opened_and_the_others_are_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        fs::create_dir(at("world")).unwrap();
+        fs::write(at("world/world.md"), "---\ntype: World\n---\n").unwrap();
+        fs::write(at("l.db"), "---\ntype: Rule\n---\n").unwrap();
+        std::os::unix::fs::symlink(at("l.db"), at("world/rule.md")).unwrap();
+        files::opened(&at("l.db"));
+        let bundle = Bundle::load(at("world")).unwrap();
+        assert!(bundle.markdown("world.md").is_some());
+        let unread: Vec<_> = bundle.unreadable().collect();
+        assert_eq!(unread.len(), 1);
+        assert_eq!(unread[0].0.as_str(), "rule.md");
+        let db = at("l.db").canonicalize().unwrap();
+        let why = Phrase::of(|l| l.os.is_ledger(&db.display()));
+        assert_eq!(*unread[0].1, why);
     }
 }

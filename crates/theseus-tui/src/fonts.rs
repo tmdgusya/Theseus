@@ -3,6 +3,7 @@
 //! and this offers to mend it, once, in the place of the last example, so that nothing moves.
 
 use ratatui::crossterm::event::KeyCode;
+use theseus_lang::Phrase;
 
 use crate::Reply;
 use crate::app::{Tui, View};
@@ -13,19 +14,19 @@ pub enum Fonts {
     /// Something is missing. `short` is for a narrow terminal, and `yes` is what picking it does;
     /// beside it stands “Not now”.
     Offer {
-        text: String,
-        short: String,
-        yes: String,
+        text: Phrase,
+        short: Phrase,
+        yes: Phrase,
     },
     /// The same in the conversation, on a card: `more` is what stands under `text`, such as the
     /// exact change that `yes` makes.
     Card {
-        text: String,
-        more: String,
-        yes: String,
+        text: Phrase,
+        more: Phrase,
+        yes: Phrase,
     },
     /// It is being seen to.
-    Busy(String),
+    Busy(Phrase),
     /// It was seen to, and how it went.
     Over(Reply),
 }
@@ -101,14 +102,14 @@ impl Tui {
         match self.has_engine(move |b| b.pick_fonts(yes)) {
             Ok(said) if said.is_empty() => {}
             Ok(said) => self.hear(Ok(said)),
-            Err(why) => self.notice = Some((why, false)),
+            Err(why) => self.notice = Some((why.is(self.lang).to_owned(), false)),
         }
         self.hear_fonts();
     }
 
     /// The card about fonts, unless something else goes on in the conversation: it waits for an
     /// answer to end and for the first goal to be talked over.
-    pub(crate) fn font_card(&self) -> Option<(&str, &str, &str)> {
+    pub(crate) fn font_card(&self) -> Option<(&Phrase, &Phrase, &Phrase)> {
         let busy =
             self.speaking.is_some() || self.opener.is_some() || self.first_goal_open().is_some();
         match &self.fonts.said {

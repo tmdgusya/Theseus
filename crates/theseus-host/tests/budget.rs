@@ -55,6 +55,7 @@ fn a_script_reads_what_is_left_of_its_runs_task_and_days_budgets() {
                     tokens: Some(500),
                     cost: None,
                 },
+                turns: None,
             },
             "test",
         )

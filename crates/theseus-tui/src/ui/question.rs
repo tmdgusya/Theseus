@@ -12,11 +12,18 @@ impl Tui {
     pub(super) fn question(&self, out: &mut Vec<Said>, p: &reader::Petition, w: usize, s: Sty) {
         let work = self.snap.work_of(p.id);
         let known: Vec<String> = work
-            .map(|t| format!("“{}” waits for your answer", t.title))
+            .map(|t| self.lang.ask.waits_for_answer(&t.title))
             .into_iter()
             .collect();
         let choices = self.question_choices(p.id);
-        self.written(out, span("⚑", s.red), &p.question, s.bold, w, s);
+        self.written(
+            out,
+            span("⚑", s.red),
+            p.question.is(self.lang),
+            s.bold,
+            w,
+            s,
+        );
         self.under_head(out, &known, &choices, w, s);
         out.push(super::chat::bare(s));
     }
@@ -28,11 +35,11 @@ impl Tui {
         };
         let waits = self.snap.waits(h.petition);
         let head = if waits && self.snap.options(h.petition) == theseus_ledger::VERDICTS {
-            format!("Is “{}” a yes or a no?", h.words)
+            self.lang.ask.yes_or_no(&h.words)
         } else if waits {
-            format!("Answer “{}”?", h.words)
+            self.lang.ask.answer_this(&h.words)
         } else {
-            format!("“{}” was not sent", h.words)
+            self.lang.ask.not_sent(&h.words)
         };
         let options = self.snap.options(h.petition);
         let named = options
@@ -41,18 +48,17 @@ impl Tui {
         let question = self
             .snap
             .petition(h.petition)
-            .map_or("", |p| p.question.as_str());
+            .map_or("", |p| p.question.is(self.lang));
+        let question = md::flat(question);
         let about = if waits {
-            "Nothing is sent until you pick. The question: "
+            self.lang.ask.until_you_pick(&question)
         } else {
-            "This question has its answer: "
+            self.lang.ask.answered_already(&question)
         };
-        let about = fit(&format!("{about}{}", md::flat(question)), w);
+        let about = fit(&about, w);
         let mut lines = vec![about];
         if waits && !options.is_empty() && !named {
-            lines.push(
-                "These words are none of its choices. The work gets them as they are.".into(),
-            );
+            lines.push(self.lang.ask.none_of_its.into());
         }
         let choices = self.held_choices();
         self.card(out, span("◇", s.red), &head, &lines, &choices, w, s);
@@ -106,9 +112,17 @@ impl Tui {
             if sent {
                 continue;
             }
-            self.written(out, span("│", s.dim), &p.question, s.base, w, s);
+            self.written(
+                out,
+                span("│", s.dim),
+                p.question.is(self.lang),
+                s.base,
+                w,
+                s,
+            );
             out.push(super::chat::bare(s));
-            self.block(out, span("●", s.base), answer, s.bold, w, s);
+            let answer = self.snap.answered_as(p.id, answer);
+            self.block(out, span("●", s.base), answer.is(self.lang), s.bold, w, s);
             out.push(super::chat::bare(s));
         }
     }

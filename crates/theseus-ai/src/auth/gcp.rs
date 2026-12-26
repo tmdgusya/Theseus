@@ -14,6 +14,7 @@ use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use ring::{digest, rand, rsa, signature};
 use serde_json::{Value, json};
+use theseus_lang::Phrase;
 use tokio_util::sync::CancellationToken;
 
 use super::{Credential, Env, Secret};
@@ -87,7 +88,7 @@ fn set(env: &Env, name: &str) -> Option<String> {
     env(name).filter(|value| !value.is_empty())
 }
 
-fn auth(message: impl Into<String>) -> AiError {
+fn auth(message: impl Into<Phrase>) -> AiError {
     AiError::Auth {
         message: message.into(),
     }
@@ -109,24 +110,20 @@ fn locate(env: &Env) -> Option<(PathBuf, &'static str)> {
 }
 
 fn load(env: &Env) -> Result<Adc, AiError> {
-    let (path, source) = locate(env).ok_or_else(|| {
-        auth("no Google Cloud credentials: set GOOGLE_CLOUD_API_KEY, or run `gcloud auth application-default login`")
-    })?;
+    let (path, source) = locate(env).ok_or_else(|| auth(Phrase::of(|l| l.sign.gcp_none)))?;
     let at = path.display();
     let text = std::fs::read_to_string(&path).map_err(|e| auth(format!("{at}: {e}")))?;
     // Fields are taken by hand: a typed parse quotes what it cannot read, and that may be a key.
     let file: Value =
-        serde_json::from_str(&text).map_err(|_| auth(format!("{at} is not valid JSON")))?;
+        serde_json::from_str(&text).map_err(|_| auth(Phrase::of(|l| l.sign.gcp_not_json(&at))))?;
     let optional = |name: &str| file[name].as_str().filter(|value| !value.is_empty());
     let field = |name: &str| {
         optional(name)
             .map(str::to_owned)
-            .ok_or_else(|| auth(format!("{at} has no {name}")))
+            .ok_or_else(|| auth(Phrase::of(|l| l.sign.gcp_lacks(&at, &name))))
     };
     if optional("universe_domain").is_some_and(|domain| domain != "googleapis.com") {
-        return Err(auth(format!(
-            "{at} is for a cloud other than googleapis.com"
-        )));
+        return Err(auth(Phrase::of(|l| l.sign.gcp_other_cloud(&at))));
     }
     let grant = match optional("type") {
         Some("service_account") => Grant::ServiceAccount {
@@ -139,9 +136,7 @@ fn load(env: &Env) -> Result<Adc, AiError> {
             refresh_token: Secret::new(field("refresh_token")?),
         },
         _ => {
-            return Err(auth(format!(
-                "{at} is neither a service_account nor an authorized_user file"
-            )));
+            return Err(auth(Phrase::of(|l| l.sign.gcp_other_file(&at))));
         }
     };
     Ok(Adc {
@@ -236,7 +231,7 @@ async fn exchange(adc: &Adc, http: &reqwest::Client) -> Result<Token, AiError> {
             .collect::<Vec<_>>()
             .join(": ");
         let message = format!("google token exchange: http {} {said}", status.as_u16());
-        let message = message.trim_end().to_owned();
+        let message = message.trim_end().into();
         return Err(if status.is_server_error() || status.as_u16() == 429 {
             AiError::Http {
                 status: status.as_u16(),

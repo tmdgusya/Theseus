@@ -14,6 +14,7 @@
 //! `arrivals` and `MaxArrivals` only bound model checking and live in the model test.
 
 use serde::{Deserialize, Serialize};
+use theseus_lang::Lang;
 
 /// Dreaming.tla CONSTANTS, in the units the keeper runs on: seconds for time, finished executions
 /// for pressure, tokens for budget.
@@ -25,8 +26,8 @@ pub struct Constants {
     pub pressure: u32,
     /// `Gap`: minimum time between two sleeps.
     pub gap: u64,
-    /// `Cap`: budget for one sleep.
-    pub cap: u64,
+    /// `Cap`: budget for one sleep; `None` is `NoCap`.
+    pub cap: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -82,6 +83,20 @@ impl Phase {
         Phase::ALL
             .into_iter()
             .filter(move |p| *p >= self && *p != Phase::Report)
+    }
+}
+
+impl Phase {
+    /// What it does, for whoever reads it on the bridge.
+    pub fn said(self, lang: Lang) -> &'static str {
+        let t = &lang.dream;
+        match self {
+            Phase::Replay => t.replay,
+            Phase::Abstract => t.abstract_,
+            Phase::Rehearse => t.rehearse,
+            Phase::Anticipate => t.anticipate,
+            Phase::Report => t.report,
+        }
     }
 }
 
@@ -273,8 +288,8 @@ impl Vars {
                 if self.mode != Mode::Dreaming || phase == Phase::Report {
                     return None;
                 }
-                if self.spent < k.cap && !self.off {
-                    if cost == 0 || cost > k.cap - self.spent {
+                if k.cap.is_none_or(|cap| self.spent < cap) && !self.off {
+                    if cost == 0 || k.cap.is_some_and(|cap| cost > cap - self.spent) {
                         return None;
                     }
                     n.spent = self.spent + cost;
@@ -328,7 +343,7 @@ impl Vars {
 
 /// `TypeOK`, for the variables that have ranges.
 pub fn type_ok(v: &Vars, k: &Constants) -> bool {
-    v.idle <= k.idle_t && v.pressure <= k.pressure && v.since <= k.gap && v.spent <= k.cap
+    v.idle <= k.idle_t && v.pressure <= k.pressure && v.since <= k.gap
 }
 
 /// `SailingMeansAwake`: if anyone is sailing, Theseus is awake.
@@ -336,9 +351,19 @@ pub fn sailing_means_awake(v: &Vars) -> bool {
     !v.sailing() || v.mode == Mode::Awake
 }
 
-/// `DreamWithinBudget`: one sleep never exceeds its budget.
+/// `DreamWithinBudget`: one sleep never exceeds its budget, if it has one.
 pub fn dream_within_budget(v: &Vars, k: &Constants) -> bool {
-    v.spent <= k.cap
+    k.cap.is_none_or(|cap| v.spent <= cap)
+}
+
+/// `EachPhaseOnce` and `OnlyABudgetCuts`, on one step: a dream moves only forward, to the next
+/// phase, and only a spent budget or `/dream off` leaves one out.
+pub fn each_phase_once(before: &Vars, after: &Vars, k: &Constants) -> bool {
+    let (Some(from), Some(to)) = (before.phase, after.phase) else {
+        return true;
+    };
+    let ran = to == from.next() && after.spent > before.spent;
+    from == to || ran || (to == Phase::Report && (k.cap.is_some() || before.off))
 }
 
 /// `NoSwapWhileSailing`, on one step: no plank replacement while sailing.

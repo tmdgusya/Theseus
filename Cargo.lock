@@ -3644,6 +3644,7 @@ dependencies = [
  "theseus-genesis",
  "theseus-host",
  "theseus-improve",
+ "theseus-lang",
  "theseus-loop",
  "theseus-night",
  "theseus-tui",
@@ -3663,7 +3664,7 @@ dependencies = [
  "ring",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
+ "theseus-lang",
  "tokio",
  "tokio-util",
  "toml",
@@ -3678,6 +3679,9 @@ dependencies = [
  "serde_json",
  "serde_yaml_ng",
  "tempfile",
+ "theseus-lang",
+ "theseus-ledger",
+ "theseus-shield",
  "thiserror 2.0.21",
 ]
 
@@ -3695,6 +3699,7 @@ dependencies = [
  "theseus-genesis",
  "theseus-host",
  "theseus-improve",
+ "theseus-lang",
  "theseus-loop",
  "theseus-night",
  "theseus-pictures",
@@ -3714,6 +3719,7 @@ dependencies = [
  "theseus-ai",
  "theseus-canon",
  "theseus-host",
+ "theseus-lang",
  "theseus-ledger",
  "theseus-loop",
  "thiserror 2.0.21",
@@ -3742,7 +3748,9 @@ dependencies = [
  "serde_json",
  "tempfile",
  "theseus-canon",
+ "theseus-lang",
  "theseus-ledger",
+ "theseus-shield",
  "thiserror 2.0.21",
 ]
 
@@ -3760,8 +3768,11 @@ dependencies = [
  "tempfile",
  "theseus-canon",
  "theseus-genesis",
+ "theseus-lang",
  "theseus-ledger",
  "theseus-script",
+ "theseus-shield",
+ "unicode-width",
 ]
 
 [[package]]
@@ -3774,7 +3785,17 @@ dependencies = [
  "tempfile",
  "theseus-fantasy",
  "theseus-host",
+ "theseus-lang",
  "theseus-ledger",
+ "theseus-shield",
+]
+
+[[package]]
+name = "theseus-lang"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3786,6 +3807,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "theseus-lang",
 ]
 
 [[package]]
@@ -3796,6 +3818,7 @@ dependencies = [
  "serde",
  "serde_json",
  "theseus-ai",
+ "theseus-lang",
  "thiserror 2.0.21",
  "tokio",
 ]
@@ -3813,6 +3836,7 @@ dependencies = [
  "theseus-fantasy",
  "theseus-host",
  "theseus-improve",
+ "theseus-lang",
  "theseus-ledger",
  "tokio",
 ]
@@ -3822,6 +3846,7 @@ name = "theseus-pictures"
 version = "0.1.0"
 dependencies = [
  "image",
+ "theseus-lang",
 ]
 
 [[package]]
@@ -3832,6 +3857,18 @@ dependencies = [
  "rquickjs",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "theseus-shield"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "rustix 1.1.6",
+ "tempfile",
+ "theseus-lang",
+ "theseus-ledger",
+ "toml",
 ]
 
 [[package]]
@@ -3853,6 +3890,7 @@ dependencies = [
  "theseus-ai",
  "theseus-canon",
  "theseus-genesis",
+ "theseus-lang",
  "theseus-ledger",
  "theseus-pictures",
  "unicode-segmentation",

@@ -92,7 +92,16 @@ impl Stage {
     /// The next frame is the whole screen, after `takes`.
     pub fn anew(&mut self, takes: Vec<u8>) -> io::Result<()> {
         self.terminal.backend_mut().anew(takes);
-        self.terminal.clear()
+        self.whole()
+    }
+
+    /// The next frame is the whole screen. ratatui does that by itself only where the window is of
+    /// another size than at the last frame, but one that was made smaller and as large again may
+    /// have lost what stood in it. Not `Terminal::clear`: it asks the terminal for the cursor, and
+    /// one that never answers would end the bridge.
+    pub fn whole(&mut self) -> io::Result<()> {
+        let area = self.terminal.get_frame().area();
+        self.terminal.resize(area)
     }
 
     /// Waits until something came, the next frame may be drawn, or `rest` is over.
@@ -179,12 +188,15 @@ impl Tui {
             Woke::Stop => self.steps_aside()?,
             Woke::Back => self.comes_back()?,
             Woke::Event(Event::Paste(text), _) => self.paste(&text),
-            Woke::Event(Event::Resize(..), _) => self.touch(),
+            Woke::Event(Event::Resize(..), _) => {
+                if let Some(stage) = &mut self.stage {
+                    stage.whole()?;
+                }
+                self.touch();
+            }
             Woke::Deaf(e) => return Err(e),
             Woke::Died(name) if ![LEDGER, ENGINE, PAGES].contains(&name) => {
-                return Err(io::Error::other(format!(
-                    "the part of the bridge that is for the {name} broke; open Theseus again"
-                )));
+                return Err(io::Error::other(self.lang.note.part_broke(&name)));
             }
             news => self.hear_of(news),
         }
@@ -311,6 +323,9 @@ mod tests {
         fn mode(&self) -> Option<Mode> {
             None
         }
+        fn panel(&self) -> bool {
+            true
+        }
         fn at_sea(&self) -> usize {
             0
         }
@@ -330,13 +345,13 @@ mod tests {
                 thread::sleep(Duration::from_millis(5));
             }
             self.took.lock().unwrap().push(line.to_owned());
-            Ok(format!("took {line}"))
+            Ok(format!("took {line}").into())
         }
         fn answer_petition(&mut self, _: PetitionId, _: &str) -> Reply {
-            Ok(String::new())
+            Ok("".into())
         }
         fn request_correction(&mut self, _: EntryId, _: &str) -> Reply {
-            Ok(String::new())
+            Ok("".into())
         }
         fn ground(&mut self, doubt: bool) -> Option<Trouble> {
             let mut left = self.full.lock().unwrap();
@@ -585,6 +600,84 @@ mod tests {
         assert!(!frames.contains('~'), "{frames}");
         let page = tui.sheet().map(|s| &s.page);
         assert!(matches!(page, Some(Page::Changes { .. })));
+    }
+
+    #[test]
+    fn another_talks_result_waits_outside_the_draft() {
+        let (dir, engine) = (tempfile::tempdir().unwrap(), Slow::default());
+        let (mut tui, _told) = staged(dir.path(), &engine);
+        let l = Ledger::open(&dir.path().join("ledger.sqlite")).unwrap();
+        let source = l.conversation().unwrap().unwrap();
+        let start = |talk| {
+            let task = l
+                .order_task(talk, "Homepage 홈페이지 확인", "world.md", "crew")
+                .unwrap();
+            (task, l.create_run(&sails(task)).unwrap())
+        };
+        let finish = |(task, run)| {
+            let report = serde_json::json!({"status":"done", "summary":"The ship is visible."});
+            let stop = serde_json::json!({"reason":"concluded", "value":{"report":report}});
+            l.append_session(run, &[(EntryKind::End, stop)]).unwrap();
+            l.set_task_status(task, TaskStatus::Done).unwrap();
+        };
+        let away = start(source);
+        let here = l.open_conversation("Philosophy", "world.md").unwrap();
+        for _ in 0..15 {
+            l.say(here, "What is our philosophy?", None).unwrap();
+        }
+        tui.refresh();
+        tui.go(View::Chat);
+        tui.console.line = Typed::new("draft".into());
+        tui.chat.top = Some(2);
+        let show = |tui: &mut Tui| {
+            let mut seen = Terminal::new(TestBackend::new(40, 12)).unwrap();
+            seen.draw(|f| tui.render(f)).unwrap();
+            seen.backend().to_string()
+        };
+        show(&mut tui);
+        let before = (tui.chat.top, tui.console.line.cursor, tui.console.prompt);
+        finish(away);
+        tui.refresh();
+        let seen = show(&mut tui);
+        assert!(seen.contains("Other talk · done · Homepage"), "{seen}");
+        assert!(!seen.contains("ship is visible"));
+        assert_eq!(seen.matches("Homepage").count(), 1, "{seen}");
+        assert_eq!(
+            before,
+            (tui.chat.top, tui.console.line.cursor, tui.console.prompt)
+        );
+        tui.key(KeyCode::F(6).into());
+        assert_eq!(tui.report_source(), Some(source));
+        let seen = show(&mut tui);
+        assert!(seen.contains("The ship is visible."), "{seen}");
+        tui.key(KeyCode::Esc.into());
+        assert_eq!(tui.console.line.text, "draft");
+        assert_eq!(tui.chat.top, before.0);
+        assert_eq!(l.conversation().unwrap(), Some(here));
+        finish(start(here));
+        tui.refresh();
+        assert!(tui.results.is_empty());
+        finish(start(source));
+        tui.refresh();
+        assert_eq!(tui.results.len(), 1);
+        finish(start(source));
+        tui.refresh();
+        assert_eq!(tui.results.len(), 2);
+        tui.key(KeyCode::F(6).into());
+        assert!(show(&mut tui).contains("open original talk"));
+        tui.key(KeyCode::F(7).into());
+        assert_eq!(
+            engine.took.lock().unwrap().last(),
+            Some(&format!("/back {source}"))
+        );
+        assert_eq!(tui.console.line.text, "draft");
+        assert_eq!(tui.results.len(), 1);
+        l.reopen_conversation(source).unwrap();
+        tui.refresh();
+        assert!(tui.results.is_empty());
+        l.reopen_conversation(here).unwrap();
+        tui.refresh();
+        assert!(tui.results.is_empty());
     }
 
     #[test]

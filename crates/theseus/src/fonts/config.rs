@@ -3,6 +3,8 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use theseus_lang::Phrase;
+
 use super::machine::{Machine, Terminal};
 
 /// The terminals whose settings Theseus reads, each tried with the real program.
@@ -59,7 +61,7 @@ struct Reader<'a> {
 }
 
 /// What `kind` is set to here. The error says what keeps Theseus from telling.
-pub(super) fn choice(m: &Machine, kind: Kind) -> Result<Choice, String> {
+pub(super) fn choice(m: &Machine, kind: Kind) -> Result<Choice, Phrase> {
     let files = places(m, kind);
     let there = |files: &[PathBuf]| files.iter().filter(|f| f.is_file()).cloned().collect();
     let mut files: Vec<PathBuf> = there(&files);
@@ -145,8 +147,8 @@ pub(super) fn places(m: &Machine, kind: Kind) -> Vec<PathBuf> {
     }
 }
 
-fn text(file: &Path) -> Result<String, String> {
-    std::fs::read_to_string(file).map_err(|_| format!("{} cannot be read", file.display()))
+fn text(file: &Path) -> Result<String, Phrase> {
+    std::fs::read_to_string(file).map_err(|_| Phrase::of(|l| l.fonts.cannot_read(&file.display())))
 }
 
 /// `value` without the quotes around it.
@@ -157,9 +159,9 @@ fn bare(value: &str) -> &str {
 
 impl Reader<'_> {
     /// The path an include names, seen from the file it stands in.
-    fn path(&self, from: &Path, value: &str) -> Result<PathBuf, String> {
+    fn path(&self, from: &Path, value: &str) -> Result<PathBuf, Phrase> {
         if value.contains('$') {
-            return Err(format!("{} includes {value}", from.display()));
+            return Err(Phrase::of(|l| l.fonts.includes(&from.display(), &value)));
         }
         Ok(within(self.m, from, value))
     }
@@ -169,7 +171,7 @@ impl Reader<'_> {
         file: &Path,
         out: &mut Vec<Entry>,
         included: &mut Vec<PathBuf>,
-    ) -> Result<(), String> {
+    ) -> Result<(), Phrase> {
         let real = file.canonicalize().unwrap_or_else(|_| file.to_owned());
         if !file.is_file() || !self.seen.insert(real) {
             return Ok(());
@@ -204,7 +206,7 @@ impl Reader<'_> {
                     self.read(&path, out, included)?;
                 }
                 (Kind::Kitty, "globinclude" | "envinclude" | "geninclude") => {
-                    return Err(format!("{} uses {key}", self.m.shown(file)));
+                    return Err(Phrase::of(|l| l.fonts.uses(&self.m.shown(file), &key)));
                 }
                 _ => out.push((section.clone(), key.to_owned(), value.to_owned())),
             }
@@ -243,7 +245,7 @@ fn foot(entries: &[Entry]) -> Choice {
     }
 }
 
-fn kitty(entries: &[Entry]) -> Result<Choice, String> {
+fn kitty(entries: &[Entry]) -> Result<Choice, Phrase> {
     let set = entries.iter().rfind(|(_, key, _)| key == "font_family");
     let set = set.map_or("monospace", |(_, _, v)| v);
     let main = match set {
@@ -255,7 +257,7 @@ fn kitty(entries: &[Entry]) -> Result<Choice, String> {
                 Some(quoted) => quoted.split('"').next(),
                 None => rest.split_whitespace().next(),
             })
-            .ok_or_else(|| format!("its font is set as {v}"))?,
+            .ok_or_else(|| Phrase::of(|l| l.fonts.font_set_as(&v)))?,
         v => bare(v),
     };
     let more = entries.iter().filter(|(_, key, _)| key == "symbol_map");
@@ -303,13 +305,13 @@ fn korean(ranges: &str) -> bool {
     })
 }
 
-fn alacritty(m: &Machine, file: &Path, depth: usize) -> Result<Option<String>, String> {
+fn alacritty(m: &Machine, file: &Path, depth: usize) -> Result<Option<String>, Phrase> {
     if !file.is_file() || depth > 5 {
         return Ok(None);
     }
     let set: toml::Table = text(file)?
         .parse()
-        .map_err(|_| format!("{} cannot be read", m.shown(file)))?;
+        .map_err(|_| Phrase::of(|l| l.fonts.cannot_read(&m.shown(file))))?;
     let at = |path: &[&str]| {
         let mut names = path.iter();
         let first = set.get(*names.next()?)?;

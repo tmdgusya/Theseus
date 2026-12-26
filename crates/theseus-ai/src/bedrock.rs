@@ -624,7 +624,7 @@ fn exception(name: &str, value: &Value) -> AiError {
     let prefix = match name {
         "throttlingException" => {
             return AiError::RateLimited {
-                message,
+                message: message.into(),
                 retry_after_ms: None,
             };
         }

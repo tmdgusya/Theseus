@@ -57,9 +57,10 @@ pub fn room(other: usize) -> usize {
     other / 2
 }
 
-/// The part of the Rehearse budget fantasies may use: no more than 30% (§7).
-pub fn budget(rehearse: u64) -> u64 {
-    rehearse * 3 / 10
+/// The part of the Rehearse budget fantasies may use: no more than 30% (§7). Without a budget
+/// [`room`] and the difficulty band alone bound them.
+pub fn budget(rehearse: Option<u64>) -> Option<u64> {
+    rehearse.map(|tokens| tokens * 3 / 10)
 }
 
 pub struct Rehearse {

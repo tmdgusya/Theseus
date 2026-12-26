@@ -225,7 +225,11 @@ fn stopping_one_task_ends_its_commands_and_leaves_the_others_at_work() {
     assert_eq!(l.task(after).unwrap().status, TaskStatus::Blocked);
     assert!(!d.join("audited").exists());
     let held = l.dispatches(after).unwrap().pop().unwrap();
-    assert!(held.reason.contains("which was stopped"), "{}", held.reason);
+    assert!(
+        held.reason.en().contains("which was stopped"),
+        "{}",
+        held.reason.en()
+    );
 
     // a stop is final, and there is nothing left to stop
     ok(d, &["resume"]);

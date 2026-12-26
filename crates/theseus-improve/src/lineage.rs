@@ -4,6 +4,7 @@
 
 use std::fmt;
 
+use theseus_lang::{Lang, padded};
 use theseus_ledger::ExecutionId;
 
 use crate::gate::{GateKind, GateRun};
@@ -70,86 +71,96 @@ pub fn planks_of(store: &Store, execution: ExecutionId) -> Result<Vec<Lineage>> 
 
 impl fmt::Display for Lineage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write(f, Lang::En)
+    }
+}
+
+impl Lineage {
+    /// In the user's language.
+    pub fn said(&self, lang: Lang) -> String {
+        let mut out = String::new();
+        let _ = self.write(&mut out, lang);
+        out
+    }
+
+    fn write(&self, f: &mut dyn fmt::Write, lang: Lang) -> fmt::Result {
+        let t = &lang.lineage;
         let p = &self.plank;
         write!(f, "{}@v{} · {}", p.name, p.version, p.layer)?;
         match (&p.content, p.restores) {
-            (None, _) => write!(f, " · retired")?,
-            (Some(_), Some(r)) => write!(f, " · restores v{r}")?,
-            (Some(c), None) if p.layer != crate::Layer::Rigging => write!(f, " · commit {c}")?,
+            (None, _) => write!(f, " · {}", t.retired)?,
+            (Some(_), Some(r)) => write!(f, " · {}", t.restores(&r))?,
+            (Some(c), None) if p.layer != crate::Layer::Rigging => {
+                write!(f, " · {}", t.commit(c))?;
+            }
             _ => {}
         }
         writeln!(f, " · {}", p.at)?;
         let Some(imp) = &self.improvement else {
-            return writeln!(f, "  ◀ seed plank, as the ship was built");
+            return writeln!(f, "  ◀ {}", t.seed);
         };
         if self.rollback {
             let why = imp.events.iter().find_map(|e| match e.body {
-                EventBody::Regressed { post, baseline } => Some(format!(
-                    "real runs on it succeeded {post}, against {baseline} before"
-                )),
+                EventBody::Regressed { post, baseline } => Some(t.regressed(&post, &baseline)),
                 _ => None,
             });
-            writeln!(
-                f,
-                "  ◀ rollback of {} \"{}\": {}",
-                imp.id,
-                imp.title,
-                why.unwrap_or_else(|| "regressed".into())
-            )?;
+            let why = why.unwrap_or_else(|| t.just_regressed.into());
+            writeln!(f, "  ◀ {}", t.rollback(&imp.id, &imp.title, &why))?;
         } else {
-            writeln!(f, "  ◀ {} \"{}\" ({})", imp.id, imp.title, imp.stage)?;
+            let stage = imp.stage.said(lang);
+            writeln!(f, "  ◀ {} \"{}\" ({stage})", imp.id, imp.title)?;
         }
-        let field = |f: &mut fmt::Formatter<'_>, name: &str, value: String| {
-            writeln!(f, "     {name:<10}{value}")
+        let field = |f: &mut dyn fmt::Write, name: &str, value: String| {
+            writeln!(f, "     {}{value}", padded(name, 10))
         };
-        field(f, "expected", imp.expected.clone())?;
-        field(f, "author", imp.author.to_string())?;
-        let gates: Vec<String> = self.gates.iter().map(gate_text).collect();
+        field(f, t.expected, imp.expected.clone())?;
+        field(f, t.author, imp.author.to_string())?;
+        let gates: Vec<String> = self.gates.iter().map(|g| gate_text(g, lang)).collect();
         field(
             f,
-            "gate",
+            t.gate,
             if gates.is_empty() {
-                "none run".into()
+                t.no_gate.into()
             } else {
                 gates.join(" · ")
             },
         )?;
         if let Some(p) = imp.approval() {
-            field(f, "approved", format!("by the sovereign in {p}"))?;
+            field(f, t.approved, t.approved_in(&p))?;
         }
         let practice: Vec<String> = imp.practice.iter().map(ToString::to_string).collect();
         field(
             f,
-            "practice",
+            t.practice,
             if practice.is_empty() {
-                "none".into()
+                t.no_practice.into()
             } else {
                 practice.join(", ")
             },
         )?;
         let motive: Vec<String> = imp.motivated_by.iter().map(ToString::to_string).collect();
-        field(f, "motive", motive.join(", "))
+        field(f, t.motive, motive.join(", "))
     }
 }
 
-fn gate_text(g: &GateRun) -> String {
-    let verdict = if g.pass { "passed" } else { "failed" };
+fn gate_text(g: &GateRun, lang: Lang) -> String {
+    let t = &lang.lineage;
+    let verdict = if g.pass { t.passed } else { t.failed };
     match g.gate {
-        GateKind::Canary if g.pass => "canary clean".into(),
-        GateKind::Canary => "canary leaked".into(),
+        GateKind::Canary if g.pass => t.canary_clean.into(),
+        GateKind::Canary => t.canary_leaked.into(),
         GateKind::Exam => match g.exam {
-            Some((c, b)) => format!(
-                "exam {c} (baseline {b}, {:+})",
-                i64::from(c.passed) - i64::from(b.passed)
-            ),
-            None => format!("exam {verdict}"),
+            Some((c, b)) => {
+                let by = i64::from(c.passed) - i64::from(b.passed);
+                t.exam(&c, &b, &format!("{by:+}"))
+            }
+            None => t.exam_is(&verdict),
         },
-        GateKind::Tests => format!("tests {verdict}"),
-        GateKind::Tlc => format!("TLC {verdict}"),
-        GateKind::Auditor => format!(
-            "auditor {} {}",
-            g.auditor.as_ref().map_or("?", |m| m.as_str()),
-            if g.pass { "approved" } else { "objected" }
+        GateKind::Tests => t.tests_are(&verdict),
+        GateKind::Tlc => t.tlc_is(&verdict),
+        GateKind::Auditor => t.auditor(
+            &g.auditor.as_ref().map_or("?", |m| m.as_str()),
+            &if g.pass { t.agreed } else { t.objected },
         ),
     }
 }

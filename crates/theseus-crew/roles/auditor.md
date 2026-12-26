@@ -7,7 +7,6 @@ theseus:
     model: deep
     fallback: [fast]
     grant: [canon.read, canon.search, canon.related, canon.why, fs.read, fs.list, sh]
-    turns: 30
     keywords: [check, review, verify, test, audit, inspect, validate]
 ---
 

@@ -16,10 +16,10 @@ use ratatui_image::Image;
 use ratatui_image::sliced::{SignedPosition, SlicedImage, SlicedProtocol};
 
 use super::md::{self, Link};
-use super::models::{MEND, unreadable};
 use super::*;
-use crate::ground::Trouble;
-use theseus_ledger::{Attachment, Brief, Mode, Part, TaskId, TaskStatus};
+
+use theseus_lang::Phrase;
+use theseus_ledger::{Attachment, Brief, Mode, OfferId, Part, TaskId, TaskStatus};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::question::rows_of;
@@ -28,27 +28,20 @@ use crate::attach::{is_tag, spaced};
 use crate::connect::Typed;
 use crate::mode;
 use crate::pictures::Shown;
-use crate::sea::Standing;
+use crate::sea::{Standing, again_word};
 use crate::talk::{Offer, Reply, What};
 
 /// The parts a card gives a row each.
 const LISTED: usize = 5;
 /// Widest the conversation gets: longer lines are hard to read.
-const COLUMN: u16 = 88;
+pub(super) const COLUMN: u16 = 88;
 /// Most rows of a long message the box shows at once.
 const BOX_ROWS: usize = 4;
-/// What stands under a message that another process is answering.
-const ELSEWHERE: &str = "another Theseus window is answering this";
-/// What can be done about the newest message when its answer never finished.
-const AGAIN: [(Choice, &str); 2] = [
-    (Choice::Resend, "Send it again"),
-    (Choice::Rewrite, "Change it"),
-];
 /// Rows of the opening scene: below the least it is not drawn.
 const SCENE: (u16, u16) = (8, 22);
 
 /// The column the box and the conversation share.
-pub(super) fn column(area: Rect) -> Rect {
+pub(crate) fn column(area: Rect) -> Rect {
     let w = COLUMN.min(area.width.saturating_sub(4));
     Rect {
         x: area.x + (area.width - w) / 2,
@@ -120,7 +113,12 @@ fn typed(input: &str, cursor: usize, max: usize) -> (Vec<String>, (usize, usize)
 
 /// How many rows `text` takes in the box, without its frame.
 pub(super) fn box_rows(text: &str, cursor: usize, area: Rect) -> u16 {
-    let max = usize::from(column(area).width.saturating_sub(6)).max(1);
+    rows_in(text, cursor, column(area).width)
+}
+
+/// The same for a box `width` columns wide.
+fn rows_in(text: &str, cursor: usize, width: u16) -> u16 {
+    let max = usize::from(width.saturating_sub(6)).max(1);
     typed(text, cursor, max).0.len() as u16
 }
 
@@ -152,8 +150,52 @@ pub(crate) struct Said {
     apart: Vec<bool>,
     /// What is read next begins here (`ChatScroll::from`).
     begins: bool,
+    /// The first and the last row that say how this work ended.
+    pub over: Option<TaskId>,
+    /// It is the first row of this.
+    pub spot: Option<Spot>,
     /// The picture it is a row of, which of them it is, and the column the picture begins at.
     picture: Option<(Rc<SlicedProtocol>, u16, u16)>,
+}
+
+/// What a stretch of rows of the conversation is, whatever stands above it: whoever scrolled up
+/// keeps their place by it when other rows there become more or fewer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Spot {
+    /// A message, or how work ended, by its line in the talk, and the answer to it.
+    Line(i64),
+    Answer(i64),
+    Work(TaskId),
+    Card(OfferId),
+    /// What was said beside the talk, by its place.
+    Aside(usize),
+    /// A card below the talk: what kind of card, and what it is about.
+    Below(u8, i64),
+}
+
+/// The rows of `out` from the row `from` on are of `spot`.
+fn begins(out: &mut [Said], from: usize, spot: Spot) {
+    if let Some(row) = out.get_mut(from) {
+        row.spot = Some(spot);
+    }
+}
+
+/// The row now that was `row` when the rows were those of `was`. What is gone gives its place to
+/// what followed it.
+fn moved(was: &[(Spot, usize)], now: &[(Spot, usize)], rows: usize, row: usize) -> usize {
+    let next = was.partition_point(|(_, start)| *start <= row);
+    if next == 0 {
+        // above the first of them stands what Theseus says before anything was said
+        return row;
+    }
+    let find = |spot: &Spot| now.iter().position(|(s, _)| s == spot);
+    let end = |i: usize| now.get(i + 1).map_or(rows, |(_, start)| *start);
+    let (spot, start) = was[next - 1];
+    if let Some(i) = find(&spot) {
+        return (now[i].1 + row - start).min(end(i).saturating_sub(1));
+    }
+    let after = was[next..].iter().find_map(|(spot, _)| find(spot));
+    after.map_or(row, |i| now[i].1)
 }
 
 enum Words {
@@ -201,9 +243,14 @@ impl Said {
         let row = |(spans, picked)| Said {
             picked,
             card: self.card,
+            over: self.over,
             ..Said::new(self.knot.clone(), spans)
         };
-        rows.into_iter().map(row).collect()
+        let mut rows: Vec<Said> = rows.into_iter().map(row).collect();
+        if let Some(spot) = self.spot {
+            begins(&mut rows, 0, spot);
+        }
+        rows
     }
 
     fn of(knot: Span<'static>, line: Words) -> Said {
@@ -216,6 +263,8 @@ impl Said {
             about: None,
             apart: Vec::new(),
             begins: false,
+            over: None,
+            spot: None,
             picture: None,
         }
     }
@@ -398,18 +447,6 @@ pub(super) fn lead_to(buf: &mut Buffer, (x, y): (u16, u16), cols: u16, to: &str)
     }
 }
 
-/// What starting the work of a crew that only plans starts too (Parts.tla `Says`).
-pub(super) const PLANS: &str = "it plans the work, and starts what it plans";
-
-/// A brief, a line each: the sovereign's words, and apart from them what Theseus added.
-pub(super) fn agreed_lines(brief: &Brief) -> impl Iterator<Item = String> + '_ {
-    let said = brief.said.iter().map(|q| match q.pasted {
-        true => format!("you said (pasted): “{}”", q.words),
-        false => format!("you said: “{}”", q.words),
-    });
-    said.chain(brief.added.iter().map(|line| format!("I add: {line}")))
-}
-
 /// A bare stretch of thread.
 pub(super) fn bare(s: Sty) -> Said {
     Said::new(span("│", s.dim), Line::default())
@@ -425,7 +462,7 @@ fn drawn(
 ) {
     match shown {
         Shown::Waiting(rows) => {
-            out.push(hang(span("drawing…", s.dim).into()));
+            out.push(hang(span(s.lang.pic.being_drawn, s.dim).into()));
             out.extend((1..rows).map(|_| hang(Line::default())));
         }
         Shown::Ink(rows) => out.extend(rows.iter().map(|r| hang(r.clone()))),
@@ -545,7 +582,7 @@ impl Tui {
         };
         let web = src.contains("://") && !src.starts_with("file://");
         let shown = match web {
-            true => Shown::Not("on the web".into()),
+            true => Shown::Not(Phrase::of(|l| l.pic.on_the_web)),
             false => {
                 let file = md::file(src);
                 self.pictures.show(&file, room as u16, self.look())
@@ -553,7 +590,7 @@ impl Tui {
         };
         match shown {
             Shown::Not(why) => {
-                let text = format!("{} · {why}", md::named(alt, src));
+                let text = format!("{} · {}", md::named(alt, src, self.lang), why.is(self.lang));
                 let mut said = hang(span(fit(&text, room), s.dim).into());
                 if let Some(to) = md::address(src) {
                     let cols = width(&text).min(room) as u16;
@@ -617,6 +654,8 @@ impl Tui {
         self.chat.home_sky = 0;
         // a long message takes the rows of the greeting, last ones first
         let top = (greet + said + above).min(area.y + room.saturating_sub(bh));
+        // the question before yolo lies on top of them, and needs its room
+        let top = top.max(area.y + self.before_yolo_height(area, bh));
         if drawn {
             let sky = Rect {
                 height: greet - 2 - area.y,
@@ -658,8 +697,8 @@ impl Tui {
     /// What Theseus says first, and what waits or what can be said, wrapped to `w` columns.
     fn greeting(&self, w: usize, tall: bool, s: Sty) -> Vec<Line<'static>> {
         let hello = match &self.project {
-            Some(name) => format!("I'm Theseus. What shall we work on in {name}?"),
-            None => "I'm Theseus. What shall we work on?".to_owned(),
+            Some(name) => self.lang.greet.hello_in(&name),
+            None => self.lang.greet.hello.to_owned(),
         };
         let lines = |text: &str, style: Style| {
             let rows = wrap(text, w).into_iter();
@@ -669,9 +708,9 @@ impl Tui {
         let mut out = lines(&hello, s.bold);
         let open = self.snap.needs_you();
         if open > 0 {
-            let flag = format!("⚑ {open} {}", needs(open));
+            let flag = format!("⚑ {}", self.lang.view.wants_you(open));
             let (key, name) = (View::Deck.key(), View::Deck.name());
-            let how = format!("{key} opens {name}, where you answer");
+            let how = self.lang.greet.opens(&key, &name);
             if width(&flag) + 3 + width(&how) <= w {
                 let how = span(format!(" · {how}"), s.dim);
                 out.push(Line::from(vec![span(flag, s.red), how]));
@@ -680,42 +719,47 @@ impl Tui {
                 out.extend(lines(&how, s.dim));
             }
         } else if let Some(why) = &self.adrift {
-            out.extend(lines(why, s.red));
+            out.extend(lines(why.is(self.lang), s.red));
         } else if self.world_page_broken() {
             // the top line says what is wrong with it
             let page = self.world_root.join("world.md");
-            let text = format!("Mend {}, or bring it back from git.", page.display());
+            let text = self.lang.greet.mend_page(&page.display());
             out.extend(lines(&text, s.base));
         } else if self.unread().is_some() {
             // said below, whatever else there is to say
         } else if self.no_model() {
-            let text = "I need a model to think with. Press Enter to connect one.";
+            let text = self.lang.greet.no_model;
             out.extend(lines(text, s.base));
             if tall && self.is_blank() {
-                let text = "Or tell me your first goal now: shaping it needs no model.";
+                let text = self.lang.greet.or_goal;
                 out.extend(lines(text, s.dim));
             }
         } else if let Some(why) = self.blocked() {
             out.extend(lines(&format!("✗ {why}"), s.red));
         } else if self.is_blank() {
-            let text = "Ask me anything about this project, or tell me your first goal.";
+            let text = self.lang.greet.blank;
             out.extend(lines(text, s.dim));
         } else {
             let text = if self.yolo() {
-                "Ask me anything, or say what you want done. Work I offer starts by itself."
+                self.lang.greet.yolo
             } else {
-                "Ask me anything, or say what you want done. Work starts when you say so."
+                self.lang.greet.usual
             };
             out.extend(lines(text, s.dim));
         }
         if let Some(why) = self.unread() {
-            out.extend(lines(&unreadable(why), s.red));
-            out.extend(lines(MEND, s.dim));
+            out.extend(lines(&self.lang.conn.unreadable(&why), s.red));
+            out.extend(lines(self.lang.conn.mend, s.dim));
         }
+        // nothing else says it here
+        out.extend(
+            self.told_in_short(w, false, s)
+                .filter(|_| self.underway.is_open()),
+        );
         if let Some(t) = &self.ground.now {
-            out.extend(lines(&format!("✗ {}.", t.what()), s.red));
-            out.extend(lines(t.safe(), s.base));
-            out.extend(lines(t.mend(), s.base));
+            out.extend(lines(&format!("✗ {}.", t.what(self.lang)), s.red));
+            out.extend(lines(t.safe(self.lang), s.base));
+            out.extend(lines(t.mend(self.lang), s.base));
         }
         out
     }
@@ -726,13 +770,13 @@ impl Tui {
             self.block(
                 out,
                 span("✗", s.red),
-                &format!("{}.", t.what()),
+                &format!("{}.", t.what(self.lang)),
                 s.red,
                 w,
                 s,
             );
-            self.block(out, span("│", s.dim), t.safe(), s.base, w, s);
-            self.block(out, span("│", s.dim), t.mend(), s.base, w, s);
+            self.block(out, span("│", s.dim), t.safe(self.lang), s.base, w, s);
+            self.block(out, span("│", s.dim), t.mend(self.lang), s.base, w, s);
             out.push(bare(s));
         }
     }
@@ -780,6 +824,8 @@ impl Tui {
         let col = column(area);
         let low = body.y + body.height;
         let mut top = low;
+        // what is under way has the row between the talk and the box
+        let line = u16::from(self.place == Place::Line);
         let gone = self.cast_off.map_or(1.0, |at| eased(at, CAST_OFF));
         if gone < 1.0 {
             let from = f64::from(self.chat.home_box);
@@ -806,6 +852,7 @@ impl Tui {
                 if self.fold_card(was, rows.len() - newest + open.len() <= room) {
                     open = self.first_goal_rows(w, s);
                 }
+                begins(&mut open, 0, Spot::Below(11, 0));
                 self.chat.goal_at = (!open.is_empty()).then(|| (rows.len(), self.goal_card()));
                 (rows, open)
             }
@@ -823,6 +870,19 @@ impl Tui {
         };
         let height = usize::from(top - body.y);
         let last = rows.len().saturating_sub(height);
+        // whoever reads further up keeps their place, whatever became more or fewer rows above it
+        let spots = rows.iter().enumerate();
+        let spots: Vec<_> = spots.filter_map(|(i, r)| Some((r.spot?, i))).collect();
+        if let Some(row) = self.chat.top {
+            let to = moved(&self.chat.spots, &spots, rows.len(), row);
+            if to != row {
+                // it stands where it stood, so nothing goes by on the way there
+                self.chat.glides = None;
+                self.chat.seen = to.min(last);
+                self.chat.top = Some(to);
+            }
+        }
+        self.chat.spots = spots;
         // a long reply is read from its beginning
         let full = usize::from(low - body.y);
         if let Some(row) = rows.iter().position(|r| r.begins)
@@ -880,9 +940,14 @@ impl Tui {
         };
         let card = picked.and_then(|row| read::card_at(&cards, row));
         let card = card.filter(|_| takes);
+        let over: Vec<TaskId> = (rows[in_sight.clone()].iter())
+            .filter_map(|r| r.over)
+            .collect();
         self.chat.read.drawn(&rows, &cards, in_sight, card);
         self.chat.hidden = picked.is_some_and(|row| row < at || below(at, row))
             || card.is_some_and(|c| self.chat.read.unread(&rows, c).is_some());
+        over.into_iter().for_each(|task| self.saw_end(task));
+        self.whole_read();
         let first = top - shown as u16;
         if sky > 0 {
             for y in body.y..first {
@@ -913,9 +978,12 @@ impl Tui {
             let (x, w) = (col.x + 1, usize::from(col.width) - 1);
             buf.set_string(x, top - 1, " ".repeat(w), s.base);
             let more = Line::from(vec![
-                span(format!(" ↓ {} more · ", last - at + 1), s.dim),
+                span(
+                    format!(" {} · ", self.lang.view.below(&(last - at + 1))),
+                    s.dim,
+                ),
                 span("End", s.bold),
-                span(" latest ", s.dim),
+                span(format!("{} ", self.lang.view.latest), s.dim),
             ]);
             let w = more.width() as u16;
             buf.set_line(col.x + col.width.saturating_sub(w), top - 1, &more, w);
@@ -923,11 +991,11 @@ impl Tui {
         self.talk_box(
             buf,
             Rect {
-                y: top,
+                y: top + line,
                 height: bh,
                 ..col
             },
-            shown > 0,
+            shown > 0 && line == 0,
             s,
         )
     }
@@ -943,7 +1011,7 @@ impl Tui {
                 .show_sent(ledger, picture, w as u16, self.look())
             {
                 Shown::Not(why) => {
-                    let text = format!("{} · {why}", picture.tag());
+                    let text = format!("{} · {}", picture.tag(), why.is(self.lang));
                     out.push(hang(span(fit(&text, w), s.dim).into()));
                 }
                 shown => drawn(out, shown, 0, s, &mut hang),
@@ -1048,8 +1116,9 @@ impl Tui {
                     Speaker::Refused => (span("✗", s.red), s.red),
                 };
                 let first = out.len();
-                self.block(out, knot, &a.text, style, w, s);
+                self.block(out, knot, a.text.is(self.lang), style, w, s);
                 out[first].begins = self.chat.from == Some(told);
+                begins(out, first, Spot::Aside(told));
                 out.push(bare(s));
                 told += 1;
             }
@@ -1063,8 +1132,7 @@ impl Tui {
         let newest = self.snap.talk.newest().map(|(id, ..)| id);
         let back = self.snap.talk.brought_back();
         if self.is_blank() && self.project.is_some() && self.talks() {
-            let kept = "I keep this talk on this computer, in the folder .theseus/, which git skips. \
-                Nothing else here changes until you agree to a goal.";
+            let kept = self.lang.talk.kept_here;
             self.block(&mut out, span("│", s.dim), kept, s.dim, w, s);
             out.push(bare(s));
         }
@@ -1072,6 +1140,7 @@ impl Tui {
             self.answers_told(&mut out, from, line.id, w, s);
             from = line.id;
             aside(&mut out, line.id);
+            let first = out.len();
             match &line.what {
                 What::Said {
                     text,
@@ -1088,23 +1157,22 @@ impl Tui {
                     self.sent(&mut out, pictures, w, s);
                     if let Some((of, words)) = about {
                         let what = match of {
-                            Ref::Proposal(_) => "change",
-                            Ref::Task(_) => "work",
-                            _ => "question",
+                            Ref::Proposal(_) => self.lang.talk.a_change,
+                            Ref::Task(_) => self.lang.talk.a_work,
+                            _ => self.lang.talk.a_question,
                         };
+                        let words = md::flat(words.is(self.lang));
                         let text = match passed {
-                            true => format!(
-                                "to the crew of “{}”, which ended before it answered",
-                                md::flat(words)
-                            ),
-                            false => format!("about the {what}: {}", md::flat(words)),
+                            true => self.lang.talk.to_crew(&words),
+                            false => self.lang.talk.about(&what, &words),
                         };
                         out.push(Said::new(span("│", s.dim), span(fit(&text, w), s.dim)));
                     }
                     for line in earlier {
-                        self.block(&mut out, span("│", s.dim), line, s.dim, w, s);
+                        self.block(&mut out, span("│", s.dim), line.is(self.lang), s.dim, w, s);
                     }
                     out.push(bare(s));
+                    let answer = out.len();
                     match reply {
                         Reply::Given {
                             text,
@@ -1121,26 +1189,25 @@ impl Tui {
                                 && offers.is_empty()
                                 && acts.is_empty()
                             {
-                                let line =
-                                    "I had nothing to say to that. Try asking it another way";
+                                let line = self.lang.talk.nothing_to_say;
                                 out.push(Said::new(span("│", s.dim), span(line, s.dim)));
                                 out.push(bare(s));
                             }
                             if let Some(why) = failed {
                                 let what = if text.is_empty() {
-                                    "No answer"
+                                    self.lang.talk.no_answer
                                 } else {
-                                    "The answer broke off here"
+                                    self.lang.talk.broke_off
                                 };
-                                let why = format!("{what}: {why}");
+                                let why = format!("{what}: {}", why.is(self.lang));
                                 self.block(&mut out, span("✗", s.red), &why, s.red, w, s);
                                 out.push(bare(s));
                             }
                             if *stopped {
                                 let note = if text.is_empty() {
-                                    "You stopped it before it answered."
+                                    self.lang.talk.stopped_before
                                 } else {
-                                    "You stopped it here."
+                                    self.lang.talk.stopped_here
                                 };
                                 out.push(Said::new(span("│", s.dim), span(note, s.dim)));
                                 out.push(bare(s));
@@ -1158,13 +1225,13 @@ impl Tui {
                                 self.being_written(&mut out, span("│", s.dim), text, s.base, w, s);
                             }
                             let doing = if self.hushed {
-                                "stopping…"
+                                self.lang.work.stops
                             } else if now.is_some_and(|n| n.looking) {
-                                "looking it up"
+                                self.lang.talk.looking
                             } else if text.is_empty() {
-                                "thinking"
+                                self.lang.talk.thinking
                             } else {
-                                "answering"
+                                self.lang.talk.answering
                             };
                             let line = format!("{} {doing}", self.oars());
                             out.push(Said::new(span("│", s.dim), span(line, s.dim)));
@@ -1173,18 +1240,18 @@ impl Tui {
                         Reply::Open(text) => {
                             self.written(&mut out, span("│", s.dim), text, s.base, w, s);
                             let line = if self.elsewhere {
-                                ELSEWHERE
+                                self.lang.card.elsewhere
                             } else {
-                                "not finished · it goes on when Theseus next answers"
+                                self.lang.talk.to_go_on
                             };
                             out.push(Said::new(span("│", s.dim), span(line, s.dim)));
                             out.push(bare(s));
                         }
                         Reply::Waiting => {
-                            let line = "waits its turn";
+                            let line = self.lang.talk.waits_turn;
                             let next = !std::mem::replace(&mut waits, true);
                             let line = if self.elsewhere && next {
-                                ELSEWHERE
+                                self.lang.card.elsewhere
                             } else {
                                 line
                             };
@@ -1192,21 +1259,30 @@ impl Tui {
                             out.push(bare(s));
                         }
                     }
+                    begins(&mut out, answer, Spot::Answer(line.id));
                     for o in offers {
+                        let from = out.len();
                         if back == Some(o) {
-                            let line = format!("{} · its card is below", o.title);
+                            let line = self.lang.talk.card_below(&o.title);
                             out.push(Said::new(span("◇", s.dim), span(fit(&line, w), s.dim)));
                         } else {
                             self.offer(&mut out, o, w, s);
                         }
+                        begins(&mut out, from, Spot::Work(o.task));
                         out.push(bare(s));
                     }
                     for a in acts {
+                        let from = out.len();
                         self.act(&mut out, a, newest == Some(line.id), w, s);
+                        begins(&mut out, from, Spot::Card(a.id));
                         out.push(bare(s));
                     }
                     if again.is_some_and(|(id, ..)| id.0 == line.id) {
-                        out.push(self.choice_row(&AGAIN, s));
+                        let again = [
+                            (Choice::Resend, self.lang.act.resend),
+                            (Choice::Rewrite, self.lang.pic.change),
+                        ];
+                        out.push(self.choice_row(&again, s));
                         out.push(bare(s));
                     }
                 }
@@ -1215,7 +1291,7 @@ impl Tui {
                     self.offer(&mut out, o, w, s);
                     // the sovereign's own words, but for the first goal, told just above
                     let first = self.first_goal.as_ref().and_then(|f| f.g.task);
-                    if first != Some(o.task.0) {
+                    if first != Some(o.task.0) && !self.folds(o) {
                         out[from].knot = span("●", s.base);
                     }
                     out.push(bare(s));
@@ -1227,6 +1303,7 @@ impl Tui {
                     stopped,
                     report,
                     again,
+                    cut_short,
                 } => {
                     let (knot, style) = match status {
                         TaskStatus::Done => (span("░", s.base), s.base),
@@ -1235,15 +1312,24 @@ impl Tui {
                         _ => (span("✗", s.red), s.red),
                     };
                     let head = match stopped {
-                        true => format!("{title} · stopped"),
-                        false => format!("{title} · {status}"),
+                        true => format!("{title} · {}", self.lang.stand.stopped),
+                        false => format!("{title} · {}", status.said(self.lang)),
                     };
+                    let from = out.len();
                     self.block(&mut out, knot, &head, style.patch(s.bold), w, s);
+                    out[from].over = Some(*task);
                     if let Some(report) = report {
-                        self.written(&mut out, span("│", s.dim), report, s.base, w, s);
+                        self.written(
+                            &mut out,
+                            span("│", s.dim),
+                            report.is(self.lang),
+                            s.base,
+                            w,
+                            s,
+                        );
                     }
                     if *stopped {
-                        let line = "you stopped it; what it did until then stays";
+                        let line = self.lang.card.you_stopped;
                         out.push(Said::new(span("│", s.dim), span(line, s.dim)));
                     }
                     if let Some(changed) = self.changed.of(*task) {
@@ -1251,20 +1337,26 @@ impl Tui {
                         super::session::changed_brief(&mut out, changed, w, s);
                     }
                     if live.contains(&Choice::Again(*task)) && self.promises(*task) {
-                        self.block(&mut out, span("│", s.dim), PLANS, s.base, w, s);
+                        self.block(
+                            &mut out,
+                            span("│", s.dim),
+                            self.lang.card.plans,
+                            s.base,
+                            w,
+                            s,
+                        );
                     }
-                    let again = if *stopped {
-                        "Start it again"
-                    } else {
-                        "Try again"
-                    };
+                    let again = again_word(*stopped, *cut_short, self.lang);
                     let choices = [
                         (Choice::Again(*task), again),
-                        (Choice::TalkOver(*task), "Talk it over"),
-                        (Choice::Changes(*task), "Show changes"),
-                        (Choice::WhyWork(*task), "Why"),
+                        (Choice::TalkOver(*task), self.lang.act.talk_over),
+                        (Choice::Changes(*task), self.lang.act.show_changes),
+                        (Choice::WhyWork(*task), self.lang.act.why),
                     ];
-                    out.push(self.choices_among(&live, &choices, s));
+                    out.push(Said {
+                        over: Some(*task),
+                        ..self.choices_among(&live, &choices, s)
+                    });
                     out.push(bare(s));
                 }
                 What::Again(offer) => {
@@ -1272,49 +1364,78 @@ impl Tui {
                     out.push(bare(s));
                 }
             }
+            begins(&mut out, first, Spot::Line(line.id));
         }
         self.answers_told(&mut out, from, i64::MAX, w, s);
         aside(&mut out, i64::MAX);
-        if self.help_is_folded() {
-            out.push(self.choice_row(&[(Choice::AllHelp, "Every command, view and key")], s));
-            out.push(bare(s));
-        }
-        self.font_rows(&mut out, w, s);
-        if let Some(o) = back {
-            self.offer(&mut out, o, w, s);
-            out.push(bare(s));
-        }
-        if let Some(p) = self.change_shown() {
-            self.change_card(&mut out, p, w, s);
-        }
-        self.rule_cards(&mut out, w, s);
-        for t in self.left_elsewhere() {
-            if let Some(task) = self.snap.task(t) {
-                self.block(&mut out, span("◆", s.dim), &task.title, s.bold, w, s);
-                self.left(&mut out, t, w, s);
-                out.push(bare(s));
-            }
-        }
-        for (work, parts) in self.parts_cards() {
-            self.parts_card(&mut out, work, &parts, w, s);
-        }
-        for p in self.snap.open_petitions() {
-            self.question(&mut out, p, w, s);
-        }
-        self.held_card(&mut out, w, s);
-        self.unseen_card(&mut out, w, s);
-        self.ground_card(&mut out, w, s);
+        self.below(&mut out, back, w, s);
         self.wrapped.borrow_mut().sweep();
         out
     }
 
-    /// A Task Theseus offered: what it is, what it serves, and where it stands.
+    /// The cards that stand below the talk, whatever they are about.
+    fn below(&self, out: &mut Vec<Said>, back: Option<&Offer>, w: usize, s: Sty) {
+        let mut card = |kind: u8, id: i64, draw: &dyn Fn(&mut Vec<Said>)| {
+            let from = out.len();
+            draw(out);
+            begins(out, from, Spot::Below(kind, id));
+        };
+        if self.help_is_folded() {
+            card(0, 0, &|out| {
+                out.push(self.choice_row(&[(Choice::AllHelp, self.lang.act.all_help)], s));
+                out.push(bare(s));
+            });
+        }
+        card(1, 0, &|out| self.font_rows(out, w, s));
+        if let Some(o) = back {
+            card(2, o.task.0, &|out| {
+                self.offer(out, o, w, s);
+                out.push(bare(s));
+            });
+        }
+        if let Some(p) = self.change_shown() {
+            card(3, p.id.0, &|out| self.change_card(out, p, w, s));
+        }
+        card(4, 0, &|out| self.rule_cards(out, w, s));
+        for t in self.left_elsewhere() {
+            if let Some(task) = self.snap.task(t) {
+                card(5, t.0, &|out| {
+                    self.block(out, span("◆", s.dim), task.called(self.lang), s.bold, w, s);
+                    self.left(out, t, w, s);
+                    out.push(bare(s));
+                });
+            }
+        }
+        for (work, parts) in self.parts_cards() {
+            card(6, work.0, &|out| self.parts_card(out, work, &parts, w, s));
+        }
+        for p in self.snap.open_petitions() {
+            card(7, p.id.0, &|out| self.question(out, p, w, s));
+        }
+        card(8, 0, &|out| self.held_card(out, w, s));
+        card(9, 0, &|out| self.unseen_card(out, w, s));
+        card(10, 0, &|out| self.ground_card(out, w, s));
+    }
+
+    /// A Task Theseus offered: what it is, what it serves, and where it stands. Once it was
+    /// started it is one line.
     fn offer(&self, out: &mut Vec<Said>, o: &Offer, w: usize, s: Sty) {
+        if self.folds(o) {
+            return out.push(self.started(o, w, s));
+        }
+        self.offered(out, o, w, s);
+        // all of it is to be read before it folds
+        if let Some(last) = out.last_mut().filter(|_| self.whole.contains_key(&o.task)) {
+            last.card = Some((0, o.task.0));
+        }
+    }
+
+    fn offered(&self, out: &mut Vec<Said>, o: &Offer, w: usize, s: Sty) {
         if o.status == TaskStatus::Replaced {
             self.block(out, span("◇", s.dim), &o.title, s.dim, w, s);
             let line = match &o.replaced {
-                Some((_, true)) | None => "replaced by the card below".to_owned(),
-                Some((title, false)) => format!("replaced by “{title}”, in a later talk"),
+                Some((_, true)) | None => self.lang.card.replaced_below.to_owned(),
+                Some((title, false)) => self.lang.card.replaced_later(&title),
             };
             return self.block(out, span("│", s.dim), &line, s.dim, w, s);
         }
@@ -1326,72 +1447,71 @@ impl Tui {
         };
         self.block(out, knot, &o.title, s.bold, w, s);
         let goal = self.called_at(&o.serves, o.told_at.as_deref());
-        let mut about = format!("serves {goal}");
+        let mut about = self.lang.card.serves(&goal);
         if o.put_off {
-            about.push_str(" · you said not yet");
+            about.push_str(self.lang.card.put_off);
         }
         if o.by_order {
-            about.push_str(" · started by yolo");
+            about.push_str(self.lang.card.by_yolo);
         }
         out.push(Said::new(span("│", s.dim), span(fit(&about, w), s.dim)));
         if matches!(o.status, TaskStatus::Proposed | TaskStatus::Active) {
             self.agreed(out, &o.brief, w, s);
         }
         for line in &o.pictures {
-            self.block(out, span("│", s.dim), line, s.dim, w, s);
+            self.block(out, span("│", s.dim), line.is(self.lang), s.dim, w, s);
         }
         match o.status {
             TaskStatus::Proposed if o.follows.is_some() => {
                 let first = o.follows.as_deref().unwrap_or_default();
                 let after = self.after(o.task);
-                let after = after.unwrap_or_else(|| format!("after “{first}”"));
-                let line = format!("comes {after}");
+                let after = after.unwrap_or_else(|| self.lang.stand.after(&first));
+                let line = self.lang.card.comes(&after);
                 out.push(Said::new(span("│", s.dim), span(fit(&line, w), s.dim)));
             }
             TaskStatus::Proposed => {
                 if self.promises(o.task) {
-                    self.block(out, span("│", s.dim), PLANS, s.base, w, s);
+                    self.block(out, span("│", s.dim), self.lang.card.plans, s.base, w, s);
                 }
-                let mut choices = vec![(Choice::Start(o.task), "Start it")];
+                let mut choices = vec![(Choice::Start(o.task), self.lang.act.start_it)];
                 if !o.put_off {
-                    choices.push((Choice::Later(o.task), "Not yet"));
+                    choices.push((Choice::Later(o.task), self.lang.act.not_yet));
                 }
                 out.push(self.choice_row(&choices, s));
             }
             TaskStatus::Active => {
                 let steps = |lead: String| {
                     let n = o.steps;
-                    let steps = if n == 1 { "step" } else { "steps" };
-                    let planks = "█".repeat(n.min(24));
                     let now = if o.under_way { "▒" } else { "" };
+                    let planks = "█".repeat(n.min(24)) + now;
                     match (n, o.under_way) {
                         (0, false) => lead,
-                        (0, true) => format!("{lead} · first step {now}"),
-                        _ => format!("{lead} · {n} {steps} done {planks}{now}"),
+                        (0, true) => self.lang.card.first_step(&lead, &now),
+                        _ => self.lang.card.steps_done(&lead, n, &planks),
                     }
                 };
                 let line = match self.stands(o.task) {
                     Standing::Asks => {
-                        let line = span("waits for your answer", s.dim);
+                        let line = span(self.lang.card.waits_answer, s.dim);
                         out.push(Said::new(span("│", s.dim), line));
                         return out.push(self.under_way_row(o.task, s));
                     }
                     Standing::Works => {
                         out.push(Said::new(
                             span("│", s.dim),
-                            span(steps(format!("{} at work", self.oars())), s.base),
+                            span(steps(self.lang.card.at_work(&self.oars())), s.base),
                         ));
                         if let Some(who) = self.away(o.task) {
-                            let line = span(format!("{who} does it"), s.dim);
+                            let line = span(self.lang.card.who_does(&who), s.dim);
                             out.push(Said::new(span("│", s.dim), line));
                         }
                         return out.push(self.under_way_row(o.task, s));
                     }
-                    Standing::Stopping => "stopping…".to_owned(),
+                    Standing::Stopping => self.lang.work.stops.to_owned(),
                     Standing::Parts => {
                         // its end is told only with theirs, so what it said shows here
                         if let Some(said) = &o.said {
-                            self.written(out, span("│", s.dim), said, s.base, w, s);
+                            self.written(out, span("│", s.dim), said.is(self.lang), s.base, w, s);
                         }
                         let line = span(fit(&self.parts_so_far(o.task), w), s.dim);
                         out.push(Said::new(span("│", s.dim), line));
@@ -1401,27 +1521,72 @@ impl Tui {
                         }
                         return;
                     }
-                    Standing::Starting => "setting out".to_owned(),
+                    Standing::Starting => self.lang.stand.setting_out.to_owned(),
                     Standing::Left => return self.left(out, o.task, w, s),
                 };
                 out.push(Said::new(span("│", s.dim), span(line, s.dim)));
             }
             TaskStatus::Failed | TaskStatus::Blocked if self.snap.stopped(o.task) => {
-                out.push(Said::new(span("│", s.dim), span("stopped", s.dim)));
+                out.push(Said::new(
+                    span("│", s.dim),
+                    span(self.lang.stand.stopped, s.dim),
+                ));
             }
             status => out.push(Said::new(
                 span("│", s.dim),
-                span(format!("{status} · its report is below"), s.dim),
+                span(self.lang.card.report_below(&status.said(self.lang)), s.dim),
             )),
         }
     }
 
-    /// What its crew is told besides the title: the sovereign's words, and apart from them what
+    /// What a crew is told besides a title: the sovereign's words, and apart from them what
     /// Theseus added (Briefing.tla `AgreedIsTold`).
     pub(super) fn agreed(&self, out: &mut Vec<Said>, brief: &Brief, w: usize, s: Sty) {
-        for line in agreed_lines(brief) {
-            self.block(out, span("│", s.dim), &line, s.base, w, s);
+        let said = brief.said.iter().map(|q| match q.pasted {
+            true => self.lang.card.said_pasted(&q.words),
+            false => format!("“{}”", q.words),
+        });
+        self.told(out, self.lang.card.said, ("", said), w, s);
+        let added = brief.added.iter().cloned();
+        self.told(out, self.lang.card.added, ("• ", added), w, s);
+    }
+
+    /// Lines of a brief from one source: its name once, dim, and each line below it on `mark`,
+    /// its further rows under its first letter. A bare row parts them from what is above and below.
+    pub(super) fn told(
+        &self,
+        out: &mut Vec<Said>,
+        who: &str,
+        (mark, lines): (&'static str, impl Iterator<Item = String>),
+        w: usize,
+        s: Sty,
+    ) {
+        // under an opening quote there is one column, as wide as it is
+        let hang = width(mark).max(1);
+        let mut lines = lines.peekable();
+        if lines.peek().is_none() {
+            return;
         }
+        if !out.last().is_some_and(Said::is_bare) {
+            out.push(bare(s));
+        }
+        self.block(out, span("│", s.dim), who, s.dim, w, s);
+        while let Some(line) = lines.next() {
+            let rows = (self.wrapped.borrow_mut()).rows(&line, w.saturating_sub(hang).max(1));
+            for (i, row) in rows.iter().enumerate() {
+                let lead = match i {
+                    0 => mark.to_owned(),
+                    _ => " ".repeat(hang),
+                };
+                let row = vec![span(lead, s.dim), span(row.clone(), s.base)];
+                out.push(Said::new(span("│", s.dim), row));
+            }
+            // long ones in a row would read as one
+            if rows.len() > 1 && lines.peek().is_some() {
+                out.push(bare(s));
+            }
+        }
+        out.push(bare(s));
     }
 
     /// What starting `parts` starts, a line each and the last ones in one.
@@ -1433,15 +1598,15 @@ impl Tui {
             if part.serves != task.serves {
                 let goal = self.bundle.read(&part.serves);
                 let goal = goal.map_or(part.serves.as_str(), why::title);
-                line.push_str(&format!(" · for another goal: {goal}"));
+                line.push_str(&self.lang.card.other_goal(&goal));
             }
             if let Some(how) = self.undone_how(part.id) {
-                line.push_str(&format!(" · {how}, starts again"));
+                line.push_str(&self.lang.card.starts_again(&how));
             } else if let Some(bar) = parts.iter().find(|p| p.task == part.id)
                 && let Some(bar) = bar.barred
                 && let (Some(bar), Some(how)) = (self.snap.task(bar), self.undone_how(bar))
             {
-                line.push_str(&format!(" · after “{}”, which {how}", bar.title));
+                line.push_str(&self.lang.card.after(&bar.title, &how));
             }
             line
         });
@@ -1460,8 +1625,8 @@ impl Tui {
             return;
         };
         let head = match parts.len() {
-            1 => format!("“{}” was split up, and one part waits for you", task.title),
-            n => format!("“{}” was split up, and {n} parts wait for you", task.title),
+            1 => self.lang.card.one_part(&task.title),
+            n => self.lang.card.more_parts(&task.title, &n),
         };
         self.block(out, span("◇", s.red), &head, s.bold, w, s);
         for name in self.part_names(task, parts) {
@@ -1469,8 +1634,8 @@ impl Tui {
         }
         let start = self.start_parts_word(parts);
         let mut choices = vec![
-            (Choice::ShowParts(work), "Show its parts"),
-            (Choice::Stop(work), "Stop it"),
+            (Choice::ShowParts(work), self.lang.act.show_parts),
+            (Choice::Stop(work), self.lang.act.stop_it),
         ];
         if let Some(start) = &start {
             choices.insert(0, (Choice::Parts(work), start.as_str()));
@@ -1487,9 +1652,9 @@ impl Tui {
 
     fn under_way_row(&self, task: TaskId, s: Sty) -> Said {
         let word = |c: Choice| match c {
-            Choice::Continue(_) => (c, "Continue"),
-            Choice::ShowParts(_) => (c, "Show its parts"),
-            _ => (c, "Stop it"),
+            Choice::Continue(_) => (c, self.lang.act.continue_it),
+            Choice::ShowParts(_) => (c, self.lang.act.show_parts),
+            _ => (c, self.lang.act.stop_it),
         };
         let choices: Vec<_> = self.under_way(task).into_iter().map(word).collect();
         self.choice_row(&choices, s)
@@ -1508,7 +1673,7 @@ impl Tui {
         for (choice, word) in choices {
             if !live.contains(choice) {
                 if let Choice::Start(task) = choice {
-                    spans.push(span(format!("/start {task} starts it"), s.dim));
+                    spans.push(span(self.lang.card.start_line(&task), s.dim));
                     spans.push(span("  ", s.base));
                     apart.push(false);
                 }
@@ -1567,30 +1732,42 @@ impl Tui {
         out
     }
 
-    /// The box: a heavy frame, a title that says what it is for, and what is typed. `joined`:
-    /// a thread comes down into its corner. Returns the cursor.
+    /// The box, on the last rows of `area`, and the question before yolo above it: a heavy frame,
+    /// a title that says what it is for, and what is typed. `joined`: a thread comes down into its
+    /// corner. Returns the cursor.
     pub(super) fn talk_box(&self, buf: &mut Buffer, area: Rect, joined: bool, s: Sty) -> Position {
         let c = &self.console;
+        let line = self.box_line();
+        let bh = rows_in(&line.text, line.cursor, area.width) + 2;
+        let area = Rect {
+            y: area.y + area.height.saturating_sub(bh),
+            height: bh.min(area.height),
+            ..area
+        };
         let asked = |p| {
-            let question = self.snap.petition(p).map_or("", |p| p.question.as_str());
+            let question = self
+                .snap
+                .petition(p)
+                .map_or("", |p| p.question.is(self.lang));
             md::flat(question)
         };
         let (title, frame) = match c.prompt {
-            Prompt::Say => (" Talk to Theseus ".to_owned(), s.bold),
+            Prompt::Say => (self.lang.input.say.to_owned(), s.bold),
             Prompt::About(task) => {
-                let title = self.snap.task(task).map_or("", |t| t.title.as_str());
+                let title = (self.snap.task(task)).map_or("", |t| t.called(self.lang));
                 let room = usize::from(area.width).saturating_sub(4);
                 (self.crew_title(task, &md::flat(title), room), s.bold)
             }
-            Prompt::Discuss(p) => (format!(" Talk it over: {} ", asked(p)), s.bold),
-            Prompt::Answer(p) => (format!(" ⚑ Your answer to: {} ", asked(p)), s.red),
-            Prompt::DiscussChange(p) => {
-                (format!(" Talk it over: {} ", self.change_name(p)), s.bold)
-            }
-            Prompt::Reject(p) => (format!(" ⚑ Why not: {} ", self.change_name(p)), s.red),
+            Prompt::Discuss(p) => (self.lang.input.discuss(&asked(p)), s.bold),
+            Prompt::Answer(p) => (self.lang.input.answer(&asked(p)), s.red),
+            Prompt::DiscussChange(p) => (self.lang.input.discuss(&self.change_name(p)), s.bold),
+            Prompt::Reject(p) => (self.lang.input.why_not(&self.change_name(p)), s.red),
             Prompt::Change(line) => {
-                let asked = self.first_goal.as_ref().map(|f| f.g.question(line));
-                let asked = asked.unwrap_or_else(|| line.question());
+                let asked = self
+                    .first_goal
+                    .as_ref()
+                    .map(|f| f.g.question(line, self.lang));
+                let asked = asked.unwrap_or_else(|| line.question(self.lang));
                 (format!(" {asked} "), s.bold)
             }
             Prompt::Correct(e) => {
@@ -1599,7 +1776,7 @@ impl Tui {
                     .iter()
                     .find(|x| x.id == e)
                     .map_or_else(|| e.to_string(), crate::reader::Entry::time);
-                (format!(" Correct the entry of {when} "), s.red)
+                (self.lang.input.correct(&when), s.red)
             }
         };
         let mode = self.bridge.mode();
@@ -1612,41 +1789,38 @@ impl Tui {
         };
         let mut hint = match c.prompt {
             Prompt::Say if self.keeps_nothing() => {
-                let why = self.ground.now.as_ref().map_or("", Trouble::brief);
-                format!("Nothing is kept now: {why}")
+                let why = self.ground.now.as_ref().map_or("", |t| t.brief(self.lang));
+                self.lang.input.not_kept(&why)
             }
-            Prompt::Say if self.at_home() => "Type here".to_owned(),
+            Prompt::Say if self.at_home() => self.lang.input.type_here.to_owned(),
             Prompt::Say if self.first_goal_hint().is_some() => {
                 self.first_goal_hint().unwrap_or_default().to_owned()
             }
             Prompt::Say if self.first_goal.is_none() && self.is_blank() && !self.talks() => {
-                "Type your first goal".to_owned()
+                self.lang.input.first_goal.to_owned()
             }
             Prompt::Say if self.unread().is_some() && self.blocked().is_some() => {
-                "I can't read models.toml · /models says why".to_owned()
+                self.lang.input.unread.to_owned()
             }
             Prompt::Say if self.blocked().is_some() => {
                 let how = match self.view {
                     View::Chat => "Enter",
                     _ => "/models",
                 };
-                format!("No model · {how} connects one")
+                self.lang.input.no_model(&how)
             }
-            Prompt::Say if area.width < 48 => "Type, or / for commands".to_owned(),
-            Prompt::Say => "Type a message, or / for commands".to_owned(),
-            Prompt::About(_) => "Ask about it, or say what should be different".to_owned(),
-            Prompt::Discuss(_) | Prompt::DiscussChange(_) => {
-                "Ask about it, or say what you think".to_owned()
-            }
-            Prompt::Answer(_) => "Type your answer".to_owned(),
-            Prompt::Reject(_) => "What is wrong with it?".to_owned(),
-            Prompt::Change(_) => "Type the new wording".to_owned(),
-            Prompt::Correct(_) => "What should it say?".to_owned(),
+            Prompt::Say if area.width < 48 => self.lang.input.short.to_owned(),
+            Prompt::Say => self.lang.input.usual.to_owned(),
+            Prompt::About(_) => self.lang.input.about_work.to_owned(),
+            Prompt::Discuss(_) | Prompt::DiscussChange(_) => self.lang.input.about_it.to_owned(),
+            Prompt::Answer(_) => self.lang.input.type_answer.to_owned(),
+            Prompt::Reject(_) => self.lang.input.what_wrong.to_owned(),
+            Prompt::Change(_) => self.lang.input.new_words.to_owned(),
+            Prompt::Correct(_) => self.lang.input.should_say.to_owned(),
         };
         let aside = self.drafts.keys().filter(|p| **p != Prompt::Say).count();
         if aside > 0 && c.prompt == Prompt::Say {
-            let what = if aside == 1 { "draft" } else { "drafts" };
-            hint.push_str(&format!(" · {aside} {what} set aside"));
+            hint.push_str(&self.lang.input.drafts(aside));
         }
         let act = self.at_home() || !c.prompt.is_open();
         let field = Field {
@@ -1661,6 +1835,7 @@ impl Tui {
         };
         let at = self.field(buf, area, &field, s);
         self.command_list(buf, area, s);
+        self.ask_before_yolo_at(buf, area, s);
         at
     }
 
@@ -1669,8 +1844,8 @@ impl Tui {
         self.bridge.mode().map_or(0, |m| m.as_str().len() + 3)
     }
 
-    /// The mode on the lower edge of the box: its name always, and where there is room what it
-    /// means and the key that changes it.
+    /// The mode on the lower edge of the box: its name always, and where there is room that the
+    /// shield is up, what the mode means and the key that changes it.
     fn mode_line(&self, buf: &mut Buffer, (x, y): (u16, u16), room: usize, dim: Style) {
         let Some(m) = self.bridge.mode() else {
             return;
@@ -1679,7 +1854,12 @@ impl Tui {
         let name = format!(" {m} ");
         buf.set_stringn(x, y, &name, room, look);
         let mut used = width(&name);
-        for more in [format!("· {} ", mode::word(m)), "· Shift+Tab ".to_owned()] {
+        let shield = (self.bridge.shield()).then(|| format!("· {} ", self.lang.shield.marker));
+        let means = [
+            format!("· {} ", mode::word(m, self.lang)),
+            "· Shift+Tab ".to_owned(),
+        ];
+        for more in shield.into_iter().chain(means) {
             if used + width(&more) > room {
                 break;
             }
@@ -1810,13 +1990,13 @@ impl Tui {
             let down = (0..list.len()).rev().take_while(|i| !seen(*i)).count();
             let mut more = Vec::new();
             if up > 0 {
-                more.push(format!("↑ {up} more"));
+                more.push(self.lang.input.up(&up));
             }
             if down > 0 {
-                more.push(format!("↓ {down} more"));
+                more.push(self.lang.input.down(&down));
             }
             if unlisted > 0 {
-                more.push(format!("type a letter to find {unlisted} more"));
+                more.push(self.lang.input.to_find(&unlisted));
             }
             let line = cell(&format!("  {}", more.join("   ")), w);
             buf.set_string(below.x, below.y - 1, line, s.dim.bg(bg));
@@ -1826,7 +2006,11 @@ impl Tui {
 
 #[cfg(test)]
 mod tests {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
     use super::*;
+    use crate::underway::tests::Ship;
 
     #[test]
     fn in_tmux_a_picture_takes_the_cursor_along() {
@@ -1897,6 +2081,44 @@ mod tests {
         let (rows, at) = typed(&long, 50, 5);
         assert_eq!((rows.len(), at), (BOX_ROWS, (BOX_ROWS - 1, 0)));
         assert_eq!(typed(&long, 0, 5).1, (0, 0));
+    }
+
+    #[test]
+    fn a_row_is_found_again_by_what_it_is_a_row_of() {
+        let line = |n| Spot::Line(n);
+        let was = [(line(1), 0), (line(2), 6), (line(3), 9), (line(4), 12)];
+        // the first is four rows shorter
+        let now = [(line(1), 0), (line(2), 2), (line(3), 5), (line(4), 8)];
+        assert_eq!([6, 7, 13].map(|row| moved(&was, &now, 12, row)), [2, 3, 9]);
+        // whoever read what became shorter stays there
+        assert_eq!(moved(&was, &now, 12, 5), 1);
+        // and what followed takes the place of what is gone
+        let now = [(line(1), 0), (line(4), 6)];
+        assert_eq!(moved(&was, &now, 10, 7), 6);
+        assert_eq!(moved(&[], &now, 10, 7), 7, "nothing was drawn yet");
+        let greeted = [(line(1), 3)];
+        assert_eq!([0, 2].map(|row| moved(&greeted, &greeted, 9, row)), [0, 2]);
+    }
+
+    #[test]
+    fn a_talk_that_grows_above_while_a_page_goes_by_is_drawn() {
+        let ship = Ship::new();
+        for n in 0..9 {
+            ship.l.say(ship.talk, &format!("Word {n}"), None).unwrap();
+        }
+        let mut tui = ship.bridge();
+        tui.motion = true;
+        let mut term = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        let mut draw = |tui: &mut Tui| {
+            term.draw(|f| tui.render(f)).unwrap();
+        };
+        draw(&mut tui);
+        // a page up, and what is on top there stands further down by now
+        tui.chat.top = Some(1);
+        let last = tui.chat.spots.last().unwrap().0;
+        tui.chat.spots = vec![(last, 0)];
+        draw(&mut tui);
+        assert!(tui.chat.seen + tui.chat.height <= tui.chat.rows);
     }
 
     #[test]

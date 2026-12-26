@@ -11,16 +11,19 @@
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use theseus_lang::Lang;
 
 use crate::app::{Choice, DeckKey, Listed, Prompt, Tui, View};
 
 /// Nobody answers to something new on the screen sooner than this.
-const REACTS: Duration = Duration::from_millis(250);
+pub(crate) const REACTS: Duration = Duration::from_millis(250);
 
 /// What the keys that decide something would do.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Aim {
     view: View,
+    /// What the buttons are written in.
+    lang: Lang,
     pages: usize,
     prompt: Prompt,
     /// The step of `/models`, and the row under its cursor.
@@ -47,7 +50,7 @@ impl Aim {
             )*};
         }
         each!(
-            view, pages, prompt, connect, row, pick, goal, choices, arrow, about
+            view, lang, pages, prompt, connect, row, pick, goal, choices, arrow, about
         );
     }
 }
@@ -92,6 +95,7 @@ impl Tui {
         let goal = first_goal.map(|f| format!("{:?} {:?} {:?}", f.g.stage, f.g.asking(), f.pick));
         Aim {
             view: self.view,
+            lang: self.lang,
             pages: self.pages_open(),
             prompt: self.console.prompt,
             connect: self.connect.is_open().then(|| {
@@ -183,6 +187,7 @@ impl Tui {
 
     /// The last frame drawn is with the terminal.
     pub(crate) fn aim_shown(&mut self) {
+        self.before_yolo_shown();
         if let Some(t) = self.turned.as_mut().filter(|t| t.drawn) {
             t.shown.get_or_insert_with(Instant::now);
         }
@@ -196,13 +201,18 @@ impl Tui {
             return true;
         }
         self.chat.went_on = None;
+        if k.code == KeyCode::Enter && self.too_soon_for_yolo(at) {
+            return true;
+        }
         let known = |t: &Turned| t.shown.is_some_and(|shown| at >= shown + REACTS);
         if self.turned.as_ref().is_some_and(known) {
             self.turned = None;
         }
         if let Some(t) = &self.turned {
             let (from, now) = (t.from.clone(), self.aim());
-            if k.code == KeyCode::Enter && !self.enter_hits(&from, &now) {
+            // the question before yolo has an Enter of its own
+            let theirs = self.before_yolo.asking.is_none();
+            if k.code == KeyCode::Enter && theirs && !self.enter_hits(&from, &now) {
                 return self.missed();
             }
         }
@@ -226,14 +236,14 @@ impl Tui {
             (&a.connect, a.prompt, &a.goal) == (&b.connect, b.prompt, &b.goal)
                 // with words in the box Enter sends them, whatever else is on the screen
                 && (self.typing()
-                    || (a.view, a.pages, a.row, a.pick, &a.about)
-                        == (b.view, b.pages, b.row, b.pick, &b.about))
+                    || (a.view, a.lang, a.pages, a.row, a.pick, &a.about)
+                        == (b.view, b.lang, b.pages, b.row, b.pick, &b.about))
         };
         same(from, now)
     }
 
     pub(crate) fn missed(&mut self) -> bool {
-        self.notice = Some(("that changed just now · press it again".into(), false));
+        self.notice = Some((self.lang.note.changed_now.into(), false));
         self.touch();
         true
     }
@@ -241,15 +251,15 @@ impl Tui {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use serde_json::json;
     use theseus_ledger::{
-        Attempt, EntryId, EntryKind, Ledger, NewExecution, NewRun, NewTask, Origin, PetitionId,
-        PlankSet, Status, TaskId, TaskStatus,
+        Attempt, EntryId, EntryKind, Ledger, Mode, NewExecution, NewRun, NewTask, Origin,
+        PetitionId, PlankSet, Status, TaskId, TaskStatus,
     };
 
     use super::*;
@@ -257,22 +267,29 @@ mod tests {
 
     /// Notes what was started, and what was said.
     #[derive(Clone, Default)]
-    struct Heard(Rc<RefCell<Vec<String>>>);
+    struct Heard(Rc<RefCell<Vec<String>>>, Rc<Cell<Option<Mode>>>);
 
     impl Bridge for Heard {
         fn submit(&mut self, line: &str) -> Reply {
             self.0.borrow_mut().push(line.to_owned());
-            Ok(String::new())
+            Ok("".into())
         }
         fn decide(&mut self, offer: TaskId, start: bool, _: bool) -> Reply {
             self.0.borrow_mut().push(format!("{start} {offer}"));
-            Ok(String::new())
+            Ok("".into())
         }
         fn answer_petition(&mut self, _: PetitionId, _: &str) -> Reply {
-            Ok(String::new())
+            Ok("".into())
         }
         fn request_correction(&mut self, _: EntryId, _: &str) -> Reply {
-            Ok(String::new())
+            Ok("".into())
+        }
+        fn mode(&self) -> Option<Mode> {
+            self.1.get()
+        }
+        fn set_mode(&mut self, mode: Mode, _: &str) -> Reply {
+            self.1.set(Some(mode));
+            Ok(mode.to_string().into())
         }
     }
 
@@ -295,6 +312,7 @@ mod tests {
             let world = concat!(env!("CARGO_MANIFEST_DIR"), "/../../world");
             let mut opts = TuiOptions::new(&db, world, Box::new(heard.clone()));
             opts.motion = false;
+            opts.language = theseus_lang::Setting::Auto;
             Ship {
                 l,
                 talk,
@@ -386,6 +404,39 @@ mod tests {
         let read = Instant::now() + ms(1000);
         s.press(KeyCode::Enter, read);
         assert_eq!(s.heard(), [format!("true {new}")]);
+    }
+
+    /// Enter counts only for words that were on the screen, and with another language there are
+    /// others on every button.
+    #[test]
+    fn a_change_of_language_takes_the_cursor_off_what_was_picked() {
+        let mut s = Ship::new();
+        let ship = s.offers("Sell the ship");
+        s.hears();
+        let read = Instant::now() + ms(1000);
+        s.press(KeyCode::Null, read);
+        s.press(KeyCode::Right, read);
+        assert_eq!(s.tui.picked_here(), Some(Choice::Start(ship)));
+        s.shows();
+        assert!(s.term.backend().to_string().contains(Lang::En.act.start_it));
+
+        // somewhere else they write to Theseus in Korean
+        s.tui
+            .outside(|tui| tui.hear_writing("먼저 돛을 고쳐 주세요"));
+        s.shows();
+        let shown = s.term.backend().to_string();
+        assert!(shown.contains(Lang::Ko.act.start_it), "{shown}");
+        assert!(!shown.contains(Lang::En.act.start_it), "{shown}");
+        assert_eq!(s.tui.picked_here(), None);
+        s.press(KeyCode::Enter, Instant::now());
+        assert_eq!(s.heard(), [""; 0]);
+
+        // read and picked again, it is meant
+        let read = Instant::now() + ms(2000);
+        s.press(KeyCode::Null, read);
+        s.press(KeyCode::Right, read);
+        s.press(KeyCode::Enter, read);
+        assert_eq!(s.heard(), [format!("true {ship}")]);
     }
 
     #[test]
@@ -509,5 +560,65 @@ mod tests {
         s.shows();
         s.press(KeyCode::Enter, long);
         assert_eq!(s.heard().len(), 1);
+    }
+
+    #[test]
+    fn an_enter_pressed_before_the_question_was_read_does_not_enter_yolo() {
+        let mut s = Ship::new();
+        s.heard.1.set(Some(Mode::Auto));
+        s.shows();
+        let mode = |s: &Ship| s.heard.1.get().unwrap();
+        // typed ahead: the question is in no frame yet, however late it is
+        let long = Instant::now() + ms(60_000);
+        for key in [KeyCode::BackTab, KeyCode::Right, KeyCode::Enter] {
+            s.press(key, long);
+        }
+        assert_eq!(mode(&s), Mode::Auto);
+        // it came a moment ago
+        s.shows();
+        s.press(KeyCode::Enter, Instant::now() + ms(20));
+        assert_eq!(mode(&s), Mode::Auto);
+        let said = s.tui.notice.clone().expect("it says why nothing happened");
+        assert!(said.0.contains("changed just now"), "{}", said.0);
+        // the question is still there, and now it was read
+        s.press(KeyCode::Enter, Instant::now() + ms(1000));
+        assert_eq!(mode(&s), Mode::Yolo);
+    }
+
+    #[test]
+    fn a_second_enter_on_the_question_sends_no_draft() {
+        for lit in [KeyCode::Left, KeyCode::Right] {
+            let mut s = Ship::new();
+            s.heard.1.set(Some(Mode::Auto));
+            s.shows();
+            for c in "a draft".chars() {
+                s.press(KeyCode::Char(c), Instant::now());
+            }
+            s.press(KeyCode::BackTab, Instant::now());
+            s.press(lit, Instant::now());
+            s.shows();
+            s.press(KeyCode::Enter, Instant::now() + ms(1000));
+            assert!(s.tui.before_yolo.asking.is_none());
+            s.shows();
+            s.press(KeyCode::Enter, Instant::now() + ms(20));
+            assert_eq!(s.heard(), [""; 0]);
+            s.press(KeyCode::Enter, Instant::now() + ms(1000));
+            assert_eq!(s.heard(), ["a draft"]);
+        }
+    }
+
+    #[test]
+    fn a_card_that_comes_while_the_question_stands_does_not_get_its_enter() {
+        let mut s = Ship::new();
+        s.heard.1.set(Some(Mode::Auto));
+        s.shows();
+        s.press(KeyCode::BackTab, Instant::now());
+        s.press(KeyCode::Right, Instant::now());
+        s.shows();
+        s.offers("Sell the ship");
+        s.hears();
+        s.press(KeyCode::Enter, Instant::now() + ms(1000));
+        assert_eq!(s.heard(), [""; 0]);
+        assert_eq!(s.heard.1.get(), Some(Mode::Yolo));
     }
 }

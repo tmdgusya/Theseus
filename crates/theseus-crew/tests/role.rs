@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use theseus_crew::{Crew, DEFAULT_ROLE, Rule, UNIVERSAL, rollup};
+use theseus_crew::{CREWS, Crew, DEFAULT_ROLE, Rule, UNIVERSAL, VOICE, rollup};
 use theseus_host::canon::Bundle;
 use theseus_host::ledger::{Task, TaskId, TaskStatus};
 
@@ -65,6 +65,10 @@ fn the_builtin_crew_has_every_role_with_least_privilege_grants() {
         for f in UNIVERSAL {
             assert!(functions.contains(&f), "{} lacks {f}", role.name);
         }
+        // the voice is in the talk itself
+        for f in CREWS {
+            assert_eq!(functions.contains(&f), role.name != VOICE, "{}", role.name);
+        }
         assert!(!role.prompt.is_empty() && !role.model.is_empty());
     }
     // Who plans or builds may ask the sovereign; the others report what they could not settle.
@@ -120,9 +124,10 @@ fn a_world_doc_overrides_what_it_sets_and_can_add_a_role() {
     );
     let cook = crew.role("cook").unwrap();
     assert_eq!(cook.title, "Cook");
-    assert_eq!(cook.turns, 30);
+    assert_eq!(cook.turns, None, "no limit unless its page sets one");
     let mut expected = vec!["fs.read"];
     expected.extend(UNIVERSAL);
+    expected.extend(CREWS);
     let mut got = cook.grant.functions();
     got.sort_unstable();
     expected.sort_unstable();
@@ -141,16 +146,14 @@ fn a_role_doc_that_is_wrong_is_left_out_and_named() {
         // every role it had is as it was
         assert!(crew.roles().eq(Crew::builtin().roles()));
         assert_eq!(crew.problems().len(), 1);
-        crew.problems()[0].0.clone()
+        assert_eq!(crew.problems()[0].0, rel);
+        crew.problems()[0].1.en().to_owned()
     };
     let e = refused(
         "crew/scout.md",
         "---\ntype: Crew Role\ntheseus:\n  role:\n    grant: [fs.read, fs.shred]\n---\n",
     );
-    assert!(
-        e.contains("crew/scout.md") && e.contains("`fs.shred`"),
-        "{e}"
-    );
+    assert!(e.contains("`fs.shred`"), "{e}");
     let e = refused(
         "crew/scout.md",
         "---\ntype: Crew Role\ntheseus:\n  role:\n    modle: deep\n---\n",
@@ -224,7 +227,7 @@ fn a_conversation_is_never_granted_work() {
         let doc = format!("---\ntype: Crew Role\ntheseus:\n  role:\n    grant: {grant}\n---\n");
         let (_dir, bundle) = world(&[("crew/theseus.md", &doc)]);
         let crew = Crew::load(Some(&bundle));
-        let e = &crew.problems()[0].0;
+        let e = crew.problems()[0].1.en();
         assert!(e.contains("a conversation does no work"), "{e}");
     }
 }
@@ -239,8 +242,8 @@ fn only_the_one_who_talks_offers_what_the_bridge_can_do() {
     }
     let doc = "---\ntype: Crew Role\ntheseus:\n  role:\n    grant: [fs.read, bridge.offer]\n---\n";
     let (_dir, bundle) = world(&[("crew/scout.md", doc)]);
-    let e = Crew::load(Some(&bundle)).problems()[0].0.clone();
-    assert!(e.contains("only theseus talks with the sovereign"), "{e}");
+    let e = Crew::load(Some(&bundle)).problems()[0].1.en().to_owned();
+    assert!(e.contains("only theseus talks with you"), "{e}");
     // `all` is all the work there is, and this is not work
     let doc = doc.replace("[fs.read, bridge.offer]", "all");
     let (_dir, bundle) = world(&[("crew/scout.md", &doc)]);

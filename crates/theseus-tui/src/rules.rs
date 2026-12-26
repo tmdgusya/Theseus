@@ -3,6 +3,7 @@
 //! they pick.
 
 use theseus_genesis::{Full, HeldRule, Loose, Rules, Stands};
+use theseus_lang::Lang;
 use theseus_ledger::{ProposalId, RulePick, RuleWords, Seen, content_hash};
 
 use crate::app::{Choice, Tui};
@@ -90,37 +91,42 @@ pub(crate) enum OnPage {
 
 /// The buttons of the card about one rule whose page was changed. `fits`: there is room for the
 /// words the page has now.
-pub(crate) fn choices_of(rule: &HeldRule, fits: bool) -> Vec<(Choice, &'static str)> {
-    let picks: &[(OnPage, &str)] = match &rule.page {
-        Stands::Otherwise(Some(_)) => &[
-            (OnPage::Restore, "Put mine back"),
-            (OnPage::Hold, "Take the new words"),
-            (OnPage::Leave, "Leave the page"),
+pub(crate) fn choices_of(rule: &HeldRule, fits: bool, lang: Lang) -> Vec<(Choice, &'static str)> {
+    let t = &lang.rules;
+    let picks = match &rule.page {
+        Stands::Otherwise(Some(_)) => [
+            (OnPage::Restore, t.mine_back),
+            (OnPage::Hold, t.take_new),
+            (OnPage::Leave, t.leave_page),
         ],
-        _ => &[
-            (OnPage::Restore, "Put it back"),
-            (OnPage::Drop, "Drop the rule"),
-            (OnPage::Leave, "Leave the page"),
+        _ => [
+            (OnPage::Restore, t.put_back),
+            (OnPage::Drop, t.drop),
+            (OnPage::Leave, t.leave_page),
         ],
     };
     let shown = Shown::rule(rule);
-    (picks.iter())
+    (picks.into_iter())
         .filter(|(pick, _)| fits || *pick != OnPage::Hold)
-        .map(|(pick, word)| (Choice::Rule(shown, *pick), *word))
+        .map(|(pick, word)| (Choice::Rule(shown, pick), word))
         .collect()
 }
 
 /// The one that changes nothing stands first: the arrows go there, and somebody else wrote these.
 /// `fit`: how many of them there is room for.
-pub(crate) fn choices_about(loose: &[Loose], fit: usize) -> Vec<(Choice, &'static str)> {
+pub(crate) fn choices_about(
+    loose: &[Loose],
+    fit: usize,
+    lang: Lang,
+) -> Vec<(Choice, &'static str)> {
     let shown = Shown::loose(loose);
     let hold = match fit {
         0 => None,
-        n if n < loose.len() => Some("Hold work to what fits"),
-        _ => Some("Hold work to it"),
+        n if n < loose.len() => Some(lang.rules.hold_fitting),
+        _ => Some(lang.rules.hold),
     };
     let hold = hold.map(|word| (Choice::Rule(shown, OnPage::Hold), word));
-    [(Choice::Rule(shown, OnPage::Leave), "Leave it out")]
+    [(Choice::Rule(shown, OnPage::Leave), lang.rules.leave_out)]
         .into_iter()
         .chain(hold)
         .collect()
@@ -154,10 +160,10 @@ impl Tui {
         let mut out = Vec::new();
         if !self.kept.loose.is_empty() {
             let fit = self.room_for_loose().iter().filter(|r| r.is_ok()).count();
-            out.extend(choices_about(&self.kept.loose, fit));
+            out.extend(choices_about(&self.kept.loose, fit, self.lang));
         }
         for rule in &self.kept.otherwise {
-            out.extend(choices_of(rule, self.room_for(rule).is_ok()));
+            out.extend(choices_of(rule, self.room_for(rule).is_ok(), self.lang));
         }
         out.into_iter().map(|(c, _)| c).collect()
     }
@@ -266,20 +272,20 @@ mod tests {
 
     impl Bridge for Picks {
         fn submit(&mut self, _: &str) -> Reply {
-            Ok(String::new())
+            Ok("".into())
         }
         fn decide(&mut self, _: TaskId, _: bool, _: bool) -> Reply {
-            Ok(String::new())
+            Ok("".into())
         }
         fn answer_petition(&mut self, _: PetitionId, _: &str) -> Reply {
-            Ok(String::new())
+            Ok("".into())
         }
         fn request_correction(&mut self, _: EntryId, _: &str) -> Reply {
-            Ok(String::new())
+            Ok("".into())
         }
         fn settle_rules(&mut self, picks: &[(Seen, RulePick)]) -> Reply {
             self.0.borrow_mut().extend_from_slice(picks);
-            Ok(String::new())
+            Ok("".into())
         }
     }
 

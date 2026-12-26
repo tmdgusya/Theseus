@@ -34,6 +34,13 @@ jobs:
         run: echo "TLA2TOOLS=$(scripts/fetch-tla.sh "$RUNNER_TEMP/tla")" >> "$GITHUB_ENV"
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # Ubuntu keeps programs without a profile from making user namespaces, which bwrap needs.
+      - name: Let the tests of the shield run
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          echo "THESEUS_NEEDS_SHIELD=1" >> "$GITHUB_ENV"
       - run: cargo test --workspace
 
   specs:

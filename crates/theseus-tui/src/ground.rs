@@ -4,6 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
+use theseus_lang::{Lang, Phrase};
+
 use crate::app::{Prompt, Tui};
 use crate::entry::is_command;
 
@@ -20,7 +22,7 @@ pub enum Trouble {
     /// Another program has the records and does not let go of them.
     Held {
         file: PathBuf,
-        by: Option<String>,
+        by: Option<Phrase>,
     },
     /// The folder with git's records is not there any more.
     GitGone(PathBuf),
@@ -42,76 +44,59 @@ impl Trouble {
         )
     }
 
-    pub(crate) fn brief(&self) -> &'static str {
+    pub(crate) fn brief(&self, lang: Lang) -> &'static str {
         match self {
-            Trouble::Folder(_) => "the project's folder is gone",
-            Trouble::Records(_) => "my records are gone",
-            Trouble::ReadOnly(_) => "I may not write here",
-            Trouble::Full(_) => "the disk is full",
-            Trouble::Held { .. } => "my records are in use elsewhere",
-            Trouble::GitGone(_) => "git's records are gone",
-            Trouble::GitHeld(_) => "git is locked",
+            Trouble::Folder(_) => lang.ground.folder,
+            Trouble::Records(_) => lang.ground.records,
+            Trouble::ReadOnly(_) => lang.ground.read_only,
+            Trouble::Full(_) => lang.ground.full,
+            Trouble::Held { .. } => lang.ground.held,
+            Trouble::GitGone(_) => lang.ground.git_gone,
+            Trouble::GitHeld(_) => lang.ground.git_held,
         }
     }
 
-    pub(crate) fn what(&self) -> String {
+    pub(crate) fn what(&self, lang: Lang) -> String {
         let at = |p: &Path| p.display().to_string();
         match self {
-            Trouble::Folder(p) => format!("This project's folder is gone: {}", at(p)),
-            Trouble::Records(p) => format!("My records of this project are gone: {}", at(p)),
-            Trouble::ReadOnly(p) => format!("I may not write in {}", at(p)),
-            Trouble::Full(p) => format!("The disk is full. My records are on it, in {}", at(p)),
-            Trouble::Held { file, by } => format!(
-                "{} is using my records and does not let go of them: {}",
-                by.as_deref().unwrap_or("Another program"),
-                at(file)
+            Trouble::Folder(p) => lang.ground.what_folder(&at(p)),
+            Trouble::Records(p) => lang.ground.what_records(&at(p)),
+            Trouble::ReadOnly(p) => lang.ground.what_read_only(&at(p)),
+            Trouble::Full(p) => lang.ground.what_full(&at(p)),
+            Trouble::Held { file, by } => lang.ground.what_held(
+                &by.as_ref()
+                    .map_or(lang.ground.another_program, |by| by.is(lang)),
+                &at(file),
             ),
-            Trouble::GitGone(p) => format!("Git's records of this project are gone: {}", at(p)),
-            Trouble::GitHeld(p) => format!("Git is locked, by {}", at(p)),
+            Trouble::GitGone(p) => lang.ground.what_git_gone(&at(p)),
+            Trouble::GitHeld(p) => lang.ground.what_git_held(&at(p)),
         }
     }
 
-    pub(crate) fn safe(&self) -> &'static str {
+    pub(crate) fn safe(&self, lang: Lang) -> &'static str {
         match self {
-            Trouble::Folder(_) => {
-                "What you see here is only on the screen now, and nothing new is kept."
-            }
-            Trouble::Records(_) => {
-                "They held our talk and the past work, not your own files. What you see here is only \
-                 on the screen now, and nothing new is kept."
-            }
+            Trouble::Folder(_) => lang.ground.safe_folder,
+            Trouble::Records(_) => lang.ground.safe_records,
             Trouble::ReadOnly(_) | Trouble::Full(_) | Trouble::Held { .. } => {
-                "What was said and done until now is kept. Nothing new is."
+                lang.ground.safe_until_now
             }
-            Trouble::GitGone(_) => {
-                "Our talk goes on and is kept. Goals and rules cannot change meanwhile."
-            }
-            Trouble::GitHeld(_) => "What you agreed to is kept, and not in the World yet.",
+            Trouble::GitGone(_) => lang.ground.safe_git_gone,
+            Trouble::GitHeld(_) => lang.ground.safe_git_held,
         }
     }
 
-    pub(crate) fn mend(&self) -> &'static str {
+    pub(crate) fn mend(&self, lang: Lang) -> &'static str {
         match self {
-            Trouble::Folder(_) => {
-                "Put it back and I go on. If you meant to delete it, Ctrl+C closes me."
-            }
-            Trouble::Records(_) => {
-                "Put them back and I go on. If you meant to delete them, close me with Ctrl+C and \
-                 open me again: I begin with empty ones."
-            }
-            Trouble::ReadOnly(_) => "Let me write there again and I go on.",
-            Trouble::Full(_) => "Make room and I go on.",
-            Trouble::Held { .. } => "Close what has them open and I go on.",
-            Trouble::GitGone(_) => "Put the folder back and I go on.",
-            Trouble::GitHeld(_) => {
-                "I write it as soon as that file is gone. If no git is at work here, one was cut \
-                 off: delete the file."
-            }
+            Trouble::Folder(_) => lang.ground.mend_folder,
+            Trouble::Records(_) => lang.ground.mend_records,
+            Trouble::ReadOnly(_) => lang.ground.mend_read_only,
+            Trouble::Full(_) => lang.ground.mend_full,
+            Trouble::Held { .. } => lang.ground.mend_held,
+            Trouble::GitGone(_) => lang.ground.mend_git_gone,
+            Trouble::GitHeld(_) => lang.ground.mend_git_held,
         }
     }
 }
-
-const WAITS: &str = "Your words wait in the box, and go out once that is mended";
 
 #[derive(Default)]
 pub(crate) struct Ground {
@@ -151,7 +136,7 @@ impl Tui {
             return false;
         }
         self.ground.waits = Some(self.console.line.text.clone());
-        self.notice = Some((WAITS.into(), false));
+        self.notice = Some((self.lang.ground.waits_in_box.into(), false));
         true
     }
 

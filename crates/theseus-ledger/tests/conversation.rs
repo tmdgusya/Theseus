@@ -212,6 +212,7 @@ impl Ship {
         Attempt {
             chain: vec!["deep".into(), "fast".into()],
             retry_of,
+            goes_on: None,
         }
     }
 
@@ -1082,6 +1083,7 @@ fn a_retry_answers_the_message_its_first_run_took_up() {
     let retry = Attempt {
         chain: Vec::new(),
         retry_of: Some(first),
+        goes_on: None,
     };
     let second = l.create_run_with(&run(ship.talk), &retry).unwrap();
     assert_eq!(l.message_of(second).unwrap().unwrap().id, said);
@@ -1089,6 +1091,64 @@ fn a_retry_answers_the_message_its_first_run_took_up() {
     let all = l.last_attempts(l.message_of(first).unwrap().unwrap().conversation);
     assert_eq!(all.unwrap().get(&first), Some(&second));
     assert_eq!(l.waiting_message(ship.talk).unwrap(), None);
+}
+
+/// Work that a limit ended goes on in the Task that tries it again: from the last message of the run
+/// before, and only from there. An answer in the talk is no such work.
+#[test]
+fn only_work_that_a_limit_ended_goes_on_in_another_task() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ship = Ship::new(&dir.path().join("ledger.db"));
+    let task = offered(&mut ship, Who::Bridge);
+    let l = &ship.l;
+    ship.end(ship.replies[0], "budget").unwrap();
+    assert_eq!(l.cut_short(ship.talk).unwrap(), None, "an answer");
+    let going_on = |of| Attempt {
+        goes_on: Some(of),
+        ..Attempt::default()
+    };
+    let work = |task, how: &str, words: &[&str]| {
+        let run = l.create_run(&run(task)).unwrap();
+        for w in words {
+            l.append_session(run, &[(EntryKind::Message, json!(w))])
+                .unwrap();
+        }
+        ship.end(run, how).unwrap();
+        l.set_task_status(task, TaskStatus::Failed).unwrap();
+        run
+    };
+    l.decide_offer(task, true).unwrap();
+    let first = work(task, "budget", &["the briefing", "half of it"]);
+    assert_eq!(l.cut_short(task).unwrap(), Some(first));
+    assert_eq!(l.goes_on(task).unwrap(), None, "it is the first itself");
+    assert!(l.create_run_with(&run(task), &going_on(first)).is_err());
+
+    let again = l.try_again(task, false).unwrap();
+    assert_eq!(l.goes_on(again).unwrap(), Some(first));
+    let answer = ship.replies[0];
+    assert!(l.create_run_with(&run(again), &going_on(answer)).is_err());
+    let second = l.create_run_with(&run(again), &going_on(first)).unwrap();
+    let words = |run| -> Vec<String> {
+        let all = l.session(run).unwrap().into_iter();
+        all.map(|e| e.body.as_str().unwrap_or("end").to_owned())
+            .collect()
+    };
+    assert_eq!(words(second), ["the briefing", "half of it"], "not its end");
+    assert_eq!(l.run(second).unwrap().retry_of, None);
+    assert_eq!(l.run_dir(second).unwrap(), l.run_dir(first).unwrap());
+    l.append_session(second, &[(EntryKind::Message, json!("the rest"))])
+        .unwrap();
+    ship.end(second, "error").unwrap();
+    l.set_task_status(again, TaskStatus::Failed).unwrap();
+    assert_eq!(words(first), ["the briefing", "half of it", "end"]);
+
+    // no limit ended that one: the next starts over
+    assert_eq!(l.cut_short(again).unwrap(), None);
+    let third = l.try_again(again, false).unwrap();
+    assert_eq!(l.goes_on(third).unwrap(), None);
+    assert!(l.create_run_with(&run(third), &going_on(second)).is_err());
+    let over = l.create_run(&run(third)).unwrap();
+    assert!(words(over).is_empty());
 }
 
 /// What waited for an offer waits for the one that took its place, nothing comes to wait for itself,

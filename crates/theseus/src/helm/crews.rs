@@ -10,11 +10,12 @@ use theseus_crew::{Crew, NoSeat, Sender, talk};
 use theseus_host::bridge;
 use theseus_host::canon::Canon;
 use theseus_host::ledger::{Autonomy, ExecutionId, Hold, Ledger, Mode, TaskId, TaskStatus, held};
+use theseus_lang::{Lang, Phrase};
 use theseus_tui::Reply;
 
-use super::{Aboard, Context, Flight, Helm, Voyage, block_on, text};
+use super::{Aboard, Context, Cut, Flight, Helm, Voyage, block_on, text};
 use crate::resume::Left;
-use crate::words::{self, named};
+use crate::words::{self, Wrong, named};
 use crate::{budget, lock, print};
 
 /// What a line asks of the crews.
@@ -60,24 +61,35 @@ impl<'a> Ask<'a> {
 }
 
 /// `“A”, “B” and “C”`; past four, how many more there are.
-fn names(ledger: &Ledger, tasks: &[TaskId]) -> String {
-    let mut all: Vec<String> = tasks.iter().take(4).map(|t| named(ledger, *t)).collect();
-    if tasks.len() > all.len() {
-        all.push(format!("{} more", tasks.len() - all.len()));
+fn names(ledger: &Ledger, tasks: &[TaskId]) -> Phrase {
+    let all: Vec<Phrase> = tasks.iter().take(4).map(|t| named(ledger, *t)).collect();
+    match tasks.len() - all.len() {
+        0 => listed(&all),
+        more => Phrase::with(|lang| {
+            let all = words::joined(&all, ", ");
+            lang.crews.and_more(&all.is(lang), more)
+        }),
     }
-    listed(&all)
 }
 
-fn listed(all: &[String]) -> String {
+fn listed(all: &[Phrase]) -> Phrase {
     match all {
-        [] => String::new(),
+        [] => Phrase::default(),
         [one] => one.clone(),
-        [most @ .., last] => format!("{} and {last}", most.join(", ")),
+        [most @ .., last] => {
+            let most = words::joined(most, ", ");
+            Phrase::with(|lang| lang.crews.and(&most.is(lang), &last.is(lang)))
+        }
     }
+}
+
+/// `text`, told of `what`.
+fn of(what: &Phrase, text: impl Fn(Lang, &str) -> String) -> Phrase {
+    Phrase::with(|lang| text(lang, what.is(lang)))
 }
 
 /// `task` waits, and nobody has decided to send it.
-fn undecided(ledger: &Ledger, task: TaskId) -> Result<bool, String> {
+fn undecided(ledger: &Ledger, task: TaskId) -> Result<bool, Wrong> {
     Ok(
         ledger.task(task).map_err(text)?.status == TaskStatus::Proposed
             && ledger.dispatches(task).map_err(text)?.is_empty(),
@@ -111,7 +123,7 @@ impl Helm {
             Ask::Resume(only) => self.resume(only),
             Ask::Again(task) => self.again(task, false),
             Ask::Budget => self.budget(),
-            Ask::Day(cost) => budget::pick_day(&self.ctx.ledger()?, cost),
+            Ask::Day(cost) => Ok(budget::pick_day(&self.ctx.ledger()?, cost).map_err(text)?),
             Ask::Crew(role) => self.crew(role),
         }
     }
@@ -127,10 +139,10 @@ impl Helm {
         .map_err(text)?;
         let ledger = ctx.ledger()?;
         let what = named(&ledger, task);
-        let mut said = match done.returning.is_empty() {
-            true => format!("{what} is stopped."),
-            false => format!("Stopping {what}. What it did so far stays."),
-        };
+        let mut said = vec![match done.returning.is_empty() {
+            true => of(&what, |l, what| l.crews.stopped(&what)),
+            false => of(&what, |l, what| l.crews.stopping(&what)),
+        }];
         let parts: Vec<TaskId> = done
             .returning
             .iter()
@@ -140,9 +152,10 @@ impl Helm {
             .filter(|t| *t != task)
             .collect();
         if !parts.is_empty() {
-            said.push_str(&format!(" With it: {}.", names(&ledger, &parts)));
+            let parts = names(&ledger, &parts);
+            said.push(of(&parts, |l, parts| l.crews.with_it(&parts)));
         }
-        Ok(said)
+        Ok(words::joined(&said, " "))
     }
 
     /// Nothing goes on until the sovereign says so (`spec/Dispatch.tla` `StopAll`): what is under
@@ -153,10 +166,10 @@ impl Helm {
         let next = ctx.would_go();
         // Yolo would start what I offer next.
         let standing = &ctx.orders.autonomy;
-        let mut also = "";
+        let mut also = None;
         if standing.mode() == Mode::Yolo {
-            standing.set(&ctx.setup.db, Mode::Pilot, "/stop all")?;
-            also = " This is pilot mode now, so that nothing I offer starts by itself.";
+            standing.set(&ctx.setup.db, Mode::Pilot, "/stop all".into())?;
+            also = Some(Phrase::of(|l| l.crews.pilot_now));
         }
         if let Flight::Out(errand) = &*lock(&ctx.flight) {
             errand.forget();
@@ -165,7 +178,11 @@ impl Helm {
         lock(&ctx.held).clear();
         lock(&ctx.queued).clear();
         if !ctx.setup.db.exists() {
-            return Ok(format!("No work is under way.{also}"));
+            let said: Vec<Phrase> = [Phrase::of(|l| l.crews.no_work)]
+                .into_iter()
+                .chain(also)
+                .collect();
+            return Ok(words::joined(&said, " "));
         }
         let level = standing.level();
         let stopped = block_on(theseus_crew::stop_all(&ctx.setup, &ctx.world, level))?;
@@ -177,25 +194,20 @@ impl Helm {
                 waits.push(task);
             }
         }
-        let mut said = match stopped.is_empty() {
-            true => "No work is under way.".to_owned(),
-            false => format!(
-                "Stopping {}. What was done so far stays.",
-                names(&ledger, &stopped)
-            ),
-        };
+        let mut said = vec![match stopped.is_empty() {
+            true => Phrase::of(|l| l.crews.no_work),
+            false => of(&names(&ledger, &stopped), |l, what| {
+                l.crews.stopping_all(&what)
+            }),
+        }];
+        let waiting = names(&ledger, &waits);
         match waits.len() {
             0 => {}
-            1 => said.push_str(&format!(
-                " {} had not started: it waits until you start it.",
-                names(&ledger, &waits)
-            )),
-            _ => said.push_str(&format!(
-                " {} had not started: they wait until you start them.",
-                names(&ledger, &waits)
-            )),
+            1 => said.push(of(&waiting, |l, what| l.crews.one_waits(&what))),
+            _ => said.push(of(&waiting, |l, what| l.crews.many_wait(&what))),
         }
-        Ok(said + also)
+        said.extend(also);
+        Ok(words::joined(&said, " "))
     }
 
     /// Goes on with what was cut off, a few at a time, as a dispatch would.
@@ -212,38 +224,40 @@ impl Helm {
         if let Some(task) = only {
             let what = named(&ledger, task);
             if lock(&ctx.queued).contains(&task) {
-                return Err(format!("{what} goes on when another crew is back"));
+                return Err(Phrase::with(|lang| lang.crews.when_back(&what.is(lang))));
             }
             if ashore.contains(&task) {
                 self.send(vec![Voyage::Offer(task)]);
-                return Ok(format!("Going on with {what}."));
+                return Ok(of(&what, |l, what| l.crews.going_on(&what)));
             }
             if left.waiting.contains(&task) {
-                return Err(format!("{what} waits for your answer, not for /resume"));
+                return Err(Phrase::with(|lang| lang.crews.waits_answer(&what.is(lang))));
             }
             if let Some((_, why)) = left.stuck.iter().find(|(t, _)| *t == task) {
                 return Err(words::stuck(&what, why));
             }
             if !left.tasks.contains(&task) {
                 return Err(match held(&ctx.setup.db, &task) {
-                    Some(who) => format!("{what} is under way already, in {who}"),
+                    Some(who) => Phrase::with(|lang| lang.crews.under_way(&what.is(lang), &who)),
                     None => match ledger.task(task) {
-                        Err(_) => format!("there is no {task}"),
+                        Err(_) => Phrase::of(|l| l.talk.no_task(&task)),
                         Ok(t) if t.status == TaskStatus::Proposed => {
-                            format!("{what} has not started yet; /start {task} starts it")
+                            Phrase::with(|lang| lang.crews.not_started(&what.is(lang), &task))
                         }
                         Ok(t) if t.status == TaskStatus::Replaced => {
-                            format!("{what} never started: a newer card took its place")
+                            Phrase::with(|lang| lang.crews.replaced(&what.is(lang)))
                         }
                         Ok(t) if t.status == TaskStatus::Active => {
-                            format!("{what} was not cut off; it waits for other work")
+                            Phrase::with(|lang| lang.crews.not_cut_off(&what.is(lang)))
                         }
-                        Ok(t) => format!("{what} has ended: {}", t.status),
+                        Ok(t) => Phrase::with(|lang| {
+                            lang.crews.has_ended(&what.is(lang), &t.status.said(lang))
+                        }),
                     },
                 });
             }
             self.send(vec![Voyage::Sail(task)]);
-            return Ok(format!("Going on with {what}."));
+            return Ok(of(&what, |l, what| l.crews.going_on(&what)));
         }
         let mut on = ashore.clone();
         on.extend((left.tasks.iter()).filter(|t| !ashore.contains(t) && !self.seen_to(**t)));
@@ -263,37 +277,32 @@ impl Helm {
             if !on.is_empty() {
                 what.push(names(&ledger, &on));
             }
-            match scripts {
-                0 => {}
-                1 => what.push("a script".into()),
-                n => what.push(format!("{n} scripts")),
+            if scripts > 0 {
+                what.push(Phrase::of(|l| l.crews.scripts(scripts)));
             }
-            said.push(format!("Going on with {}.", listed(&what)));
+            said.push(of(&listed(&what), |l, what| l.crews.going_on(&what)));
         }
         if !left.talks.is_empty() && !lock(&ctx.voice).answering {
             talk::ready(&ctx.setup, &ctx.world, ctx.orders.model.as_deref())
-                .map_err(|e| format!("I cannot answer yet: {e}"))?;
+                .map_err(|e| Wrong::from(e).with(|lang, why| lang.helm.cannot_answer_yet(&why)))?;
             self.answer_waiting();
-            said.push("Answering what waited.".into());
+            said.push(Phrase::of(|l| l.crews.answering));
         }
         for (task, why) in &left.stuck {
-            said.push(format!("{}.", words::stuck(&named(&ledger, *task), why)));
+            let stuck = words::stuck(&named(&ledger, *task), why);
+            said.push(of(&stuck, |_, stuck| format!("{stuck}.")));
         }
         if !left.waiting.is_empty() {
-            let verb = if left.waiting.len() == 1 {
-                "waits"
-            } else {
-                "wait"
-            };
-            said.push(format!(
-                "{} {verb} for your answer.",
-                names(&ledger, &left.waiting)
-            ));
+            let waiting = names(&ledger, &left.waiting);
+            said.push(of(&waiting, |l, what| match left.waiting.len() {
+                1 => l.crews.waits_for_answer(&what),
+                _ => l.crews.wait_for_answer(&what),
+            }));
         }
         if said.is_empty() {
-            said.push("Nothing was cut off, so there is nothing to go on with.".into());
+            said.push(Phrase::of(|l| l.crews.nothing_cut_off));
         }
-        Ok(said.join(" "))
+        Ok(words::joined(&said, " "))
     }
 
     /// `task` waits for a seat here, or somebody is at it.
@@ -358,36 +367,39 @@ impl Helm {
         let new = talk::try_again(&ctx.setup, &ctx.world, task, model, plans).map_err(text)?;
         self.ctx.go(Voyage::Offer(new));
         Ok(match plans {
-            true => String::new(),
+            true => Phrase::default(),
             false => ctx.parts_will_wait(new),
         })
     }
 
     fn budget(&self) -> Reply {
-        let limits = self.limits.as_ref().map_err(Clone::clone)?;
+        let limits = self.limits.as_ref().map_err(|e| e.clone())?;
         let ledger = Ledger::open_existing(&self.ctx.setup.db).map_err(text)?;
-        budget::today(ledger.as_ref(), limits)
+        budget::today(ledger.as_ref(), limits).map_err(Phrase::from)
     }
 
     fn crew(&self, role: Option<&str>) -> Reply {
         let world = &self.ctx.world;
         let crew = if world.is_dir() {
-            let canon = Canon::open(world).map_err(|e| format!("{}: {e}", world.display()))?;
+            let canon = Canon::open(world).map_err(|e| Phrase::at(world.display(), e))?;
             Crew::load(Some(canon.bundle()))
         } else {
             Crew::builtin()
         };
         let said = match role {
-            Some(role) => print::crew_member(crew.role(role).map_err(text)?),
-            None => print::crew_brief(&crew),
+            Some(role) => {
+                let role = crew.role(role).map_err(text)?;
+                Phrase::with(|lang| print::crew_member(role, lang))
+            }
+            None => Phrase::with(|lang| print::crew_brief(&crew, lang)),
         };
-        Ok(said.trim_end().to_owned())
+        Ok(of(&said, |_, said| said.trim_end().to_owned()))
     }
 
     /// Goes on with the work a process left in the middle that `mine` holds for, in every mode, and
     /// says which; what was stopped there is seen to its end and does not go on. Work that somebody
     /// is at, here or in another window, stays with them. `then`: when it was cut off.
-    pub(super) fn go_on(&self, mine: impl Fn(TaskId) -> bool, then: &str) -> Result<(), String> {
+    pub(super) fn go_on(&self, mine: impl Fn(TaskId) -> bool, then: Cut) -> Result<(), Wrong> {
         let ctx = &self.ctx;
         block_on(theseus_crew::clear_up(&ctx.setup))?.map_err(text)?;
         let ledger = ctx.ledger()?;
@@ -402,14 +414,16 @@ impl Helm {
         }
         let on: Vec<TaskId> = left.tasks.into_iter().filter(|t| free(t)).collect();
         if !on.is_empty() {
-            let (was, goes) = match on.len() {
-                1 => ("was", "It goes on from where it stopped."),
-                _ => ("were", "They go on from where they stopped."),
-            };
-            ctx.tell(Ok(format!(
-                "{} {was} cut off {then}. {goes}",
-                names(&ledger, &on)
-            )));
+            let said = of(&names(&ledger, &on), |l, work| {
+                let t = &l.helm;
+                match (then, on.len()) {
+                    (Cut::Closed, 1) => t.cut_off_closed(&work),
+                    (Cut::Closed, _) => t.many_cut_off_closed(&work),
+                    (Cut::JustNow, 1) => t.cut_off_now(&work),
+                    (Cut::JustNow, _) => t.many_cut_off_now(&work),
+                }
+            });
+            ctx.tell(Ok::<_, Wrong>(said));
         }
         // A dispatch the sovereign asked for goes on as one: with what it sent out, and with what
         // waited for that. A crew that was out for a pick, an answer or an order goes on alone.
@@ -448,34 +462,31 @@ impl Helm {
             return;
         }
         let waits: Vec<TaskId> = lock(&self.ctx.refused).keys().copied().collect();
-        if let Err(e) = self.go_on(|task| waits.contains(&task), "when Theseus last closed") {
+        if let Err(e) = self.go_on(|task| waits.contains(&task), Cut::Closed) {
             self.ctx.tell(Err(e));
         }
     }
 
     /// Says what is at work, to a `/stop` that names nothing while Theseus gives no answer.
-    pub(super) fn nothing_to_hush(&self) -> Result<String, String> {
+    pub(super) fn nothing_to_hush(&self) -> Result<Phrase, Wrong> {
         let ledger = self.ctx.ledger()?;
-        let mut said = "I am not answering anything now.".to_owned();
+        let mut said = vec![Phrase::of(|l| l.crews.not_answering)];
         for t in ledger.tasks(TaskStatus::Active).map_err(text)? {
             if held(&self.ctx.setup.db, &t.id).is_some()
                 && !ledger.is_conversation(t.id).map_err(text)?
             {
-                said.push_str(&format!(
-                    " /stop {} stops {}.",
-                    t.id,
-                    words::quoted(&t.title)
-                ));
+                let title = words::quoted(&t.title);
+                said.push(Phrase::of(|l| l.crews.stops(&t.id, &title)));
             }
         }
-        Ok(said)
+        Ok(words::joined(&said, " "))
     }
 }
 
 impl Context {
     /// Work that nobody has decided yet and that goes out by itself when its turn comes: a pick
     /// covers it, or a dispatcher is out, or about to go, for whatever is ready.
-    fn would_go(&self) -> Result<Vec<TaskId>, String> {
+    fn would_go(&self) -> Result<Vec<TaskId>, Wrong> {
         if !self.setup.db.exists() {
             return Ok(Vec::new());
         }
@@ -500,24 +511,26 @@ impl Context {
     }
 
     /// Why what `ask` asks for makes no sense now, for a card that offers it.
-    pub(super) fn crews_moot(&self, ask: &Ask<'_>) -> Option<String> {
+    pub(super) fn crews_moot(&self, ask: &Ask<'_>) -> Option<Phrase> {
         let ledger = self.ledger().ok()?;
         let status = |t: &TaskId| ledger.task(*t).ok().map(|t| t.status);
         let why = match ask {
-            Ask::Stop(t) if ledger.is_stopped(*t).ok()? => "it is stopped already",
+            Ask::Stop(t) if ledger.is_stopped(*t).ok()? => Phrase::of(|l| l.crews.is_stopped),
             Ask::Stop(t) => match status(t)? {
                 TaskStatus::Active => return None,
-                TaskStatus::Proposed => "it has not started",
-                TaskStatus::Replaced => "a newer card took its place",
-                _ => "it is over already",
+                TaskStatus::Proposed => Phrase::of(|l| l.crews.has_not_started),
+                TaskStatus::Replaced => Phrase::of(|l| l.crews.newer_card),
+                _ => Phrase::of(|l| l.crews.is_over),
             },
-            Ask::Day(cost) if ledger.budgets().ok()?.daily.cost == *cost => "it is so already",
+            Ask::Day(cost) if ledger.budgets().ok()?.daily.cost == *cost => {
+                Phrase::of(|l| l.crews.so_already)
+            }
             Ask::StopAll
                 if self.orders.autonomy.mode() != Mode::Yolo
                     && theseus_crew::everything(&ledger).ok()?.is_empty()
                     && self.would_go().ok()?.is_empty() =>
             {
-                "no work is under way"
+                Phrase::of(|l| l.crews.none_under_way)
             }
             Ask::Resume(None) => {
                 let left = Left::read(&self.setup, &ledger).ok()?;
@@ -527,24 +540,24 @@ impl Context {
                     && left.talks.is_empty()
                     && left.scripts.is_empty()
                     && !ashore.iter().any(some);
-                return nothing.then(|| "nothing was cut off".into());
+                return nothing.then(|| Phrase::of(|l| l.crews.none_cut_off));
             }
-            Ask::Again(t) if ledger.tried(*t).ok()? => "it was tried again already",
+            Ask::Again(t) if ledger.tried(*t).ok()? => Phrase::of(|l| l.crews.tried_again),
             Ask::Again(t) => match status(t)? {
-                TaskStatus::Active => "it is under way",
-                TaskStatus::Proposed => "it has not started",
-                TaskStatus::Replaced => "a newer card took its place",
-                TaskStatus::Done => "it is done",
+                TaskStatus::Active => Phrase::of(|l| l.crews.is_under_way),
+                TaskStatus::Proposed => Phrase::of(|l| l.crews.has_not_started),
+                TaskStatus::Replaced => Phrase::of(|l| l.crews.newer_card),
+                TaskStatus::Done => Phrase::of(|l| l.crews.is_done),
                 _ => return None,
             },
             _ => return None,
         };
-        Some(why.into())
+        Some(why)
     }
 
     /// Nothing can go on with `task`, and why: kept for its card. `false`: that is known already.
-    pub(super) fn stuck(&self, task: TaskId, why: &str) -> bool {
-        let why = format!("it was cut off and cannot go on yet: {why}");
+    pub(super) fn stuck(&self, task: TaskId, why: &Phrase) -> bool {
+        let why = of(why, |l, why| l.came.it_cut_off(&why));
         lock(&self.refused).insert(task, why.clone()) != Some(why)
     }
 
@@ -561,7 +574,7 @@ impl Context {
     }
 
     /// Takes an execution of no run, so that no other process runs it meanwhile.
-    pub(super) fn hold(&self, id: ExecutionId) -> Result<Hold, String> {
-        Hold::execution(&self.setup.db, id)
+    pub(super) fn hold(&self, id: ExecutionId) -> Result<Hold, Wrong> {
+        Ok(Hold::execution(&self.setup.db, id)?)
     }
 }

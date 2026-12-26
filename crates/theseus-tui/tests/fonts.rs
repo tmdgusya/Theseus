@@ -20,13 +20,13 @@ struct Engine {
 impl Bridge for Engine {
     fn submit(&mut self, line: &str) -> Reply {
         self.sent.borrow_mut().push(line.to_owned());
-        Ok(format!("heard: {line}"))
+        Ok(format!("heard: {line}").into())
     }
     fn answer_petition(&mut self, _: PetitionId, _: &str) -> Reply {
-        Ok(String::new())
+        Ok("".into())
     }
     fn request_correction(&mut self, _: EntryId, _: &str) -> Reply {
-        Ok(String::new())
+        Ok("".into())
     }
     fn fonts(&mut self) -> Option<Fonts> {
         self.says.borrow().clone()
@@ -35,7 +35,7 @@ impl Bridge for Engine {
         self.picked.borrow_mut().push(yes);
         *self.says.borrow_mut() =
             yes.then(|| Fonts::Busy("Fetching the fonts. You can go on.".into()));
-        Ok(String::new())
+        Ok("".into())
     }
 }
 

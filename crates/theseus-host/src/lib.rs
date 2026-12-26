@@ -6,6 +6,7 @@
 //! outcome is settled by its grade. Event names are the spec's action names.
 
 pub mod bridge;
+mod brief;
 mod effects;
 mod folder;
 mod goal;
@@ -14,6 +15,7 @@ mod listing;
 mod policy;
 pub mod quote;
 mod registry;
+pub mod talk;
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -22,19 +24,23 @@ use std::rc::Rc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use theseus_canon::Canon;
+use theseus_lang::{Lang, Phrase};
 use theseus_ledger::{
     CallKey, Execution, ExecutionId, Grade, JournalState, Ledger, NewExecution, Origin, PetitionId,
     PlankSet, ProposalAuthor, Ref, RunId, Seq, Status, VERDICTS, Verdict, args_hash,
 };
 use theseus_script::{Ending, Host, Limits, QuickJs, Reply, ScriptError, ScriptRuntime, run_ts};
+use theseus_shield::Shield;
 
-pub use effects::{MAX_BRIEF, servable, thread_path};
+pub use brief::MAX_BRIEF;
+pub use effects::{servable, thread_path};
 pub use goal::{GoalOrder, GoalStep};
 pub use policy::{Decision, Guarded, HostCall, Policy, RunCtx, Yolo};
 pub use registry::{Grant, declarations, host_api_hash, host_functions};
 pub use theseus_canon as canon;
 pub use theseus_ledger as ledger;
 pub use theseus_script as script;
+pub use theseus_shield as shield;
 
 /// The name of the error an execution ends with, and a call that was cut short throws, when the run
 /// was stopped. It is the sovereign's doing and no failure of the script's.
@@ -208,6 +214,10 @@ pub struct Launch {
 }
 
 pub struct Engine {
+    /// Ends with the engine, and so with the run it works for. It is over before the ledger closes
+    /// (fields end in this order): with its last connection the files beside the ledger go, and a
+    /// command that is left could put others there.
+    background: effects::Background,
     pub ledger: Ledger,
     pub policy: Box<dyn Policy>,
     pub grant: Grant,
@@ -221,19 +231,21 @@ pub struct Engine {
     /// Whose words a `canon.propose` carries: a crew's, unless the caller runs a script that only
     /// passes on what the sovereign said.
     pub author: ProposalAuthor,
+    /// What the bridge speaks to the sovereign, for what a script is told of its buttons.
+    pub lang: Lang,
     /// Whether the run this engine works for was stopped (AgentLoop.tla `Abort`). Asked before
     /// every call and during long ones: from then on no call starts.
     pub stopped: Stopped,
     subscribers: Vec<Subscriber>,
-    /// Ends with the engine, and so with the run it works for.
-    background: effects::Background,
+    /// What keeps Theseus's own things from the scripts and their commands, when the user has it on.
+    shield: Shield,
 }
 
 pub type Stopped = Box<dyn Fn() -> bool>;
 
 impl Engine {
     pub fn new(ledger: Ledger) -> Engine {
-        Engine {
+        let mut engine = Engine {
             ledger,
             policy: Box::new(Yolo),
             grant: Grant::All,
@@ -242,10 +254,22 @@ impl Engine {
             canon: None,
             planks: PlankSet::default(),
             author: ProposalAuthor::Crew,
+            lang: Lang::En,
             stopped: Box::new(|| false),
             subscribers: Vec::new(),
+            shield: Shield::ours(),
             background: effects::Background::default(),
+        };
+        engine.keep_behind(Shield::ours());
+        engine
+    }
+
+    /// Puts what its scripts do behind `shield`, which keeps this engine's ledger too.
+    pub fn keep_behind(&mut self, shield: Shield) {
+        if let Some(db) = self.ledger.path() {
+            shield.ledger(db);
         }
+        self.shield = shield;
     }
 
     /// Subscribers run synchronously, in order, after the ledger write the event reports.
@@ -324,9 +348,11 @@ impl Engine {
             policy: self.policy.as_ref(),
             grant: &self.grant,
             author: self.author,
+            lang: self.lang,
             stopped: self.stopped.as_ref(),
             dir,
             subscribers: &mut self.subscribers,
+            shield: &self.shield,
             background: &self.background,
             execution,
             seq: 0,
@@ -532,7 +558,7 @@ enum Stop {
 
 /// What `petition.ask` was given.
 struct Asked {
-    question: String,
+    question: Phrase,
     options: Vec<String>,
 }
 
@@ -544,7 +570,8 @@ impl Asked {
     fn read(arg: Option<&Value>) -> Result<Asked, String> {
         let needs = "needs { question: string, options?: string[] }";
         let given = arg.ok_or(needs)?;
-        let question = given["question"].as_str().ok_or(needs)?.to_owned();
+        // what Theseus asks itself comes in every language of the bridge
+        let question = Phrase::deserialize(&given["question"]).map_err(|_| needs)?;
         let options = match &given["options"] {
             Value::Null => Vec::new(),
             Value::Array(all) => all
@@ -587,9 +614,11 @@ struct Pass<'e> {
     policy: &'e dyn Policy,
     grant: &'e Grant,
     author: ProposalAuthor,
+    lang: Lang,
     stopped: &'e dyn Fn() -> bool,
     dir: Option<PathBuf>,
     subscribers: &'e mut Vec<Subscriber>,
+    shield: &'e Shield,
     background: &'e effects::Background,
     execution: Execution,
     seq: Seq,
@@ -765,7 +794,9 @@ impl Pass<'_> {
             }
             Decision::Park { question } => {
                 let options = VERDICTS.map(str::to_owned);
-                let petition = self.ledger.park(id, seq, &question, None, &options)?;
+                let petition = self
+                    .ledger
+                    .park(id, seq, question.as_str(), None, &options)?;
                 self.emit(Event::ExecutionParked {
                     execution: id,
                     seq,
@@ -777,7 +808,8 @@ impl Pass<'_> {
             Decision::Allow => match asked {
                 Some(Asked { question, options }) => {
                     let intent = Some((&key, Grade::Park));
-                    let petition = self.ledger.park(id, seq, &question, intent, &options)?;
+                    let said = question.en().to_owned();
+                    let petition = self.ledger.park(id, seq, question, intent, &options)?;
                     self.emit(Event::JournalIntent {
                         execution: id,
                         seq,
@@ -789,7 +821,10 @@ impl Pass<'_> {
                         seq,
                         petition,
                     });
-                    self.stop = Some(Stop::Parked { petition, question });
+                    self.stop = Some(Stop::Parked {
+                        petition,
+                        question: said,
+                    });
                     Ok(Reply::Halt)
                 }
                 None => {
@@ -838,8 +873,10 @@ impl Pass<'_> {
             execution: &self.execution,
             seq,
             author: self.author,
+            lang: self.lang,
             stopped: self.stopped,
             dir: self.dir.as_deref(),
+            shield: self.shield,
             background: self.background,
             note: Cell::default(),
         };

@@ -6,7 +6,6 @@ theseus:
   role:
     model: deep
     grant: all
-    turns: 50
 ---
 
 You are the generic crew: no role narrows what you may call. What only the person may decide

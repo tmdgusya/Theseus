@@ -6,6 +6,7 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use reqwest::Url;
+use theseus_lang::Phrase;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -152,14 +153,15 @@ impl Answer {
     fn code(self) -> Result<Option<String>, AiError> {
         match self.error {
             Some(error) => Err(AiError::Auth {
-                message: format!(
-                    "the provider turned the sign-in down: {}",
-                    error
-                        .chars()
-                        .filter(|c| !c.is_control())
-                        .take(300)
-                        .collect::<String>()
-                ),
+                message: Phrase::of(|l| {
+                    l.sign.turned_down(
+                        &error
+                            .chars()
+                            .filter(|c| !c.is_control())
+                            .take(300)
+                            .collect::<String>(),
+                    )
+                }),
             }),
             None => Ok(self.code),
         }
@@ -169,9 +171,7 @@ impl Answer {
 /// The code in what the user pasted: the address the browser ended on, its query, `code#state`,
 /// or, where the provider shows one (`bare`), the code alone.
 pub(super) fn pasted(text: &str, state: Option<&str>, bare: bool) -> Result<String, AiError> {
-    let refuse = |message: &str| AiError::Auth {
-        message: format!("sign-in: {message}"),
-    };
+    let refuse = |message: Phrase| AiError::Auth { message };
     let text = text.trim();
     let answer = if let Ok(url) = Url::parse(text) {
         Answer::of(&url)
@@ -191,16 +191,16 @@ pub(super) fn pasted(text: &str, state: Option<&str>, bare: bool) -> Result<Stri
     };
     match (state, answer.state.as_deref()) {
         (Some(expected), Some(got)) if expected != got => {
-            return Err(refuse("the pasted address belongs to another sign-in"));
+            return Err(refuse(Phrase::of(|l| l.sign.other_sign_in)));
         }
         (Some(_), None) if !bare => {
-            return Err(refuse("paste the full address from the browser"));
+            return Err(refuse(Phrase::of(|l| l.sign.full_address)));
         }
         _ => {}
     }
     answer
         .code()?
-        .ok_or_else(|| refuse("the pasted text holds no code"))
+        .ok_or_else(|| refuse(Phrase::of(|l| l.sign.holds_no_code)))
 }
 
 #[cfg(test)]

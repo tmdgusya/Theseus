@@ -10,6 +10,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use theseus_lang::Phrase;
+use theseus_ledger::files;
+use theseus_shield::Shield;
+
 use crate::Error;
 
 /// How long a commit may take: its hooks may run the project's tests.
@@ -33,7 +37,7 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String, Error> {
 
 /// Runs git in `dir` for at most `limit`. What it had started by then is ended too.
 pub(crate) fn git_within(dir: &Path, args: &[&str], limit: Duration) -> Result<String, Error> {
-    let mut child = spawn(dir, args)?;
+    let (mut child, behind) = spawn(dir, args)?;
     let (out, err) = (drain(child.stdout.take()), drain(child.stderr.take()));
     let until = Instant::now() + limit;
     let mut pause = Duration::from_millis(1);
@@ -42,7 +46,7 @@ pub(crate) fn git_within(dir: &Path, args: &[&str], limit: Duration) -> Result<S
             break Some(status);
         }
         if Instant::now() >= until {
-            end(&mut child);
+            end(&mut child, behind);
             break None;
         }
         thread::sleep(pause);
@@ -53,17 +57,12 @@ pub(crate) fn git_within(dir: &Path, args: &[&str], limit: Duration) -> Result<S
     match status {
         Some(status) if status.success() => Ok(out.text()),
         Some(_) => Err(failed(what, &err)),
-        None => Err(Error::Slow(what.to_owned(), took(limit))),
+        None => Err(Error::Slow(what.to_owned(), limit)),
     }
 }
 
-fn command(program: &str, dir: &Path, args: &[&str]) -> Command {
-    let mut command = Command::new(program);
-    if program != "git" {
-        command.arg("git");
-    }
-    command
-        .arg("-C")
+fn command(mut git: Command, dir: &Path, args: &[&str]) -> Command {
+    git.arg("-C")
         .arg(dir)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -74,28 +73,45 @@ fn command(program: &str, dir: &Path, args: &[&str]) -> Command {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    command
+    git
 }
 
 /// In a session of its own, which has no terminal: `/dev/tty` cannot be opened there. Where there
 /// is no `setsid`, in a process group of its own, which may write to the terminal and not read it.
-#[cfg(unix)]
-fn spawn(dir: &Path, args: &[&str]) -> Result<Child, Error> {
-    use std::os::unix::process::CommandExt;
-    match command("setsid", dir, args).spawn() {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        spawned => return Ok(spawned?),
+/// Tells whether it is behind the shield: a crew may have written the hooks it runs.
+fn spawn(dir: &Path, args: &[&str]) -> Result<(Child, bool), Error> {
+    if let Some(git) = Shield::ours().behind("git", Path::new(".")) {
+        return Ok((command(git, dir, args).spawn()?, true));
     }
-    Ok(command("git", dir, args).process_group(0).spawn()?)
-}
-
-#[cfg(not(unix))]
-fn spawn(dir: &Path, args: &[&str]) -> Result<Child, Error> {
-    Ok(command("git", dir, args).spawn()?)
+    let git = || command(Command::new("git"), dir, args);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let mut away = Command::new("setsid");
+        away.arg("git");
+        match command(away, dir, args).spawn() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            spawned => return Ok((spawned?, false)),
+        }
+        Ok((git().process_group(0).spawn()?, false))
+    }
+    #[cfg(not(unix))]
+    Ok((git().spawn()?, false))
 }
 
 /// Asks git and what it started to end, so that it removes its lock files, then makes them.
-fn end(child: &mut Child) {
+fn end(child: &mut Child, behind: bool) {
+    if behind {
+        theseus_shield::ask(child);
+        let until = Instant::now() + GRACE;
+        // the process this one knows ends at once, and git behind the shield after it
+        while !theseus_shield::over(child) && Instant::now() < until {
+            thread::sleep(Duration::from_millis(20));
+        }
+        theseus_shield::kill(child);
+        let _ = child.wait();
+        return;
+    }
     #[cfg(unix)]
     {
         let group = format!("-{}", child.id());
@@ -156,17 +172,15 @@ pub(crate) fn failed(what: &str, said: &str) -> Error {
     } else if what == "commit" && has("/dev/tty") {
         Error::Terminal(short(said))
     } else if let Some(lock) = lock_in(said) {
-        Error::Halted(format!(
-            "another git is at work in this project, or one was cut off and left {lock} behind. If no git is at work, delete that file"
-        ))
+        Error::Halted(Phrase::of(|l| l.git.locked(&lock)))
     } else if has("not a git repository") {
-        Error::Halted("the git records of this project (its .git folder) are not there".into())
+        Error::Halted(Phrase::of(|l| l.git.records_gone))
     } else if has("No space left on device") {
-        Error::Git("has no room to write: the disk is full".into())
+        Error::Git(Phrase::of(|l| l.git.no_room))
     } else if has("Permission denied") || has("insufficient permission") || has("Read-only file") {
-        Error::Git(format!("may not write here: {}", short(said)))
+        Error::Git(Phrase::of(|l| l.git.not_here(&short(said))))
     } else {
-        Error::Git(format!("{what}: {}", short(said)))
+        Error::Git(format!("git {what}: {}", short(said)).into())
     }
 }
 
@@ -187,7 +201,7 @@ pub fn git_dir(dir: &Path) -> Option<PathBuf> {
         return Some(git);
     }
     // a worktree's `.git` is a file that says where
-    let to = std::fs::read_to_string(&git).ok()?;
+    let to = files::read_to_string(&git).ok()?;
     let to = to.strip_prefix("gitdir:")?.trim().to_owned();
     Some(git.parent()?.join(to))
 }
@@ -201,14 +215,6 @@ fn short(said: &str) -> String {
     match said.char_indices().rev().nth(SAID) {
         Some((at, _)) => format!("…{}", &said[at..]),
         None => said,
-    }
-}
-
-fn took(limit: Duration) -> String {
-    match limit.as_secs() {
-        s if s >= 120 => format!("{} minutes", s / 60),
-        1 => "1 second".into(),
-        s => format!("{s} seconds"),
     }
 }
 

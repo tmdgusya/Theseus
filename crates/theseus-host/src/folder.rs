@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ignore::{DirEntry, WalkBuilder};
-use theseus_ledger::{Ledger, LeftOut, Look, content_hash};
+use theseus_ledger::{Ledger, LeftOut, Look, content_hash, files};
 
 /// Most of a file whose lines are kept, in bytes.
 pub const TEXT: u64 = 256 * 1024;
@@ -144,17 +144,46 @@ fn known(ledger: &Ledger, name: &str, path: &Path, meta: &Metadata) -> Option<bo
     let put = ledger.last_put(name).ok()??;
     // a file too long to be kept as text was still written by the call, if it is the same
     let short = meta.len() <= 64 * TEXT;
-    short.then(|| std::fs::read(path).is_ok_and(|bytes| content_hash(&bytes) == put))
+    short.then(|| files::read(path).is_ok_and(|bytes| content_hash(&bytes) == put))
+}
+
+/// None of the files that tell what git leaves out in `dir` leads to the ledger. What walks a
+/// folder opens them by itself.
+fn told_apart(dir: &Path) -> bool {
+    let line = |file: &Path| {
+        let text = files::read_to_string(file).unwrap_or_default();
+        text.lines().next().unwrap_or_default().to_owned()
+    };
+    let mut read = vec![
+        dir.join(".ignore"),
+        dir.join(".gitignore"),
+        dir.join(".git"),
+    ];
+    // a worktree's `.git` is a file that names the folder of its records
+    let mut git = dir.join(".git");
+    if git.is_file()
+        && let Some(own) = line(&git).strip_prefix("gitdir: ")
+    {
+        let common = Path::new(own).join("commondir");
+        git = Path::new(own).join(line(&common));
+        read.push(common);
+    }
+    read.push(git.join("info/exclude"));
+    !read.iter().any(|file| files::is_ledger(file))
 }
 
 /// The files of `folder`. Those git is told to leave out are not looked at.
 fn walk(folder: &Path) -> impl Iterator<Item = DirEntry> {
+    let told = folder.ancestors().all(told_apart);
     WalkBuilder::new(folder)
+        .standard_filters(told)
         .hidden(false)
-        .parents(true)
         .require_git(false)
         .git_global(false)
-        .filter_entry(|e| !SKIPPED.iter().any(|s| e.file_name() == *s))
+        .filter_entry(|e| {
+            let dir = e.file_type().is_some_and(|t| t.is_dir());
+            !SKIPPED.iter().any(|s| e.file_name() == *s) && (!dir || told_apart(e.path()))
+        })
         .build()
         // one that went meanwhile, or cannot be read, tells nothing
         .filter_map(Result::ok)

@@ -5,8 +5,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
 
 use ignore::Match;
-use ignore::gitignore::Gitignore;
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use serde_json::{Value, json};
+use theseus_ledger::files;
 use theseus_script::ScriptError;
 
 use crate::effects::{str_arg, type_error};
@@ -146,7 +147,7 @@ impl Aside {
         for dir in around.take_while(|dir| dir.starts_with(&self.top)) {
             let rules = rules
                 .entry(dir.to_path_buf())
-                .or_insert_with(|| Gitignore::new(dir.join(".gitignore")).0);
+                .or_insert_with(|| rules_in(dir));
             // the file nearest to it has the last word
             match rules.matched(path, is_dir) {
                 Match::Ignore(_) => return true,
@@ -156,6 +157,18 @@ impl Aside {
         }
         false
     }
+}
+
+/// What the `.gitignore` in `dir` says.
+fn rules_in(dir: &Path) -> Gitignore {
+    let bytes = files::read(dir.join(".gitignore")).unwrap_or_default();
+    let text = String::from_utf8_lossy(&bytes);
+    let mut rules = GitignoreBuilder::new(dir);
+    for line in text.trim_start_matches('\u{feff}').lines() {
+        // a line that is no rule takes none of the others away
+        let _ = rules.add_line(None, line);
+    }
+    rules.build().unwrap_or_else(|_| Gitignore::empty())
 }
 
 #[cfg(test)]

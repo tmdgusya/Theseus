@@ -8,7 +8,8 @@ use std::rc::Rc;
 use serde_json::{Value, json};
 use theseus_dream::spec::Phase;
 use theseus_dream::{Applier, Cx, Done, DreamError, DreamRecord};
-use theseus_improve::{Advance, Health, ImprovementId, Stage, Store, Watch};
+use theseus_improve::{Advance, Health, ImprovementId, Rejection, Stage, Store, Watch};
+use theseus_lang::{Lang, Phrase};
 use theseus_ledger::Ref;
 
 use crate::{OrDream, Shipwright};
@@ -74,30 +75,35 @@ impl Applier for Apply {
                 |_| {
                     Ok(match yard.watch(id) {
                         Ok(Watch::Waiting { .. }) => Value::Null,
-                        Ok(Watch::Kept { post, baseline }) => json!(format!(
-                            "Kept {id}: real runs on it succeeded {post}, against {baseline} before."
-                        )),
+                        Ok(Watch::Kept { post, baseline }) => {
+                            json!(Phrase::of(|l| l.night.kept(&id, &post, &baseline)))
+                        }
                         Ok(Watch::RolledBack {
                             post,
                             baseline,
                             plank,
-                        }) => json!(format!(
-                            "Rolled back {id}: real runs on it succeeded {post}, against {baseline} before{}.",
-                            plank.map_or(String::new(), |p| format!("; {}@v{} restores the old text", p.name, p.version))
-                        )),
+                        }) => json!(Phrase::of(|l| match &plank {
+                            Some(p) => {
+                                let plank = format!("{}@v{}", p.name, p.version);
+                                l.night.regressed_to(&id, &post, &baseline, &plank)
+                            }
+                            None => l.night.regressed(&id, &post, &baseline),
+                        })),
                         Ok(Watch::Asked {
-                            post, baseline, petition,
-                        }) => json!(format!(
-                            "Waiting for the Captain: {id} regressed ({post} against {baseline}); rolling it back is asked in {petition}."
-                        )),
+                            post,
+                            baseline,
+                            petition,
+                        }) => json!(Phrase::of(|l| {
+                            l.night.asks_rollback(&id, &post, &baseline, &petition)
+                        })),
                         Ok(Watch::Settled(_)) => Value::Null,
-                        Err(e) => json!(format!("Could not watch {id}: {e}.")),
+                        Err(e) => json!(Phrase::of(|l| l.night.not_watched(&id, &e))),
                     })
                 },
             )?;
-            if let Some(text) = seen.as_str() {
+            if !seen.is_null() {
                 lines.push(
-                    json!({ "text": text, "cites": [Ref::Call(cx.execution(), seq).to_string()] }),
+                    json!({ "text": seen, "cites": [Ref::Call(cx.execution(), seq).to_string()] }),
                 );
             }
         }
@@ -117,9 +123,9 @@ impl Applier for Apply {
         )?;
         let here = Ref::Call(cx.execution(), seq);
         for s in healed.as_array().into_iter().flatten() {
-            let Some(text) = s["text"].as_str() else {
+            if s["text"].is_null() {
                 continue;
-            };
+            }
             let mut cites = vec![here.to_string()];
             if let Some(id) = s["improvement"].as_i64()
                 && let Some(r) = origin(ImprovementId(id))
@@ -129,7 +135,7 @@ impl Applier for Apply {
             if let Some(p) = s["petition"].as_str() {
                 cites.push(p.to_owned());
             }
-            lines.push(json!({ "text": text, "cites": cites }));
+            lines.push(json!({ "text": s["text"], "cites": cites }));
         }
         Ok(Done {
             summary: if lines.is_empty() {
@@ -149,30 +155,40 @@ fn step(store: &Store, id: ImprovementId, advance: theseus_improve::Result<Advan
         .map(|i| format!("{id} \"{}\" ({})", i.title, i.layer()))
         .unwrap_or_else(|_| id.to_string());
     let (text, petition, plank) = match advance {
-        Ok(Advance::Applied(p)) => (
-            format!(
-                "Applied {title} as {}@v{}; real runs on it are watched.",
-                p.name, p.version
-            ),
-            None,
-            Some(format!("{}@v{}", p.name, p.version)),
-        ),
+        Ok(Advance::Applied(p)) => {
+            let plank = format!("{}@v{}", p.name, p.version);
+            let text = Phrase::of(|l| l.night.applied(&title, &plank));
+            (text, None, Some(plank))
+        }
         Ok(Advance::Asked(p)) => (
-            format!("Waiting for the Captain: {title} needs approval, asked in {p}."),
+            Phrase::of(|l| l.night.asks_approval(&title, &p)),
             Some(Ref::Petition(p).to_string()),
             None,
         ),
-        Ok(Advance::Rejected(r)) => (format!("Rejected {title}: {r:?}."), None, None),
-        Ok(Advance::RolledBack(p)) => (
-            format!(
-                "Rolled back {title}{}.",
-                p.map_or(String::new(), |p| format!(" to {}@v{}", p.name, p.version))
-            ),
-            None,
-            None,
-        ),
+        Ok(Advance::Rejected(r)) => {
+            let why = |l: Lang| match r {
+                Rejection::GateFailed => l.night.gate_failed.to_owned(),
+                Rejection::Quarantined => l.night.in_quarantine.to_owned(),
+                Rejection::Declined(petition) => l.night.declined(&petition),
+            };
+            (
+                Phrase::with(|l| l.night.rejected(&title, &why(l))),
+                None,
+                None,
+            )
+        }
+        Ok(Advance::RolledBack(p)) => {
+            let text = Phrase::of(|l| match &p {
+                Some(p) => {
+                    let plank = format!("{}@v{}", p.name, p.version);
+                    l.night.rolled_back_to(&title, &plank)
+                }
+                None => l.night.rolled_back(&title),
+            });
+            (text, None, None)
+        }
         Ok(Advance::AwaitingGates | Advance::Settled(_)) => return Value::Null,
-        Err(e) => (format!("Could not advance {title}: {e}."), None, None),
+        Err(e) => (Phrase::of(|l| l.night.not_advanced(&title, &e)), None, None),
     };
     json!({ "improvement": id.0, "text": text, "petition": petition, "plank": plank })
 }

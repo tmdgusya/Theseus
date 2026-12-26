@@ -11,10 +11,14 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, SystemTime};
 use std::{fs, io, thread};
+
+use theseus_lang::Phrase;
+use theseus_ledger::files;
+use theseus_shield::Shield;
 
 use crate::bundle::{Bundle, Concept};
 use crate::canon::Error;
@@ -171,7 +175,9 @@ impl History {
             texts.extend(read.filter_map(|(id, text)| Some((id.clone(), text?))));
         }
         if !whole || texts.len() < pages.len() {
-            return Err(Error::Git(format!("{commit} cannot be read whole")));
+            return Err(Error::Git(
+                format!("git {commit} cannot be read whole").into(),
+            ));
         }
         let world = Arc::new(Bundle::build(self.root.clone(), files, texts));
         let mut worlds = lock(&self.worlds);
@@ -195,7 +201,7 @@ impl History {
         let mut found = Vec::new();
         while found.len() < asked.len() {
             let Some(end) = left.iter().position(|b| *b == b'\n') else {
-                return Err(Error::Git("cat-file: it stopped early".into()));
+                return Err(Error::Git("git cat-file: it stopped early".into()));
             };
             let head = String::from_utf8_lossy(&left[..end]).into_owned();
             left = &left[end + 1..];
@@ -207,7 +213,7 @@ impl History {
                 continue;
             };
             let Some(text) = left.get(..size) else {
-                return Err(Error::Git("cat-file: it stopped early".into()));
+                return Err(Error::Git("git cat-file: it stopped early".into()));
             };
             found.push(String::from_utf8(text.to_vec()).ok());
             left = left.get(size + 1..).unwrap_or_default();
@@ -219,13 +225,13 @@ impl History {
     /// and runs nothing, so it can be asked often.
     pub fn head(&self) -> Option<Head> {
         let dir = git_dir(&self.root)?;
-        let common = fs::read_to_string(dir.join("commondir"))
+        let common = files::read_to_string(dir.join("commondir"))
             .map_or_else(|_| dir.clone(), |to| dir.join(to.trim()));
-        let head = fs::read_to_string(dir.join("HEAD")).ok()?;
+        let head = files::read_to_string(dir.join("HEAD")).ok()?;
         let at = head.strip_prefix("ref: ").and_then(|name| {
             [&dir, &common]
                 .iter()
-                .find_map(|d| fs::read_to_string(d.join(name.trim())).ok())
+                .find_map(|d| files::read_to_string(d.join(name.trim())).ok())
         });
         let time = |file: &str| fs::metadata(common.join(file)).ok()?.modified().ok();
         Some(Head {
@@ -333,7 +339,8 @@ impl History {
 
     /// The same, with `asked` on its standard input.
     fn run(&self, args: &[&str], max: u64, asked: String) -> Result<(Vec<u8>, bool), Error> {
-        let mut child = Command::new("git")
+        let mut child = Shield::ours()
+            .git()
             .args(["--no-optional-locks", "--literal-pathspecs"])
             .args(["-c", "core.quotePath=false", "-C"])
             .arg(&self.root)
@@ -348,7 +355,7 @@ impl History {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| match e.kind() {
-                io::ErrorKind::NotFound => Error::Git("is not installed".into()),
+                io::ErrorKind::NotFound => Error::Git(Phrase::of(|l| l.git.not_installed)),
                 _ => e.into(),
             })?;
         if let Some(mut stdin) = child.stdin.take() {
@@ -367,12 +374,12 @@ impl History {
         let (mut out, mut whole) = match rx.recv_timeout(PATIENCE) {
             Ok(out) => (out, true),
             Err(_) => {
-                let _ = child.kill();
+                theseus_shield::kill(&mut child);
                 (rx.recv().unwrap_or_default(), false)
             }
         };
         if out.len() as u64 > max {
-            let _ = child.kill();
+            theseus_shield::kill(&mut child);
             out.truncate(max as usize);
             whole = false;
         }
@@ -385,7 +392,7 @@ impl History {
             let what = args.first().unwrap_or(&"");
             return Err(match git::failed(what, &said) {
                 halted @ Error::Halted(_) => halted,
-                _ => Error::Git(format!("{what}: {}", said.trim())),
+                _ => Error::Git(format!("git {what}: {}", said.trim()).into()),
             });
         }
         Ok((out, whole))
@@ -426,7 +433,7 @@ fn commit(record: &str) -> Option<Commit> {
 fn git_dir(root: &Path) -> Option<PathBuf> {
     root.canonicalize().ok()?.ancestors().find_map(|dir| {
         let dot = dir.join(".git");
-        let at = match fs::read_to_string(&dot) {
+        let at = match files::read_to_string(&dot) {
             Ok(file) => dir.join(file.strip_prefix("gitdir:")?.trim()),
             Err(_) => dot,
         };

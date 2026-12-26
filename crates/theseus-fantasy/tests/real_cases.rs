@@ -127,8 +127,9 @@ fn fantasies_stay_within_a_third_of_practice_material() {
             "{other}: room left unused"
         );
     }
-    assert_eq!(budget(1_000), 300);
-    assert_eq!(budget(9), 2);
+    assert_eq!(budget(Some(1_000)), Some(300));
+    assert_eq!(budget(Some(9)), Some(2));
+    assert_eq!(budget(None), None, "a share of no limit is no limit");
 
     let mut w = World::new();
     let work = w.work();

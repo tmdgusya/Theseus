@@ -1,14 +1,17 @@
 //! What was agreed about a piece of work (`spec/Briefing.tla`): what the sovereign said, in their
 //! words, and what was added to it. It is written down with the Task and never changes.
 
+use std::collections::BTreeSet;
+
 use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::proposals::has_table;
 use crate::{Ledger, MessageId, Result, TaskId};
 
 /// Words of the sovereign, and the message they are from.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Quoted {
     pub words: String,
     pub message: MessageId,
@@ -16,12 +19,49 @@ pub struct Quoted {
     pub pasted: bool,
 }
 
-/// What a Task is offered with.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// What a Task is offered with, or what is passed on to its crew later.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Brief {
+    #[serde(default)]
     pub said: Vec<Quoted>,
     /// By Theseus; for a part, by the crew that split it off.
+    #[serde(default)]
     pub added: Vec<String>,
+}
+
+impl Brief {
+    /// All of it in one text, in which what Theseus added is marked as that.
+    pub fn text(&self) -> String {
+        let said = self.said.iter().map(|q| q.words.clone());
+        let added = self.added.iter().map(|a| format!("Theseus added: {a}"));
+        said.chain(added).collect::<Vec<_>>().join("\n")
+    }
+
+    /// The same in one line, for a list of what was told.
+    pub fn line(&self) -> String {
+        let said = self.said.iter().map(|q| format!("“{}”", q.words));
+        let added = self.added.iter().map(|a| format!("Theseus added: {a}"));
+        let line = said.chain(added).collect::<Vec<_>>().join(" · ");
+        line.replace('\n', " ")
+    }
+
+    /// PassedOn.tla `Covered`: it says nothing that `others` do not say, whoever wrote it there.
+    pub fn is_in<'a>(&self, others: impl IntoIterator<Item = &'a Brief>) -> bool {
+        let mut had = BTreeSet::new();
+        for b in others {
+            had.extend(b.said.iter().map(|q| gist(&q.words)));
+            had.extend(b.added.iter().map(|a| gist(a)));
+        }
+        let own = self.said.iter().map(|q| &q.words).chain(&self.added);
+        own.map(|w| gist(w)).all(|w| had.contains(&w))
+    }
+}
+
+/// `words` without what makes no difference to whoever reads them again.
+fn gist(words: &str) -> String {
+    let words: Vec<_> = words.split_whitespace().map(str::to_lowercase).collect();
+    let words = words.join(" ");
+    words.trim_end_matches(['.', '!']).to_owned()
 }
 
 /// What holds for a Task: its own brief, or that of the work it tries again or is part of.
@@ -217,10 +257,14 @@ impl Ledger {
         agreed(&self.conn, task)
     }
 
-    /// What the sovereign said in `conversation`, oldest first. It may be quoted as their words.
+    /// What the sovereign said in `conversation`, oldest first. It may be quoted as their words, so
+    /// what a card passed on is not in it when it came back: Theseus wrote some of that
+    /// (PassedOn.tla `Own`).
     pub fn spoken(&self, conversation: TaskId) -> Result<Vec<Spoken>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, text FROM talk WHERE conversation = ?1 AND kind = 'said' ORDER BY id",
+            "SELECT id, text FROM talk t WHERE conversation = ?1 AND kind = 'said'
+             AND NOT EXISTS (SELECT 1 FROM words WHERE id = t.word AND card IS NOT NULL)
+             ORDER BY id",
         )?;
         let rows = stmt.query_map([conversation.0], |r| Ok((MessageId(r.get(0)?), r.get(1)?)))?;
         let mut spoken = Vec::new();

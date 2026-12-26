@@ -22,6 +22,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use theseus_lang::{Lang, Phrase};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio_util::sync::CancellationToken;
 
@@ -107,11 +108,11 @@ pub struct Access {
 pub enum Standing {
     /// Requests will carry a credential from `source` (or need none). `stored`: it is in the
     /// credential store, not the environment or the catalog.
-    Ready { source: String, stored: bool },
+    Ready { source: Phrase, stored: bool },
     /// Signed in. The token is stale, and the next request renews it first.
     Stale,
     /// Signed in once, but only signing in again helps now.
-    SignInAgain { why: String },
+    SignInAgain { why: Phrase },
     /// Nothing is stored, or a setting is missing beside it: these are the settings to set.
     /// `login`: signing in would do instead of the key.
     Missing { wants: Vec<String>, login: bool },
@@ -144,9 +145,6 @@ impl Default for Keyring {
 
 /// How often a refresh is tried when the provider could not be reached or was busy.
 const REFRESH_TRIES: u32 = 3;
-
-const SIGNED_IN: &str = "signed in";
-const STORED_KEY: &str = "stored key";
 
 impl Keyring {
     /// A keyring that reads settings through `env`, so callers and tests choose the source. The
@@ -196,7 +194,9 @@ impl Keyring {
         };
         match self.find_access(model, cancel).await {
             Err(AiError::Auth { message }) if !theirs => Err(AiError::Auth {
-                message: format!("{message}; `theseus login {}` connects it", model.provider),
+                message: Phrase::with(|lang| {
+                    lang.sign.connects(&message.is(lang), &model.provider)
+                }),
             }),
             access => access,
         }
@@ -222,7 +222,13 @@ impl Keyring {
             Some(Found::Key(StoredKey { key, vars })) => {
                 let base_url = self.base_url(endpoint, &vars)?;
                 let credential = Credential::Key(key);
-                Ok(self.open(endpoint, base_url, credential, &vars, STORED_KEY))
+                Ok(self.open(
+                    endpoint,
+                    base_url,
+                    credential,
+                    &vars,
+                    Lang::En.sign.stored_key,
+                ))
             }
             Some(Found::Token(token)) => {
                 let base_url = self.base_url(endpoint, &none)?;
@@ -230,7 +236,13 @@ impl Keyring {
                 let headers = flow(endpoint)?.request_headers(&token);
                 let base_url = token.base_url.unwrap_or(base_url);
                 let credential = Credential::Bearer(token.access);
-                let mut access = self.open(endpoint, base_url, credential, &none, SIGNED_IN);
+                let mut access = self.open(
+                    endpoint,
+                    base_url,
+                    credential,
+                    &none,
+                    Lang::En.sign.signed_in,
+                );
                 access.headers.extend(headers);
                 Ok(access)
             }
@@ -282,7 +294,7 @@ impl Keyring {
         tokio::select! {
             biased;
             found = task => found.map_err(|_| {
-                AiError::config("looking up the credential did not finish")
+                AiError::config(Phrase::of(|l| l.sign.unfinished))
             })?,
             _ = cancel.cancelled() => Err(AiError::Aborted),
         }
@@ -295,7 +307,7 @@ impl Keyring {
         cancel: &CancellationToken,
     ) -> Result<(Credential, String), AiError> {
         match &endpoint.auth {
-            Auth::None => Ok((Credential::None, "no key needed".to_owned())),
+            Auth::None => Ok((Credential::None, Lang::En.sign.no_key_needed.to_owned())),
             Auth::Key(key) => Ok((Credential::Key(key.clone()), "models.toml".to_owned())),
             Auth::Env(names) | Auth::Aws(names) | Auth::Gcp(names) => {
                 match (self.key(names), &endpoint.auth) {
@@ -353,7 +365,7 @@ impl Keyring {
             .collect();
         let ready = match held {
             Held::Key(_) => Some(Standing::Ready {
-                source: STORED_KEY.into(),
+                source: Phrase::of(|l| l.sign.stored_key),
                 stored: true,
             }),
             Held::OAuth { token, fresh } => {
@@ -365,19 +377,19 @@ impl Keyring {
                     }
                     Err(error) => return Err(error),
                     Ok(()) if fresh => Standing::Ready {
-                        source: SIGNED_IN.into(),
+                        source: Phrase::of(|l| l.sign.signed_in),
                         stored: true,
                     },
                     Ok(()) if self.rejected.has(&provider.id.0, &token) => Standing::SignInAgain {
-                        why: "the provider no longer accepts the stored sign-in".into(),
+                        why: Phrase::of(|l| l.sign.not_accepted),
                     },
                     Ok(()) => Standing::Stale,
                 })
             }
             Held::Nothing => {
                 let source = match &endpoint.auth {
-                    Auth::None => Some("no key needed".to_owned()),
-                    Auth::Key(_) => Some("models.toml".to_owned()),
+                    Auth::None => Some(Phrase::of(|l| l.sign.no_key_needed)),
+                    Auth::Key(_) => Some("models.toml".into()),
                     Auth::Env(names) | Auth::Aws(names) | Auth::Gcp(names) => {
                         let ambient = match &endpoint.auth {
                             Auth::Aws(_) => aws::present(&*self.env),
@@ -388,7 +400,7 @@ impl Keyring {
                         if source.is_none() {
                             wants.extend(names.first().cloned());
                         }
-                        source
+                        source.map(Phrase::from)
                     }
                 };
                 source.map(|source| Standing::Ready {
@@ -452,7 +464,7 @@ impl Keyring {
         cancel: &CancellationToken,
     ) -> Result<(), AiError> {
         if key.expose().is_empty() {
-            return Err(AiError::config("the key is empty"));
+            return Err(AiError::config(Phrase::of(|l| l.sign.empty_key)));
         }
         let stored = Stored::Key(StoredKey { key, vars });
         self.put(provider, Some(stored), cancel).await?;
@@ -515,7 +527,7 @@ impl Keyring {
 /// The sign-in that keys this endpoint.
 fn flow(endpoint: &Endpoint) -> Result<&'static Flow, AiError> {
     let Some(login) = endpoint.login.as_deref() else {
-        return Err(AiError::config("this provider has no sign-in"));
+        return Err(AiError::config(Phrase::of(|l| l.sign.no_sign_in)));
     };
     Flow::named(login).ok_or_else(|| AiError::config(format!("unknown sign-in `{login}`")))
 }
@@ -543,12 +555,9 @@ fn placeholders(url: &str) -> impl Iterator<Item = &str> {
 
 fn unset(names: &[String]) -> AiError {
     let message = match names {
-        [] => "nothing is stored for this provider".to_owned(),
-        [name] => format!("environment variable {name} is not set"),
-        names => format!(
-            "none of the environment variables {} is set",
-            names.join(", ")
-        ),
+        [] => Phrase::of(|l| l.sign.nothing_stored).to_owned(),
+        [name] => Phrase::of(|l| l.sign.unset(&name)),
+        names => Phrase::of(|l| l.sign.none_set(&names.join(", "))),
     };
     AiError::Auth { message }
 }

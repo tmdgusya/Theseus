@@ -37,10 +37,12 @@ The commands above use the World and the Ledger of the folder you are in; in thi
 - `theseus-loop`: the code-mode agent loop. The model's only tool is `run(code)`. Its semantics are `spec/AgentLoop.tla`.
 - `theseus-script`: strips TypeScript types with oxc and runs each execution in a fresh QuickJS runtime, with time and randomness routed through the journal.
 - `theseus-host`: the host API registry (one table makes both the functions and the `.d.ts` the model sees), effect grades, the journal protocol, replay, and policy.
+- `theseus-shield`: the shield around what is Theseus's own, off until the user turns it on: the one list of what is kept, the two `bwrap` a run's commands go behind, and the checks of the file calls ([design](../world/decisions/2026-12-26-shield-for-crews.md)). Every `git` that Theseus runs in a project goes through `Shield::ours()`.
 - `theseus-ledger`: SQLite for executions, journal, runs, Tasks, Petitions, logbook, spend and budgets. Append-only tables are enforced by triggers.
 - `theseus-canon`: parses and validates the OKF bundle, follows the Thread up to the Vision, and implements `Canon.tla`'s propose, approve, inscribe and verify.
 - `theseus-crew`: roles as Markdown data with least-privilege grants, crew runs that fall back across models, and the swarm dispatcher (`spec/Dispatch.tla`).
 - `theseus-tui`: the ratatui bridge and the black-sail art (braille, block, ASCII and silhouette renderers, five palettes).
+- `theseus-lang`: what the bridge itself says, in every language it speaks, and which one that is ([below](#what-the-bridge-says)).
 - `theseus-pictures`: makes a picture ready to leave the machine: known by its content, written anew without metadata, scaled down where it is too large.
 - `theseus-dream`: the sleep scheduler (`spec/Dreaming.tla` transcribed), the dream phases Replay, Abstract and Anticipate, and the morning report.
 - `theseus-genesis`: how a World begins: the first goal, three questions, one card, and the World written once the user agrees (`spec/Genesis.tla`).
@@ -54,7 +56,7 @@ The commands above use the World and the Ledger of the folder you are in; in thi
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-spec/check.sh                 # TLC on all 32 models
+spec/check.sh                 # TLC on all 40 models
 spec/trace-check.sh           # the real binary against Journal.tla
 spec/logbook-trace-check.sh   # the real binary against Logbook.tla
 spec/loop-trace-check.sh      # the real binary against AgentLoop.tla
@@ -65,9 +67,10 @@ scripts/import-pi-catalog.py --check  # the bundled models are what pi's release
 
 The spec scripts need Java and `tla2tools.jar`. Set `TLA2TOOLS` to the jar, or get one with `TLA2TOOLS="$(scripts/fetch-tla.sh)"`.
 
-- `spec/check.sh` model-checks 23 models of the protocols, and the 4 `*Trace.tla` modules with their sample traces.
+- `spec/check.sh` model-checks the models of the protocols, and the 4 `*Trace.tla` modules with their sample traces.
 - The four trace checks run the real `theseus` binary through scenarios with a crash injected at every event, export what happened as traces, and have TLC replay each trace with the spec's own actions. Every check also keeps a list of known gaps that TLC must keep rejecting. All four lists are empty now. The logbook, loop and dispatch checks each found real bugs, and those bugs are fixed. See [`spec/README.md`](../spec/README.md) for what each one catches.
-- Model-based tests tie the Genesis, connection and night specs to the code. A BFS of the Genesis state machine reaches exactly TLC's 580,444 `Genesis.tla` states. The keyring's state machine and the bridge's `/models` flow reach exactly TLC's 26,447 and 80,912 states, edge for edge. A BFS of the dream scheduler reaches exactly TLC's 1,226 `Dreaming.tla` states. A model test drives all ten `Fantasy.tla` actions. A 10,000-step refinement test checks the improvement store against `SelfImprove.tla`, and `crates/theseus-improve/mutants.sh` confirms that three planted bugs are caught.
+- Model-based tests tie the Genesis, connection and night specs to the code. A BFS of the Genesis state machine reaches exactly TLC's 580,444 `Genesis.tla` states. The keyring's state machine and the bridge's `/models` flow reach exactly TLC's 26,447 and 80,912 states, edge for edge. A BFS of the dream scheduler reaches exactly TLC's 1,226 `Dreaming.tla` states, with a budget and without one. A model test drives all ten `Fantasy.tla` actions. A 10,000-step refinement test checks the improvement store against `SelfImprove.tla`, and `crates/theseus-improve/mutants.sh` confirms that three planted bugs are caught.
+- The tests of the shield need `bwrap` and the right to make user namespaces. Where either is missing they say `skipped:` and why, and check nothing; with `THESEUS_NEEDS_SHIELD=1`, as in CI, they fail instead.
 - CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) runs four jobs on every push: `rust` (fmt, clippy, test), `specs` (`spec/check.sh`), `trace` (all four trace checks), and `world` (`scripts/validate-world.py`). The `rust` job installs Java and tla2tools, because the self-improvement gates in the tests run `spec/check.sh`.
 
 ## How smooth the bridge is
@@ -111,6 +114,23 @@ WALK_FROM=113 WALK_FILE=/tmp/steps cargo test -p theseus-tui --lib a_walk_that_w
 
 When you mend a fault, keep its steps as a test in `crates/theseus-tui/src/walk/found.rs`. When you add something that can be picked or typed, teach the walk about it: what it may do to the ship (`ship.rs`), and what must hold (`Walker::check`).
 
+## What the bridge says
+
+Buttons, hints, notices, errors and every other fixed sentence of the bridge are in one crate, `theseus-lang`, and nowhere else.
+
+To add one, name it in its group in `texts.rs`, as `name` or, with what is put into it, as `name(title, n: usize)`, and write it in `en.rs` and in `ko.rs`; it does not compile until both have it. Then draw it as `self.lang.group.name(&title, n)`, or say it as `Phrase::of(|l| l.group.name(&title, n))` where it goes into an answer of the engine or into a record.
+
+- `texts.rs` names each text and what is put into it. `en.rs` and `ko.rs` are one table of that shape each, so a text that is missing in one language does not compile. Tests of the crate read both tables for a text that is empty, not translated, in another tone, or without something that English tells, and for a button that is too long for a narrow window.
+- Something that is drawn asks its language for the words: `lang.act.start_it`, `lang.act.start(title)`.
+- What is said before it is known who reads it, such as an answer of the engine or a record in the Ledger, is a `Phrase`: the sentence in every language. `Phrase::of(|l| l.act.stop_it)` makes one, `.is(lang)` reads it, and `.en()` is for logs, the command line and models. A record from before there were languages reads as a `Phrase` that is the same in each.
+- Nothing is decided by a text. A button is a `Choice`, a refusal is an enum, and a test that needs the words of a button takes them from the table.
+- Names stay as they are in every language: views, commands, modes, settings, pages of the World.
+- A particle after something put in depends on how that is read aloud in Korean. `josa.rs` chooses it: `josa::eul(name)` is 을 or 를. Word the sentence so that none is needed where you can.
+
+A new language is a table beside `ko.rs`, a line in `Lang`, in the table how it is told from what people write (`Tells`), and its name in every table.
+
+The random walk of `crates/theseus-tui/src/walk.rs` presses keys in every language, and changes it on the way. It tells when a hint of the footer is pushed out that English has room for, and one walk in which everything written is Korean tells of each word of English that is left on the screen.
+
 ## Pictures
 
 `scripts/pictures.py target/release/theseus` makes the pictures of the README again from a binary, in a real terminal. Its first lines say what it needs.
@@ -145,9 +165,9 @@ The design documents live in [`world/`](../world/index.md). The directory is an 
 ## Key decisions
 
 - **Canon = OKF bundle + git.** Markdown that people and agents read together is the source of truth. The git history is the record of the ship's plank replacements. What is told of the past takes its names from there too (`History::name` and `History::world` in `theseus-canon`), never from the page as it reads today.
-- **Ledger = SQLite.** Fast-changing Task, run, journal and spend state stays out of the Canon. It also has what the user decided about a page. A rule holds by that record and not by what its page says (`Rules` in `theseus-genesis`), because whoever can write a file can write a signature too.
+- **Ledger = SQLite.** Fast-changing Task, run, journal and spend state stays out of the Canon. It also has what the user decided about a page. A rule holds by that record and not by what its page says (`Rules` in `theseus-genesis`), because whoever can write a file can write a signature too. Nothing but SQLite opens its files: open any path that somebody names with `theseus_ledger::files` and not with `std::fs`, because closing the ledger's file once drops every lock this process has on it. `crates/theseus-ledger/tests/files.rs` finds who forgets.
 - **Index = derived data.** Graph edges, full-text search and embeddings can be rebuilt from the Canon at any time. Not built yet.
 - **The formal spec is the foundation.** Core protocols are written in TLA+ first, checked with TLC, then implemented. Charter articles are invariants of the spec.
-- **Execution is YOLO.** No sandbox, no per-action approval, no confirmation of external actions. Safety comes from a verified skeleton: budgets, abort, and no re-execution of a non-idempotent effect.
+- **Execution is YOLO.** No sandbox, no per-action approval, no confirmation of external actions. Safety comes from a verified skeleton: budgets, abort, and no re-execution of a non-idempotent effect. The user may turn on [a shield](../world/decisions/2026-12-26-shield-for-crews.md) around Theseus's own records, settings and sign-ins; it is off by default and fences nothing else in.
 - **The Harness Engine is provider-agnostic.** It is built in Rust and split into layers like pi: `theseus-ai`, then `theseus-loop`, then the binary. The Charter is enforced by policy on every host call.
 - **Typed relations live under the OKF extension key `theseus:`.** OKF links carry no type, so an extension key holds them. OKF requires unknown keys to be preserved, so this does not break the standard.

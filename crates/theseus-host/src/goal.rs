@@ -4,6 +4,8 @@
 
 use std::fmt;
 
+use theseus_lang::{Lang, Phrase};
+
 /// Longest text of a goal and of what it is done by, in characters.
 const TEXT: usize = 300;
 
@@ -82,7 +84,7 @@ fn is_day(text: &str) -> bool {
 
 impl GoalOrder {
     /// Reads the line. What is not one of the additions belongs to the words.
-    pub fn parse(line: &str) -> Result<GoalOrder, String> {
+    pub fn parse(line: &str) -> Result<GoalOrder, Phrase> {
         let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
         let mut order = GoalOrder {
             words: String::new(),
@@ -98,7 +100,7 @@ impl GoalOrder {
                 && order.by.is_none()
             {
                 if !is_day(day) {
-                    return Err(format!("{day:?} is not a day; write it as 2027-01-31"));
+                    return Err(Phrase::of(|l| l.scribe.no_day(&day)));
                 }
                 order.by = Some(day.to_owned());
             } else if let Some(when) = last.strip_prefix("done when ")
@@ -116,21 +118,17 @@ impl GoalOrder {
             .flatten()
         {
             if text.is_empty() || text.chars().count() > TEXT {
-                return Err(format!("a goal needs 1 to {TEXT} characters of text"));
+                return Err(Phrase::of(|l| l.scribe.goal_length(&TEXT)));
             }
         }
         Ok(order)
     }
 
     /// The goal as a card calls it.
-    pub fn called(&self) -> String {
+    pub fn called(&self, lang: Lang) -> String {
         let mut more = Vec::new();
-        if let Some(day) = &self.by {
-            more.push(format!("by {day}"));
-        }
-        if let Some(when) = &self.done_when {
-            more.push(format!("done when “{when}”"));
-        }
+        more.extend(self.by.as_ref().map(|day| lang.can.by(day)));
+        more.extend(self.done_when.as_ref().map(|when| lang.can.done_when(when)));
         match more.is_empty() {
             true => format!("“{}”", self.words),
             false => format!("“{}” ({})", self.words, more.join(", ")),

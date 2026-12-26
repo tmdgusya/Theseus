@@ -12,6 +12,7 @@ theseus-ai = { path = "../theseus-ai" }
 theseus-genesis = { path = "../theseus-genesis" }
 theseus-host = { path = "../theseus-host" }
 theseus-improve = { path = "../theseus-improve" }
+theseus-lang = { path = "../theseus-lang" }
 theseus-loop = { path = "../theseus-loop" }
 theseus-night = { path = "../theseus-night" }
 theseus-pictures = { path = "../theseus-pictures" }

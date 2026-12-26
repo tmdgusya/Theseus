@@ -7,6 +7,7 @@
 mod acts;
 mod brief;
 mod changes;
+pub mod files;
 mod ground;
 mod hold;
 mod images;
@@ -15,6 +16,7 @@ mod opening;
 mod parts;
 mod proposals;
 mod rules;
+mod shields;
 mod spend;
 mod stop;
 mod talk;
@@ -32,6 +34,7 @@ use rusqlite::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use theseus_lang::{Lang, Phrase};
 
 pub use brief::{Agreed, Brief, Quoted, Spoken, agreed, is_own, pasted};
 pub use changes::{Changes, FileChange, LeftOut, Look, NewChange, Rewrite, changes_in, changes_of};
@@ -46,18 +49,19 @@ pub use opening::{PATIENCE, Saw, Step, bring_up, bring_up_tables, connect};
 pub use parts::{picked_with, waiting_parts};
 pub use proposals::*;
 pub use rules::{Held, PickedPage, Rule, RulePick, RuleWords, Seen, held_to, rule_picks};
-pub use talk::{CONVERSATION, newer_offer};
+pub use shields::{ShieldTurn, Shields, shields_of};
+pub use talk::{CONVERSATION, newer_offer, offered_in};
 pub use text::{disguises, plain, plain_json, revealed};
 pub use types::*;
 pub use verdict::VERDICTS;
 pub use words::{
-    Answer, Hearing, MAX_WORD, MAX_WORDS, Told, Word, answer_to, takes_words, told, told_word,
-    words_to,
+    Answer, Hearing, MAX_WORD, MAX_WORDS, Sent, Told, Word, answer_to, takes_words, told,
+    told_word, words_to,
 };
 
 /// Migrations in order; a ledger at version `n` has applied the first `n`. A fresh ledger runs
 /// them all, so every migration is exercised by every new ledger.
-const MIGRATIONS: [&str; 26] = [
+const MIGRATIONS: [&str; 29] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -84,6 +88,9 @@ const MIGRATIONS: [&str; 26] = [
     include_str!("schema_v24.sql"),
     include_str!("schema_v25.sql"),
     include_str!("schema_v26.sql"),
+    include_str!("schema_v27.sql"),
+    include_str!("schema_v28.sql"),
+    include_str!("schema_v29.sql"),
 ];
 
 #[derive(Debug)]
@@ -92,7 +99,11 @@ pub enum Error {
     /// Another process was writing for longer than [`PATIENCE`]; nothing was written here. Which
     /// other process keeps the ship, when one does.
     Busy(Option<String>),
-    /// A row the caller named does not exist, or is in a state that forbids the operation.
+    /// There is no such record.
+    Missing(String),
+    /// A row the caller named is in a state that forbids the operation: for whoever reads it on
+    /// the bridge, and the same for anybody else.
+    Told(Phrase),
     Invalid(String),
 }
 
@@ -103,17 +114,42 @@ impl fmt::Display for Error {
                 Some(why) => write!(f, "ledger: {why}"),
                 None => write!(f, "ledger: {e}"),
             },
-            Error::Busy(keeper) => {
-                write!(f, "ledger: another process is still writing it")?;
-                if let Some(keeper) = keeper {
-                    write!(f, " ({keeper} has it open)")?;
-                }
-                write!(
-                    f,
-                    ". The disk may be very busy. Nothing was changed; try again in a moment"
-                )
-            }
+            Error::Busy(_) => write!(f, "ledger: {}", self.said(Lang::En)),
+            Error::Missing(id) => write!(f, "ledger: no {id}"),
+            Error::Told(m) => write!(f, "ledger: {}", m.en()),
             Error::Invalid(m) => write!(f, "ledger: {m}"),
+        }
+    }
+}
+
+impl Error {
+    /// The ledger's file did not take a word, or give one.
+    pub fn is_of_file(&self) -> bool {
+        matches!(self, Error::Sqlite(_) | Error::Busy(_))
+    }
+
+    /// The same for whoever reads it on the bridge.
+    pub fn said(&self, lang: Lang) -> String {
+        let t = &lang.records;
+        match self {
+            Error::Sqlite(e) => match self.refusal() {
+                Some(why) => why.said(lang).into(),
+                None => e.to_string(),
+            },
+            Error::Busy(keeper) => t.busy_then(&match keeper {
+                Some(keeper) => t.busy_by(keeper),
+                None => t.busy.into(),
+            }),
+            // where the others of its kind are
+            Error::Missing(id) => match id.split_once('/').map(|(kind, _)| kind) {
+                Some("proposal") => t.no_change(id),
+                Some("petition") => t.no_question(id),
+                Some("picture") => t.no_picture(id),
+                Some("task") => t.no_work(id),
+                _ => t.missing(id),
+            },
+            Error::Told(m) => m.is(lang).into(),
+            Error::Invalid(m) => m.clone(),
         }
     }
 }
@@ -167,6 +203,7 @@ pub fn args_hash(args: &[Value]) -> String {
 pub fn read_only(path: &Path) -> Result<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags)?;
+    files::opened(path);
     conn.busy_timeout(patience())?;
     Ok(conn)
 }
@@ -178,14 +215,10 @@ fn version(conn: &Connection) -> Result<i64> {
 /// Why a ledger at version `found` cannot be read here.
 fn foreign(found: i64) -> Error {
     let ours = MIGRATIONS.len();
-    Error::Invalid(if found > ours as i64 {
-        format!(
-            "a newer Theseus wrote it (version {found}, and this one knows {ours}). Update Theseus to open it"
-        )
+    Error::Told(if found > ours as i64 {
+        Phrase::of(|l| l.records.newer_build(&found, &ours))
     } else {
-        format!(
-            "an older Theseus wrote it (version {found}, and this one reads {ours}). Open Theseus there once, and it is brought up to date"
-        )
+        Phrase::of(|l| l.records.older_build(&found, &ours))
     })
 }
 
@@ -338,7 +371,7 @@ impl Ledger {
                 |row| Ok(execution_row(row)),
             )
             .optional()?
-            .ok_or_else(|| Error::Invalid(format!("no {id}")))?
+            .ok_or_else(|| Error::Missing(id.to_string()))?
     }
 
     /// The folder an execution's work began in: its run's, when a run asked for it.
@@ -466,7 +499,7 @@ impl Ledger {
         &self,
         id: ExecutionId,
         seq: Seq,
-        question: &str,
+        question: impl Into<Phrase>,
         intent: Option<(&CallKey, Grade)>,
         options: &[String],
     ) -> Result<PetitionId> {
@@ -474,13 +507,15 @@ impl Ledger {
             [] => None,
             some => Some(serde_json::to_string(some)?),
         };
+        let question = question.into();
         let tx = self.write()?;
         if let Some((key, grade)) = intent {
             insert_intent(&tx, id, seq, key, grade)?;
         }
         tx.execute(
-            "INSERT INTO petitions (execution_id, seq, question, options) VALUES (?1, ?2, ?3, ?4)",
-            params![id.0, seq, question, options_json],
+            "INSERT INTO petitions (execution_id, seq, question, options, words)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id.0, seq, question.en(), options_json, question.record()],
         )?;
         let petition = PetitionId(tx.last_insert_rowid());
         let n = tx.execute(
@@ -499,7 +534,7 @@ impl Ledger {
         let conn_tx = self.write()?;
         let p = petition_by_id(&conn_tx, petition)?;
         if p.answer.is_some() {
-            return Err(Error::Invalid(format!("{petition} is already answered")));
+            return Err(Error::Told(Phrase::of(|l| l.records.answered(&petition))));
         }
         let parked_call = conn_tx
             .query_row(
@@ -514,9 +549,7 @@ impl Ledger {
         let answer = &match (judges, Verdict::said(answer)) {
             (true, Some((verdict, words))) => verdict.with(words),
             (true, None) => {
-                return Err(Error::Invalid(format!(
-                    "{petition} takes a yes or a no: answer `approve` or `reject`. Words may follow a colon, as in `reject: not this week`"
-                )));
+                return Err(Error::Told(Phrase::of(|l| l.records.yes_or_no(&petition))));
             }
             (false, _) => answer.to_owned(),
         };
@@ -534,7 +567,7 @@ impl Ledger {
         expect_one(n, || format!("{} is not parked", p.execution))?;
         let text = format!(
             "Captain's decision on {petition} ({:?}): {answer}",
-            p.question
+            p.question.en()
         );
         self.log_captain(&conn_tx, Ref::Petition(petition), &text)?;
         let answered = petition_by_id(&conn_tx, petition)?;
@@ -559,7 +592,7 @@ impl Ledger {
     /// waits for nobody.
     pub fn open_petitions(&self) -> Result<Vec<Petition>> {
         let mut stmt = self.conn.prepare(
-            "SELECT p.id, p.execution_id, p.seq, p.question, p.answer, p.answered_at, p.options
+            "SELECT p.id, p.execution_id, p.seq, p.question, p.answer, p.answered_at, p.options, p.words
              FROM petitions p JOIN executions e ON e.id = p.execution_id
              WHERE p.answer IS NULL AND e.status = 'parked' ORDER BY p.id",
         )?;
@@ -573,7 +606,7 @@ impl Ledger {
         id: ExecutionId,
     ) -> Result<Vec<(PetitionId, Verdict, String)>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, execution_id, seq, question, answer, answered_at, options FROM petitions
+            "SELECT id, execution_id, seq, question, answer, answered_at, options, words FROM petitions
              WHERE execution_id = ?1 AND answer IS NOT NULL ORDER BY id",
         )?;
         let all = stmt.query_map([id.0], petition_row)?;
@@ -595,7 +628,7 @@ impl Ledger {
     pub fn petition_at(&self, id: ExecutionId, seq: Seq) -> Result<Option<Petition>> {
         self.conn
             .query_row(
-                "SELECT id, execution_id, seq, question, answer, answered_at, options FROM petitions
+                "SELECT id, execution_id, seq, question, answer, answered_at, options, words FROM petitions
                  WHERE execution_id = ?1 AND seq = ?2",
                 params![id.0, seq],
                 petition_row,
@@ -633,9 +666,9 @@ impl Ledger {
     pub fn append_log(&self, e: &NewLogEntry) -> Result<EntryId> {
         let cites = serde_json::to_string(&e.cites)?;
         self.conn.execute(
-            "INSERT OR IGNORE INTO logbook (watch, kind, text, template, cites, signer, dream, corrects, execution_id, seq)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            params![e.watch, e.kind, e.text, e.template, cites, e.signer, e.dream, e.corrects.map(|c| c.0), e.execution.0, e.seq],
+            "INSERT OR IGNORE INTO logbook (watch, kind, text, template, cites, signer, dream, corrects, execution_id, seq, words)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![e.watch, e.kind, e.text.en(), e.template, cites, e.signer, e.dream, e.corrects.map(|c| c.0), e.execution.0, e.seq, e.text.record()],
         )?;
         let id = self.conn.query_row(
             "SELECT id FROM logbook WHERE execution_id = ?1 AND seq = ?2",
@@ -758,7 +791,7 @@ impl Ledger {
             Ref::Call(id, seq) => {
                 let j = self
                     .journal_entry(id, seq)?
-                    .ok_or_else(|| Error::Invalid(format!("no {r}")))?;
+                    .ok_or_else(|| Error::Missing(r.to_string()))?;
                 json!({
                     "execution": id.to_string(),
                     "seq": j.seq,
@@ -775,7 +808,7 @@ impl Ledger {
                     "id": id.to_string(),
                     "execution": p.execution.to_string(),
                     "seq": p.seq,
-                    "question": p.question,
+                    "question": p.question.en(),
                     "answer": p.answer,
                     "answered_at": p.answered_at,
                 })
@@ -800,7 +833,9 @@ impl Ledger {
                         _ => None,
                     },
                     "error": match &p.inscription {
-                        Some((Inscription::Refused(why) | Inscription::Failed(why), _)) => Some(why),
+                        Some((Inscription::Refused(why) | Inscription::Failed(why), _)) => {
+                            Some(why.en())
+                        }
                         _ => None,
                     },
                 })
@@ -808,11 +843,12 @@ impl Ledger {
             Ref::Word(id) => {
                 let told = self
                     .told_word(id)?
-                    .ok_or_else(|| Error::Invalid(format!("no {r}")))?;
+                    .ok_or_else(|| Error::Missing(r.to_string()))?;
                 json!({
                     "id": id.to_string(),
                     "task": told.word.task.to_string(),
                     "text": told.word.text,
+                    "card": told.word.sent.as_ref().map(|s| s.card.to_string()),
                     "at": told.word.at,
                     "heard_by": told.heard.iter().map(|h| h.run.to_string()).collect::<Vec<_>>(),
                     "answered": told.answered,
@@ -823,7 +859,7 @@ impl Ledger {
             Ref::Log(id) => {
                 let e = self
                     .log_entry(id)?
-                    .ok_or_else(|| Error::Invalid(format!("no {r}")))?;
+                    .ok_or_else(|| Error::Missing(r.to_string()))?;
                 json!({
                     "id": id.to_string(),
                     "at": e.at,
@@ -865,7 +901,7 @@ impl Ledger {
                 |row| Ok(task_row(row)),
             )
             .optional()?
-            .ok_or_else(|| Error::Invalid(format!("no {id}")))??;
+            .ok_or_else(|| Error::Missing(id.to_string()))??;
         self.with_deps(task)
     }
 
@@ -916,8 +952,19 @@ impl Ledger {
         self.create_run_with(r, &Attempt::default())
     }
 
+    /// The run that a limit ended `task` at ([`cut_short`]).
+    pub fn cut_short(&self, task: TaskId) -> Result<Option<RunId>> {
+        cut_short(&self.conn, task)
+    }
+
+    /// The run whose work `task` can go on with ([`Attempt::goes_on`]).
+    pub fn goes_on(&self, task: TaskId) -> Result<Option<RunId>> {
+        goes_on(&self.conn, task)
+    }
+
     /// Records a run as one attempt at its Task. A retry branches from the last message of the
-    /// run it retries: its transcript is that run's, minus its end, plus its own entries.
+    /// run it retries: its transcript is that run's, minus its end, plus its own entries. So does
+    /// one that goes on with work that a limit ended.
     pub fn create_run_with(&self, r: &NewRun, attempt: &Attempt) -> Result<RunId> {
         let tx = self.write()?;
         let id = insert_run(&tx, r, attempt)?;
@@ -933,7 +980,7 @@ impl Ledger {
                 |row| Ok(run_row(row)),
             )
             .optional()?
-            .ok_or_else(|| Error::Invalid(format!("no {id}")))?
+            .ok_or_else(|| Error::Missing(id.to_string()))?
     }
 
     /// The runs that served `task`, oldest first: its attempts.
@@ -1026,7 +1073,7 @@ impl Ledger {
     // ── transcript ──────────────────────────────────────────────────────────────
 
     /// A run's transcript, oldest entry first: the chain of parents from its last entry, which
-    /// for a retry runs back through the transcript of the run it retries.
+    /// for one that goes on from another run goes back through the transcript of that one.
     pub fn session(&self, run: RunId) -> Result<Vec<SessionEntry>> {
         let mut stmt = self.conn.prepare(
             "WITH RECURSIVE chain(id) AS (
@@ -1172,29 +1219,37 @@ fn insert_task(tx: &Connection, t: &NewTask, orders: &Orders) -> Result<TaskId> 
 
 /// [`Ledger::create_run_with`] in the caller's transaction.
 fn insert_run(tx: &Connection, r: &NewRun, attempt: &Attempt) -> Result<RunId> {
-    let branch_from: Option<i64> = match attempt.retry_of {
+    if let Some(of) = attempt.retry_of {
+        let (task, status): (i64, String) = tx
+            .query_row(
+                "SELECT task_id, status FROM runs WHERE id = ?1",
+                [of.0],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| Error::Invalid(format!("no {of} to retry")))?;
+        if task != r.task.0 || status != RunStatus::Ended.as_str() {
+            return Err(Error::Invalid(format!(
+                "{of} is not an ended run of {}; only that can be retried",
+                r.task
+            )));
+        }
+    } else if attempt.goes_on.is_some() && attempt.goes_on != goes_on(tx, r.task)? {
+        return Err(Error::Invalid(format!(
+            "{} does not go on with a run that a limit ended",
+            r.task
+        )));
+    }
+    let after = attempt.retry_of.or(attempt.goes_on);
+    let branch_from: Option<i64> = match after {
         None => None,
         Some(of) => {
-            let (task, status): (i64, String) = tx
-                .query_row(
-                    "SELECT task_id, status FROM runs WHERE id = ?1",
-                    [of.0],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()?
-                .ok_or_else(|| Error::Invalid(format!("no {of} to retry")))?;
-            if task != r.task.0 || status != RunStatus::Ended.as_str() {
-                return Err(Error::Invalid(format!(
-                    "{of} is not an ended run of {}; only that can be retried",
-                    r.task
-                )));
-            }
             let end: Option<i64> = tx.query_row(
                 "SELECT max(id) FROM session_entries WHERE run_id = ?1 AND kind = 'end'",
                 [of.0],
                 |r| r.get(0),
             )?;
-            // The end entry's parent: the last message of the retried run's transcript.
+            // The end entry's parent: the last message of that run's transcript.
             tx.query_row(
                 "SELECT parent FROM session_entries WHERE id = ?1",
                 [end],
@@ -1207,7 +1262,7 @@ fn insert_run(tx: &Connection, r: &NewRun, attempt: &Attempt) -> Result<RunId> {
     tx.execute(
         "INSERT INTO runs (task_id, origin, role, model, plank_set, world, status, chain, retry_of, branch_from, dir)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7, ?8, ?9,
-                 coalesce((SELECT dir FROM runs WHERE id = ?8),
+                 coalesce((SELECT dir FROM runs WHERE id = ?11),
                           (SELECT r.dir FROM tasks t
                            JOIN run_calls c ON c.execution_id = t.created_by_execution
                            JOIN runs r ON r.id = c.run_id WHERE t.id = ?1),
@@ -1223,9 +1278,32 @@ fn insert_run(tx: &Connection, r: &NewRun, attempt: &Attempt) -> Result<RunId> {
             attempt.retry_of.map(|of| of.0),
             branch_from,
             here(),
+            after.map(|of| of.0),
         ],
     )?;
     Ok(RunId(tx.last_insert_rowid()))
+}
+
+/// The run that a limit ended `task` at, on its turns or on what may be spent: whatever goes on
+/// with that work goes on from there.
+pub fn cut_short(conn: &Connection, task: TaskId) -> Result<Option<RunId>> {
+    let sql = "SELECT id FROM runs r WHERE task_id = ?1 AND origin = 'waking'
+                 AND json_extract(stop, '$.reason') = 'budget'
+                 AND id = (SELECT max(id) FROM runs WHERE task_id = ?1)
+                 AND NOT EXISTS (SELECT 1 FROM conversations c WHERE c.task_id = r.task_id)";
+    Ok(conn
+        .query_row(sql, [task.0], |r| r.get(0).map(RunId))
+        .optional()?)
+}
+
+/// The run whose work `task` goes on with: the work it tries again was [`cut_short`].
+fn goes_on(conn: &Connection, task: TaskId) -> Result<Option<RunId>> {
+    let of = conn
+        .query_row("SELECT of FROM tries WHERE task_id = ?1", [task.0], |r| {
+            r.get(0).map(TaskId)
+        })
+        .optional()?;
+    of.map_or(Ok(None), |of| cut_short(conn, of))
 }
 
 const LOG_COLUMNS: &str =
@@ -1300,7 +1378,7 @@ fn task_row(row: &Row) -> Result<Task> {
 const RUN_COLUMNS: &str = "id, task_id, origin, role, model, plank_set, world, status, stop, started_at, ended_at, chain, retry_of, branch_from";
 
 const DISPATCH_COLUMNS: &str =
-    "id, task_id, autonomy, role, rule, decision, reason, gate, at, standing, pick, word";
+    "id, task_id, autonomy, role, rule, decision, reason, gate, at, standing, pick, word, words";
 
 fn dispatch_row(row: &Row) -> Result<Dispatch> {
     Ok(Dispatch {
@@ -1310,7 +1388,7 @@ fn dispatch_row(row: &Row) -> Result<Dispatch> {
         role: row.get(3)?,
         rule: row.get(4)?,
         decision: row.get::<_, String>(5)?.parse().map_err(Error::Invalid)?,
-        reason: row.get(6)?,
+        reason: Phrase::recorded(row.get(6)?, row.get::<_, Option<String>>(12)?.as_deref()),
         gate: row.get::<_, Option<i64>>(7)?.map(ExecutionId),
         at: row.get(8)?,
         standing: row.get::<_, Option<i64>>(9)?.map(ModeChangeId),
@@ -1378,19 +1456,20 @@ fn complete(conn: &Connection, id: ExecutionId, seq: Seq, result: &Value) -> Res
 /// `record_dispatch`'s writes, inside the caller's transaction.
 fn insert_dispatch(conn: &Connection, d: &NewDispatch) -> Result<DispatchId> {
     conn.execute(
-        "INSERT INTO dispatches (task_id, autonomy, role, rule, decision, reason, gate, standing, pick, word)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        "INSERT INTO dispatches (task_id, autonomy, role, rule, decision, reason, gate, standing, pick, word, words)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             d.task.0,
             d.autonomy.as_str(),
             d.role,
             d.rule,
             d.decision.as_str(),
-            d.reason,
+            d.reason.en(),
             d.gate.map(|g| g.0),
             d.standing.map(|o| o.0),
             d.pick.map(|p| p.0),
-            d.word
+            d.word,
+            d.reason.record()
         ],
     )?;
     let id = DispatchId(conn.last_insert_rowid());
@@ -1411,12 +1490,12 @@ fn insert_dispatch(conn: &Connection, d: &NewDispatch) -> Result<DispatchId> {
 
 fn petition_by_id(conn: &Connection, id: PetitionId) -> Result<Petition> {
     conn.query_row(
-        "SELECT id, execution_id, seq, question, answer, answered_at, options FROM petitions WHERE id = ?1",
+        "SELECT id, execution_id, seq, question, answer, answered_at, options, words FROM petitions WHERE id = ?1",
         [id.0],
         petition_row,
     )
     .optional()?
-    .ok_or_else(|| Error::Invalid(format!("no {id}")))
+    .ok_or_else(|| Error::Missing(id.to_string()))
 }
 
 fn petition_row(row: &Row) -> rusqlite::Result<Petition> {
@@ -1424,7 +1503,7 @@ fn petition_row(row: &Row) -> rusqlite::Result<Petition> {
         id: PetitionId(row.get(0)?),
         execution: ExecutionId(row.get(1)?),
         seq: row.get(2)?,
-        question: row.get(3)?,
+        question: Phrase::recorded(row.get(3)?, row.get::<_, Option<String>>(7)?.as_deref()),
         answer: row.get(4)?,
         answered_at: row.get(5)?,
         options: match row.get::<_, Option<String>>(6)? {

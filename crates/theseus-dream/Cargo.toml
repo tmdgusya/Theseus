@@ -10,6 +10,7 @@ rust-version.workspace = true
 theseus-ai = { path = "../theseus-ai" }
 theseus-canon = { path = "../theseus-canon" }
 theseus-host = { path = "../theseus-host" }
+theseus-lang = { path = "../theseus-lang" }
 theseus-ledger = { path = "../theseus-ledger" }
 theseus-loop = { path = "../theseus-loop" }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

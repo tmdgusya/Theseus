@@ -3,10 +3,11 @@
 
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use theseus_canon::{Approver, Author, Bundle, Canon, Change, Concept, ConceptId, Verifier, Vouch};
-use theseus_ledger::{CONVERSATION, Ledger, TaskId, TaskStatus};
+use theseus_lang::Phrase;
+use theseus_ledger::{CONVERSATION, Ledger, TaskId, TaskStatus, files};
+use theseus_shield::Shield;
 
 use crate::machine::{Found, Genesis, Line, Plank, World, planks};
 use crate::{Error, Result};
@@ -85,7 +86,7 @@ impl Ship {
 
     /// Nobody has written this World here. Another branch may have it ([`Ship::elsewhere`]).
     pub fn is_blank(world: &Path) -> bool {
-        match std::fs::read_to_string(world.join(WORLD)) {
+        match files::read_to_string(world.join(WORLD)) {
             Ok(t) => t == STARTER,
             // a World may keep its Vision elsewhere than in `world.md`
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => match Bundle::load(world) {
@@ -100,7 +101,8 @@ impl Ship {
     /// repository of the World's own ([`Ship::moor`]).
     pub fn in_git(world: &Path) -> bool {
         let at = world.ancestors().find(|d| d.is_dir());
-        Command::new("git")
+        Shield::ours()
+            .git()
             .arg("-C")
             .arg(at.unwrap_or(Path::new(".")))
             .args(["rev-parse", "--is-inside-work-tree"])
@@ -130,10 +132,9 @@ impl Ship {
             self.git(&["init", "--quiet"])?;
             identify(&self.world);
         } else if self.git(&["check-ignore", "--quiet", WORLD]).is_ok() {
-            return Err(Error::Other(format!(
-                "git ignores {}, and the World is kept in git",
-                self.world.join(WORLD).display()
-            )));
+            let page = self.world.join(WORLD);
+            let why = Phrase::of(|l| l.first.e_ignored(&page.display()));
+            return Err(Error::Told(why));
         }
         Ok(())
     }
@@ -227,7 +228,8 @@ impl Ship {
     }
 
     fn git(&self, args: &[&str]) -> Result<String> {
-        let out = Command::new("git")
+        let out = Shield::ours()
+            .git()
             .arg("-C")
             .arg(&self.world)
             .args(args)
@@ -245,7 +247,8 @@ impl Ship {
 /// repository Theseus made one of its own when the user has none.
 pub fn identify(repository: &Path) {
     let git = |args: &[&str]| {
-        Command::new("git")
+        Shield::ours()
+            .git()
             .arg("-C")
             .arg(repository)
             .args(args)
@@ -269,7 +272,7 @@ fn elsewhere(at: &Path, world: &Path) -> Vec<String> {
 
 impl World for Ship {
     fn find(&self, g: &Genesis, p: Plank) -> Result<Found> {
-        let text = match std::fs::read_to_string(self.world.join(p.path(g))) {
+        let text = match files::read_to_string(self.world.join(p.path(g))) {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Found::Blank),
             Err(e) => return Err(e.into()),

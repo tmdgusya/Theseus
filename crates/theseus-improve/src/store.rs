@@ -590,7 +590,7 @@ impl Store {
                 if asked.as_deref() != Some(mode.as_str()) || used || !answered {
                     return Err(Refusal::NotApproved(p).into());
                 }
-                (p.to_string(), petition.question)
+                (p.to_string(), petition.question.en().to_owned())
             }
         };
         tx.execute(

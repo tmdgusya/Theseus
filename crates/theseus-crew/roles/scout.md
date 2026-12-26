@@ -7,7 +7,6 @@ theseus:
     model: fast
     fallback: [deep]
     grant: [canon.read, canon.search, canon.related, canon.why, fs.read, fs.list]
-    turns: 20
     keywords: [survey, research, investigate, explore, find, look, read, scout]
 ---
 

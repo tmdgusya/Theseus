@@ -5,6 +5,7 @@ use std::cell::Cell;
 
 use ratatui::crossterm::event::KeyCode;
 use theseus_canon::Change;
+use theseus_lang::{Lang, Phrase};
 use theseus_ledger::{Base, Inscription, Proposal, ProposalId, Ref};
 
 use crate::Reply;
@@ -50,17 +51,17 @@ pub(crate) fn change(p: &Proposal) -> Option<Change> {
 }
 
 /// The words on a choice's button.
-fn pick_word(pick: Pick) -> &'static str {
+pub(crate) fn pick_word(pick: Pick, lang: Lang) -> &'static str {
     match pick {
-        Pick::Open => "Read it",
-        Pick::Why => "Why",
-        Pick::Approve => "Approve",
-        Pick::Again => "Try again",
-        Pick::Reject => "Reject",
-        Pick::Because => "Say why not…",
-        Pick::Final => "Reject it",
-        Pick::Keep => "Keep it waiting",
-        Pick::Talk => "Talk it over",
+        Pick::Open => lang.act.read_it,
+        Pick::Why => lang.act.why,
+        Pick::Approve => lang.act.approve,
+        Pick::Again => lang.act.try_again,
+        Pick::Reject => lang.act.reject,
+        Pick::Because => lang.act.say_why_not,
+        Pick::Final => lang.act.reject_it,
+        Pick::Keep => lang.act.keep_waiting,
+        Pick::Talk => lang.act.talk_over,
     }
 }
 
@@ -90,14 +91,14 @@ impl Tui {
     pub(crate) fn change_choices(&self, p: &Proposal) -> Vec<(Choice, String)> {
         if let Some(why) = self.rejecting(p.id) {
             let other = if why.is_empty() {
-                "Say why not…"
+                self.lang.act.say_why_not
             } else {
-                "Change it"
+                self.lang.act.change_it
             };
             return [
-                (Pick::Final, pick_word(Pick::Final)),
+                (Pick::Final, pick_word(Pick::Final, self.lang)),
                 (Pick::Because, other),
-                (Pick::Keep, pick_word(Pick::Keep)),
+                (Pick::Keep, pick_word(Pick::Keep, self.lang)),
             ]
             .map(|(pick, word)| (Choice::Change(p.id, pick), word.to_owned()))
             .into();
@@ -114,7 +115,12 @@ impl Tui {
         };
         (picks.iter())
             .filter(|pick| **pick != Pick::Approve || !p.baseless())
-            .map(|pick| (Choice::Change(p.id, *pick), pick_word(*pick).to_owned()))
+            .map(|pick| {
+                (
+                    Choice::Change(p.id, *pick),
+                    pick_word(*pick, self.lang).to_owned(),
+                )
+            })
             .collect()
     }
 
@@ -184,8 +190,8 @@ impl Tui {
         let reply = self.has_engine(move |b| b.decide_proposal(id, &words));
         self.notice = match &reply {
             Ok(said) if said.is_empty() => None,
-            Ok(said) => Some((said.clone(), false)),
-            Err(why) => Some((format!("✗ {why}"), true)),
+            Ok(said) => Some((said.is(self.lang).to_owned(), false)),
+            Err(why) => Some((format!("✗ {}", why.is(self.lang)), true)),
         };
         let ok = reply.is_ok();
         self.hear(reply);
@@ -204,7 +210,7 @@ impl Tui {
         let open = self.proposals.read == Some(id);
         match code {
             KeyCode::Enter if self.rejecting(id).is_some() => {
-                self.notice = Some(("pick with ← → first".into(), false));
+                self.notice = Some((self.lang.change.pick_first.into(), false));
             }
             KeyCode::Enter if open => self.read_why(Cite::Ref(Ref::Proposal(id))),
             KeyCode::Enter => self.show_change(id),
@@ -266,11 +272,11 @@ impl Tui {
         let id = match which.strip_prefix("proposal/").map(str::parse) {
             Some(Ok(n)) => ProposalId(n),
             _ if !which.is_empty() => {
-                return Err("/proposals opens the first; name another as proposal/3".into());
+                return Err(Phrase::of(|l| l.change.one_as));
             }
             _ => match self.change_shown() {
                 Some(p) => p.id,
-                None => return Ok("No changes are waiting for you.".into()),
+                None => return Ok(Phrase::of(|l| l.change.none_waits)),
             },
         };
         if self.proposal(id).is_some() {
@@ -278,12 +284,12 @@ impl Tui {
         } else {
             self.why_proposal(id)?;
         }
-        Ok(String::new())
+        Ok(Phrase::default())
     }
 
     /// `/why proposal/N`: one that waits, its why over its card on the Deck; one that is
     /// decided, at the line of the logbook that says so.
-    pub(crate) fn why_proposal(&mut self, id: ProposalId) -> Result<(), String> {
+    pub(crate) fn why_proposal(&mut self, id: ProposalId) -> Result<(), Phrase> {
         if self.proposal(id).is_some() {
             self.view = View::Deck;
             self.deck_to(DeckKey::Proposal(id));
@@ -292,15 +298,14 @@ impl Tui {
         }
         let known = |conn| theseus_ledger::proposal(conn, id).ok().flatten();
         if self.reader.conn().and_then(known).is_none() {
-            return Err(format!("there is no {id}"));
+            return Err(Phrase::of(|l| l.change.no_such(&id)));
         }
         let cite = Cite::Ref(Ref::Proposal(id));
         let line = self.snap.log.iter().rev().find_map(|e| {
             let k = e.cites.iter().position(|c| *c == cite)?;
             Some((e.id, k))
         });
-        let (entry, k) =
-            line.ok_or_else(|| format!("{id} is decided, but no line of the log says so yet"))?;
+        let (entry, k) = line.ok_or_else(|| Phrase::of(|l| l.change.no_line_yet(&id)))?;
         self.show_entry(entry, k);
         Ok(())
     }

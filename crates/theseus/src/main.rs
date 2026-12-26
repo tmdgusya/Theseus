@@ -8,12 +8,15 @@ mod helm;
 mod keep;
 mod literals;
 mod logbook;
+mod panel;
 mod pictures;
 mod print;
 mod proposals;
 mod reading;
 mod resume;
+mod shield;
 mod ship;
+mod speech;
 mod why;
 mod words;
 
@@ -39,12 +42,16 @@ use theseus_host::ledger::{
     Autonomy, EntryId, ExecutionId, Hold, Ledger, Mode, Origin, PetitionId, PlankSet, Ref, RunId,
     Seq, Status, TaskId, kept, plain_json,
 };
+use theseus_host::shield::Shield;
 use theseus_host::{Engine, Event, Launch, RunOutcome};
+use theseus_lang::Lang;
 use theseus_loop::{Exit, StopReason};
 use theseus_tui::{Palette, Renderer, TuiOptions};
 
+use crate::words::Wrong;
 use config::Config;
 use print::{complain, say, show};
+use theseus_host::ledger::files;
 
 /// Which binary this is: the `binary` plank.
 pub const BINARY: &str = env!("THESEUS_GIT_SHA");
@@ -304,7 +311,7 @@ struct TuiArgs {
     #[arg(long, default_value_t = 4)]
     max: usize,
     /// How much Theseus may do by itself when the bridge opens: ask, pilot, auto or yolo (or L0,
-    /// L1, L2). Shift+Tab changes it. Default: `autonomy` under `[bridge]` in the configuration,
+    /// L1, L2). Shift+Tab changes it, and asks before yolo. Default: `autonomy` under `[bridge]` in the configuration,
     /// else pilot.
     #[arg(long, value_parser = Mode::named)]
     autonomy: Option<Mode>,
@@ -358,7 +365,7 @@ fn main() -> ExitCode {
     if let Some(Command::Connect(_) | Command::Fonts { .. }) = &cli.command {
         let ran = match cli.command {
             Some(Command::Connect(command)) => connect::cli::run(command),
-            Some(Command::Fonts { action }) => fonts::run(action.as_ref()),
+            Some(Command::Fonts { action }) => fonts::run(action.as_ref()).map_err(Wrong::from),
             _ => Ok(()),
         };
         return match ran {
@@ -368,6 +375,11 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         };
+    }
+    // before git is run, which may run what a crew left in the repository
+    if let Err(e) = shield::follow() {
+        complain!("theseus: {}", config::mend(e));
+        return ExitCode::FAILURE;
     }
     cli.found = cli.world_arg.is_none() && cli.db_arg.is_none();
     let berth = ship::locate(cli.world_arg.take(), cli.db_arg.take())
@@ -382,7 +394,13 @@ fn main() -> ExitCode {
     match main_with(cli) {
         Ok(code) => code,
         Err(e) => {
+            let e = e.to_string();
             complain!("theseus: {e}");
+            if !under.is_empty() && e.to_lowercase().contains("read-only") {
+                complain!(
+                    "theseus: this is a script's command ({under}), and if the shield is on, Theseus's own files are read-only for it. What only reads works, and so does another ledger (--db)"
+                );
+            }
             ExitCode::FAILURE
         }
     }
@@ -648,6 +666,7 @@ fn setup(db: &Path, models: Models, observer: Observer) -> Setup {
         reach: None,
         cancel: CancellationToken::new(),
         fleet: Fleet::default(),
+        speaks: Default::default(),
     }
 }
 
@@ -677,6 +696,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         None if cli.found => Config::over_defaults(cli.db.with_file_name("config.toml")),
         None => Config::alone(cli.db.with_file_name("config.toml")),
     };
+    shield::keep(&cli.db);
     // Looking at a project writes nothing to it.
     if let (Some(project), false) = (&cli.project, cli.db.exists())
         && let Some(code) = nothing_yet(&command, project, &cli.world)?
@@ -685,6 +705,10 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
     }
     if let Some(read) = reading::read(&command, !cli.found, &cli.db, &cli.world, &config) {
         return Ok(read.map(|()| ExitCode::SUCCESS)?);
+    }
+    // the bridge has its own place to say it
+    if !matches!(command, Command::Tui(_)) {
+        Shield::ours().when_down(|why| complain!("theseus: {}", shield::down(why).en()));
     }
     match command {
         Command::Crew { .. } => {}
@@ -710,7 +734,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         file: cli
             .events
             .as_ref()
-            .map(|p| OpenOptions::new().create(true).append(true).open(p))
+            .map(|p| files::open_with(OpenOptions::new().create(true).append(true), p))
             .transpose()?,
         stdout: json_out,
         crash: CrashAt::from_env()?,
@@ -763,7 +787,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 && !cli.world.join("world.md").exists()
                 && let Some(why) = ship::gone(&cli.world, &cli.db, false)
             {
-                return Err(why.into());
+                return Err(why.en().into());
             }
             talk::ready(&setup, &cli.world, model)?;
             if !cli.db.exists() {
@@ -888,7 +912,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Command::Exec { file, origin } => {
             let mut engine = engine(&cli.db, &cli.world, &sink)?;
             let code =
-                std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+                files::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
             // The rigging in force: its procedures declared ahead of the script, and stamped.
             let rig =
                 theseus_night::rigging(&theseus_improve::Store::open(&cli.db)?, helm::OPERATOR)?;
@@ -948,7 +972,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 }
             }
             for (task, why) in left.stuck {
-                complain!("theseus: {task} cannot go on yet: {why}");
+                complain!("theseus: {task} cannot go on yet: {}", why.en());
                 code = ExitCode::FAILURE;
             }
             let mut engine = engine(&cli.db, &cli.world, &sink)?;
@@ -958,7 +982,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             }
             for said in scribe.finish() {
                 match said {
-                    Ok(said) => say!("{said}"),
+                    Ok(said) => say!("{}", said.en()),
                     Err(said) => {
                         complain!("theseus: {said}");
                         code = ExitCode::FAILURE;
@@ -984,13 +1008,13 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         }
         Command::Approve { proposal } => {
             let id = proposals::parse_id(&proposal)?;
-            say!("{}", scribe.end(scribe.approve(id)?)?);
+            say!("{}", scribe.end(scribe.approve(id)?)?.en());
             Ok(ExitCode::SUCCESS)
         }
         Command::Reject { proposal, reason } => {
             let id = proposals::parse_id(&proposal)?;
             let decided = scribe.decide(id, "reject", &reason.join(" "))?;
-            say!("{}", scribe.end(decided)?);
+            say!("{}", scribe.end(decided)?.en());
             Ok(ExitCode::SUCCESS)
         }
         Command::Dream { action } => {
@@ -1000,7 +1024,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 DreamAction::Off => (DreamOrder::Off, None),
                 DreamAction::On => (DreamOrder::On, None),
             };
-            say!("{}", keep::order(&ship(catalog), order)?);
+            say!("{}", keep::order(&ship(catalog), order)?.en());
             Ok(ExitCode::SUCCESS)
         }
         Command::Watch {
@@ -1010,7 +1034,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             models,
         } => {
             let helm = keep::take(&cli.db, "watch")?
-                .map_err(|holder| format!("{holder} keeps this ship already"))?;
+                .map_err(|holder| format!("{} keeps this ship already", holder.en()))?;
             let kept = keep::start(&ship(models.catalog.clone()), helm)?;
             // Nobody is at the helm of a ship kept headless.
             kept.handle.user_left();
@@ -1040,7 +1064,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         } => {
             say!(
                 "{}",
-                logbook::seal(&Ledger::open(&cli.db)?, &cli.world, &date)?
+                logbook::seal(&Ledger::open(&cli.db)?, &cli.world, &date)?.en()
             );
             Ok(ExitCode::SUCCESS)
         }
@@ -1065,7 +1089,9 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             let limits = budget::Limits::read(&config).map_err(config::mend)?;
             let autonomy =
                 autonomy::Standing::open(args.autonomy, &config).map_err(config::mend)?;
+            let speech = speech::Speech::open(config::users_own()).map_err(config::mend)?;
             autonomy.record(&cli.db)?;
+            let panel = panel::Panel::open(&config).map_err(config::mend)?;
             let mut setup = setup(&cli.db, args.models, observer(&sink, Show::Nothing));
             // Before there is a World there is nothing to keep; the bridge takes the keeper's
             // place once there is.
@@ -1084,18 +1110,22 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     model: args.model,
                     max: args.max,
                     autonomy,
+                    panel,
                 },
                 connector,
             )
             .limits(Ok(limits))
+            .with_speech(speech)
             .with_fonts(fonts::Machine::this())
             .keep(ship, keeping)
+            .shielded()
             .take_up();
             let aboard = helm.aboard();
             let mut opts = TuiOptions::aside(&cli.db, &cli.world, Box::new(helm));
             opts.palette = args.palette.unwrap_or(opts.palette);
             opts.renderer = args.renderer.unwrap_or(opts.renderer);
             opts.project = cli.project;
+            opts.locale = Lang::of_locale(|name| std::env::var(name).ok());
             opts.motion = !args.no_motion;
             opts.splash = !args.no_splash;
             theseus_tui::run(opts)?;
@@ -1120,7 +1150,7 @@ fn task_id(task: &str) -> Result<TaskId, String> {
 fn connected(setup: Setup) -> Setup {
     let connector = Arc::new(connect::Connector::new(setup.catalog.as_deref()));
     Setup {
-        reach: Some(connector.reach(connect::Trouble::on_the_command_line)),
+        reach: Some(connector.reach(false)),
         ..setup
     }
 }
@@ -1152,8 +1182,8 @@ fn watch(
     every: Duration,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let say = |said: theseus_tui::Reply| match said {
-        Ok(s) => say!("{} {s}", stamp()),
-        Err(s) => complain!("{} {s}", stamp()),
+        Ok(s) => say!("{} {}", stamp(), s.en()),
+        Err(s) => complain!("{} {}", stamp(), s.en()),
     };
     // Starting it was the word to send what is ready. That ends when they stop everything.
     let stops = || Ledger::open(&setup.db)?.last_all_stop();
@@ -1176,13 +1206,13 @@ fn watch(
                     && tally.stuck.is_empty() => {}
             Ok(tally) => {
                 for line in print::tally_lines(&Ledger::open(&setup.db)?, &tally) {
-                    say(Ok(line));
+                    say(Ok(line.into()));
                 }
                 for (task, failure) in &tally.failures {
-                    say(Err(format!("{task}: {failure}")));
+                    say(Err(format!("{task}: {failure}").into()));
                 }
             }
-            Err(e) => say(Err(format!("dispatch: {e}"))),
+            Err(e) => say(Err(format!("dispatch: {e}").into())),
         }
         pause(kept, every, say);
     }
@@ -1229,7 +1259,7 @@ fn exit_code(exit: &Exit) -> ExitCode {
 }
 
 /// An engine for executions outside a run: it reads the World when there is one.
-fn engine(db: &Path, world: &Path, sink: &Shared) -> Result<Engine, Box<dyn std::error::Error>> {
+fn engine(db: &Path, world: &Path, sink: &Shared) -> Result<Engine, Wrong> {
     let mut engine = Engine::new(Ledger::open(db)?);
     engine.planks.0.insert("binary".into(), BINARY.into());
     if world.is_dir() {

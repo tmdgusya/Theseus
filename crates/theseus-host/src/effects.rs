@@ -1,6 +1,6 @@
 //! Host function handlers. Each runs after its intent is committed and before its outcome is.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::io::{Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -10,14 +10,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use theseus_canon::{Bundle, Canon, Change, Concept, Status, ThreadEnd, Why};
+use theseus_lang::Phrase;
 use theseus_ledger::{
     Brief, EntryId, Ledger, NewChange, NewLogEntry, NewProposal, NewTask, Orders, Origin,
-    ProposalAuthor, Quoted, Ref, Task, TaskId, TaskStatus,
+    ProposalAuthor, Ref, Task, TaskId, TaskStatus, files,
 };
 use theseus_script::ScriptError;
 
+use crate::brief::{self, MAX_BRIEF};
 use crate::folder;
-use crate::quote;
 use crate::registry::Call;
 
 const SH_TIMEOUT: Duration = Duration::from_secs(600);
@@ -29,7 +30,7 @@ pub(crate) fn type_error(message: impl Into<String>) -> ScriptError {
     ScriptError::new("TypeError", message)
 }
 
-fn ledger_error(e: theseus_ledger::Error) -> ScriptError {
+pub(crate) fn ledger_error(e: theseus_ledger::Error) -> ScriptError {
     ScriptError::new("LedgerError", e.to_string())
 }
 
@@ -51,19 +52,37 @@ fn at(call: &Call<'_>, path: &str) -> PathBuf {
     }
 }
 
+fn shielded(e: impl std::fmt::Display) -> ScriptError {
+    ScriptError::new("Shielded", e.to_string())
+}
+
+/// The text of a file that a script named, unless the shield keeps it from being read.
+fn read(call: &Call<'_>, path: &str) -> Result<String, ScriptError> {
+    let named = at(call, path);
+    let mut file = files::open(&named).map_err(|e| io_error(path, e))?;
+    call.shield.may_read(&named, &file).map_err(shielded)?;
+    let mut text = String::new();
+    file.read_to_string(&mut text)
+        .map_err(|e| io_error(path, e))?;
+    Ok(text)
+}
+
 /// Puts `text` in the file. What it held and what comes are on record first (Changes.tla
 /// `ChangeRecord`); then a sibling temp file is written and renamed, so a crash leaves the old
 /// file or the new one.
 fn write_recorded(path: &str, text: &str, call: &Call<'_>) -> Result<(), ScriptError> {
-    let target = &at(call, path);
+    // what is Theseus's own no crew writes while the shield is on; the way stays the one looked at
+    let way = call.shield.may_write(&at(call, path)).map_err(shielded)?;
+    let target = way.path();
     let name = target
         .file_name()
         .ok_or_else(|| type_error(format!("{path} is not a file path")))?;
+    files::apart(target).map_err(|e| io_error(path, e))?;
     let meta = std::fs::metadata(target);
     let size = meta.as_ref().map_or(0, |m| m.len());
     // nothing is read of a pipe or a device, nor all of a file too big to be kept
     let small = size <= folder::TEXT || size == text.len() as u64;
-    let was = (small && meta.as_ref().is_ok_and(|m| m.is_file())).then(|| std::fs::read(target));
+    let was = (small && meta.as_ref().is_ok_and(|m| m.is_file())).then(|| files::read(target));
     let was = was.and_then(Result::ok);
     let change = NewChange {
         path: &folder::called(&home(call), Path::new(path)),
@@ -81,7 +100,7 @@ fn write_recorded(path: &str, text: &str, call: &Call<'_>) -> Result<(), ScriptE
         call.execution.id.0,
         call.seq
     ));
-    std::fs::write(&tmp, text).map_err(|e| io_error(path, e))?;
+    files::write(&tmp, text).map_err(|e| io_error(path, e))?;
     std::fs::rename(&tmp, target).map_err(|e| io_error(path, e))
 }
 
@@ -93,9 +112,7 @@ fn home(call: &Call<'_>) -> PathBuf {
 
 pub fn fs_read(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
     let path = str_arg(args, 0, "fs.read(path)")?;
-    std::fs::read_to_string(at(call, path))
-        .map(Value::String)
-        .map_err(|e| io_error(path, e))
+    read(call, path).map(Value::String)
 }
 
 pub fn fs_write(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
@@ -111,7 +128,8 @@ pub fn fs_edit(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
         .get(1)
         .and_then(Value::as_array)
         .ok_or_else(|| type_error("fs.edit(_, edits) must be an array"))?;
-    let mut text = std::fs::read_to_string(at(call, path)).map_err(|e| io_error(path, e))?;
+    (call.shield.may_write(&at(call, path))).map_err(shielded)?;
+    let mut text = read(call, path)?;
     for (i, edit) in edits.iter().enumerate() {
         let old = edit
             .get("old")
@@ -198,6 +216,18 @@ impl Drop for Guard {
 pub(crate) struct Background {
     #[cfg(unix)]
     left: RefCell<Vec<Guard>>,
+    /// Where those behind the shield run.
+    behind: OnceCell<theseus_shield::Run>,
+}
+
+/// Ends a command that is still running, with what it started.
+enum Hold {
+    /// Behind the shield, [`theseus_shield::Run`] sees to it however this process ends.
+    Behind,
+    #[cfg(unix)]
+    Plain(Guard),
+    #[cfg(not(unix))]
+    Plain,
 }
 
 /// Reads a pipe to its end on a thread of its own; what came so far can be had before that.
@@ -238,6 +268,57 @@ impl Drain {
     }
 }
 
+/// The command `cmd` behind the shield, and on record whether it is. `None`: the shield is off, or
+/// it cannot be had here, and the command runs plainly. One that is up and fails for this command
+/// is an error: nothing runs without the shield because of that.
+fn shield(
+    call: &Call<'_>,
+    cmd: &str,
+    cwd: Option<&Path>,
+) -> Result<Option<theseus_shield::Joined>, ScriptError> {
+    use theseus_shield::State;
+    let without = match call.shield.settle() {
+        State::Off => return Ok(None),
+        State::Up => None,
+        State::Down(why) => Some(why.said()),
+        State::Trying => Some(Phrase::of(|l| l.shield.untold)),
+    };
+    let record = |without: Option<&Phrase>| {
+        (call
+            .ledger
+            .record_shield(call.execution.id, call.seq, without))
+        .map_err(ledger_error)
+    };
+    if let Some(why) = without {
+        record(Some(&why))?;
+        return Ok(None);
+    }
+    let home = home(call);
+    let cwd = cwd.unwrap_or(&home);
+    // said as it is without the shield
+    let folder = std::fs::metadata(cwd).map_err(|e| io_error("sh", e))?;
+    if !folder.is_dir() {
+        return Err(io_error("sh", std::io::ErrorKind::NotADirectory.into()));
+    }
+    let run = (call.background.behind).get_or_init(|| theseus_shield::Run::with(call.shield));
+    match run.sh(cmd, cwd, &home) {
+        Some(Ok(joined)) => {
+            record(None)?;
+            Ok(Some(joined))
+        }
+        Some(Err(why)) => Err(not_begun(&why)),
+        // turned off just now
+        None => Ok(None),
+    }
+}
+
+fn not_begun(why: &str) -> ScriptError {
+    shielded(format!(
+        "the command was not started, for the shield could not be raised over it: {}",
+        why.trim_start_matches("bwrap: ")
+    ))
+}
+
 pub fn sh(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
     let cmd = str_arg(args, 0, "sh(cmd)")?;
     let opts = args.get(1).cloned().unwrap_or(Value::Null);
@@ -245,36 +326,42 @@ pub fn sh(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
         .get("timeout")
         .and_then(Value::as_u64)
         .map_or(SH_TIMEOUT, Duration::from_millis);
-    let mut command = Command::new("sh");
+    let given = opts.get("cwd").and_then(Value::as_str).map(|c| at(call, c));
+    let cwd = given.or_else(|| call.dir.map(Path::to_path_buf));
+    call.shield.make_ready();
+    let before = folder::Before::of(&home(call));
+    let mut behind = shield(call, cmd, cwd.as_deref())?;
+    let mut plain = Command::new("sh");
+    let command = match &mut behind {
+        Some(joined) => &mut joined.command,
+        None => {
+            plain.arg("-c").arg(cmd).stdin(Stdio::null());
+            if let Some(dir) = &cwd {
+                plain.current_dir(dir);
+            }
+            #[cfg(unix)]
+            std::os::unix::process::CommandExt::process_group(&mut plain, 0);
+            &mut plain
+        }
+    };
     command
-        .arg("-c")
-        .arg(cmd)
         .env(crate::UNDER, call.execution.id.to_string())
-        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    match opts.get("cwd").and_then(Value::as_str) {
-        Some(cwd) => {
-            command.current_dir(at(call, cwd));
-        }
-        None => {
-            if let Some(dir) = call.dir {
-                command.current_dir(dir);
-            }
-        }
-    }
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let before = folder::Before::of(&home(call));
     let mut child = command.spawn().map_err(|e| io_error("sh", e))?;
-    #[cfg(unix)]
-    let guard = match Guard::over(child.id()) {
-        Ok(guard) => guard,
-        Err(e) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(io_error("sh", e));
-        }
+    let hold = match &behind {
+        Some(_) => Hold::Behind,
+        #[cfg(unix)]
+        None => match Guard::over(child.id()) {
+            Ok(guard) => Hold::Plain(guard),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(io_error("sh", e));
+            }
+        },
+        #[cfg(not(unix))]
+        None => Hold::Plain,
     };
     let stdout = Drain::of(child.stdout.take());
     let stderr = Drain::of(child.stderr.take());
@@ -297,8 +384,13 @@ pub fn sh(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
         pause = (pause * 2).min(Duration::from_millis(20));
     };
     if timed_out || stopped {
-        #[cfg(unix)]
-        drop(guard);
+        match hold {
+            Hold::Behind => theseus_shield::kill(&mut child),
+            #[cfg(unix)]
+            Hold::Plain(guard) => drop(guard),
+            #[cfg(not(unix))]
+            Hold::Plain => {}
+        }
         let _ = child.kill();
         let _ = child.wait();
         // A process that left the group may still hold the pipes; nobody waits for that one.
@@ -308,7 +400,17 @@ pub fn sh(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
         }
     } else {
         #[cfg(unix)]
-        call.background.left.borrow_mut().extend(guard.dismiss());
+        if let Hold::Plain(guard) = hold {
+            call.background.left.borrow_mut().extend(guard.dismiss());
+        }
+        if let Some(joined) = behind
+            && !joined.began()
+        {
+            let said = stderr.text();
+            return Err(not_begun(
+                said.lines().last().unwrap_or("it does not say why"),
+            ));
+        }
     }
     // nobody saw what it changed: the files that changed or went meanwhile are named (CommandBack)
     let look = before.look(call.ledger, &home(call));
@@ -409,7 +511,7 @@ fn append_log(
             .to_owned(),
             kind: kind.to_owned(),
             template: (filled != text).then(|| text.to_owned()),
-            text: filled,
+            text: filled.into(),
             cites,
             signer: match &e.model {
                 Some(model) => format!("{} ({model})", e.role),
@@ -745,7 +847,7 @@ pub fn canon_propose(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptErr
 // ── thread ──────────────────────────────────────────────────────────────────────
 
 /// The Task the calling execution serves: execution → run → task.
-fn current_task(
+pub(crate) fn current_task(
     call: &Call<'_>,
 ) -> Result<(theseus_ledger::Run, theseus_ledger::Task), ScriptError> {
     let id = call.execution.id;
@@ -793,10 +895,6 @@ fn task_ref(v: &Value) -> Option<TaskId> {
     v.as_str()?.strip_prefix("task/")?.parse().ok().map(TaskId)
 }
 
-/// Longest brief a Task may be offered with, in characters. Its crew is told all of it, so what
-/// does not fit is refused here and never cut there.
-pub const MAX_BRIEF: usize = 6_000;
-
 /// The `brief` of a Task offered by a run of `parent` (Briefing.tla `Offer` and `Split`).
 fn brief(call: &Call<'_>, parent: TaskId, given: &Value) -> Result<Brief, ScriptError> {
     let shape = || type_error("brief must be { said?: string[], added?: string[] }");
@@ -807,74 +905,26 @@ fn brief(call: &Call<'_>, parent: TaskId, given: &Value) -> Result<Brief, Script
     if given.keys().any(|k| k != "said" && k != "added") {
         return Err(shape());
     }
-    let list = |key: &str| -> Result<Vec<String>, ScriptError> {
-        let mut out = Vec::new();
-        match given.get(key) {
-            None | Some(Value::Null) => {}
-            Some(Value::Array(lines)) => {
-                for line in lines {
-                    let line = line.as_str().ok_or_else(shape)?;
-                    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
-                    if !line.is_empty() && !out.contains(&line) {
-                        out.push(line);
-                    }
-                }
-            }
-            Some(_) => return Err(shape()),
-        }
-        Ok(out)
-    };
+    let list = |key| brief::lines(given, key).ok_or_else(shape);
     let (quotes, added) = (list("said")?, list("added")?);
-    let too_long = |size: usize| {
-        type_error(format!(
-            "the brief is {size} characters long, and at most {MAX_BRIEF} fit: keep the conditions and leave the rest out. A quote brings the whole sentence or list it stands in; when that is too long, ask them to say it by itself"
-        ))
-    };
-    let size = |lines: &[String]| lines.iter().map(|l| l.chars().count()).sum::<usize>();
+    let too_long = |why| type_error(format!("brief: {why}"));
     // before anything is looked up, however much a script sends
-    let given = size(&quotes) + size(&added);
-    if given > MAX_BRIEF {
-        return Err(too_long(given));
-    }
-    let mut said: Vec<quote::Quote> = Vec::new();
+    let words = quotes.iter().map(String::as_str);
+    brief::fits(words, &added, MAX_BRIEF).map_err(too_long)?;
+    let mut said = Vec::new();
     if !quotes.is_empty() {
         if !call.ledger.is_conversation(parent).map_err(ledger_error)? {
             return Err(type_error(
-                "brief.said: you did not hear the talk, and what the person said goes along with every part by itself; put what you add in brief.added",
+                "brief.said: you were not in the talk, and what the person said goes along with every part by itself; put what you add in brief.added",
             ));
         }
         let spoken = call.ledger.spoken(parent).map_err(ledger_error)?;
-        for words in quotes {
-            let q = quote::find(&spoken, &words).ok_or_else(|| {
-                let near = quote::nearest(&spoken, &words)
-                    .map_or_else(String::new, |s| format!(" The nearest they said is {s:?}."));
-                type_error(format!(
-                    "brief.said: the person did not say {words:?} in this talk.{near} Copy their words exactly, one piece each, or put it in brief.added as yours"
-                ))
-            })?;
-            // One line for each sentence or list, whole: a part of it may say the opposite.
-            let within = |a: &quote::Quote, b: &quote::Quote| {
-                a.message == b.message && b.at.0 <= a.at.0 && a.at.1 <= b.at.1
-            };
-            if !said.iter().any(|s| within(&q, s)) {
-                said.retain(|s| !within(s, &q));
-                said.push(q);
-            }
-        }
+        said = brief::quoted(&spoken, &quotes)
+            .map_err(|why| type_error(format!("brief.said: {why}")))?;
     }
-    let said: Vec<Quoted> = said
-        .into_iter()
-        .map(|q| Quoted {
-            pasted: q.pasted.is_some(),
-            words: q.sentence,
-            message: q.message,
-        })
-        .collect();
-    let all = said.iter().map(|q| q.words.chars().count()).sum::<usize>() + size(&added);
-    if all > MAX_BRIEF {
-        return Err(too_long(all));
-    }
-    Ok(Brief { said, added })
+    let sentences = said.iter().map(|q| q.sentence.as_str());
+    brief::fits(sentences, &added, MAX_BRIEF).map_err(too_long)?;
+    Ok(brief::brief(said, added))
 }
 
 /// What the model is told of the other cards, once `new` is offered in the conversation `talk`: those

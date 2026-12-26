@@ -31,11 +31,11 @@ Somebody has a box of their grandmother's recipe cards. They open `theseus` in t
   <img src="docs/images/card-dark.png" alt="The card, This is what I understood: what gets better, what to keep to, who it is for, and what to work on. The choice Looks right, start is selected.">
 </picture>
 
-**Watch it work, and stop it when you like.** Open any piece of work, and it reads like a session: what you asked, what it says and does, what it asks you, what came of it. Talk to the crew while it works. It hears you after the step it is on, and you see when it did. "Stop it" stops the work, and what was done stays.
+**Watch it work, and stop it when you like.** Open any piece of work, and it reads like a session: what you asked, what it says and does, what it asks you, what came of it. Talk to the crew while it works. It hears you after the step it is on, and you see when it did. It can look up the talk its work came from, and what you settle there later goes to it when you pick it. "Stop it" stops the work, and what was done stays.
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/images/work-light.png">
-  <img src="docs/images/work-dark.png" alt="Under the agreed card, the work is under way, one step done, with a way to stop it.">
+  <img src="docs/images/work-dark.png" alt="Under the agreed card, the work is one line that says it is working. A line above the box says what it is doing now, and for how long.">
 </picture>
 
 <picture>
@@ -75,7 +75,7 @@ Somebody has a box of their grandmother's recipe cards. They open `theseus` in t
 
 ### How much it asks
 
-At first, Theseus offers work, and you start it. Large work may come in parts; once you start it, its parts follow. Say "ask me less", or press `Shift+Tab`, to change that:
+At first, Theseus offers work, and you start it. Large work may come in parts; once you start it, its parts follow. Say "ask me less", or press `Shift+Tab`, to change that. It starts work without asking only after you picked that yourself:
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/images/ask-less-light.png">
@@ -86,7 +86,7 @@ Even in yolo, it waits for you when work has a question, and before it changes w
 
 ### Your language, your colours
 
-Write in your own language and Theseus answers in it. Its own labels are in English.
+Write in your own language and Theseus answers in it. Its buttons, hints and messages are in English or Korean, whichever you write in; to choose one yourself, say so, or see [the reference](docs/reference.md#the-bridge).
 
 <img src="docs/images/korean.png" alt="A talk in Korean about the same cookbook, with a table of measures.">
 
@@ -144,7 +144,8 @@ What you say "from now on" can hold for all work to come: pick Always on its car
 ## Before you rely on it
 
 - **There is no sandbox.** Work runs commands and writes files with your rights, and does not ask before each one. That reaches Theseus's own records too: your rules are safe from a page or a commit an agent writes, not from one that sets out to forge the records. Keep the project in git, and give Theseus no access that you would not give a new colleague.
-- **It dreams.** While it is open and you are away, it goes over past work with the model and leaves you a report. That may cost up to a tenth of the daily limit, or 200,000 tokens a day if you set none. "Stop dreaming" ends it.
+- **On Linux you can shield Theseus's own things.** Say "shield the crews", and from then on the commands of work cannot change Theseus's records, settings or program, nor read your sign-ins. It is off until you turn it on. The rest of your computer stays as open as before, and a program made to break out still finds a way. [What it keeps, and what not](docs/reference.md#the-shield).
+- **It dreams.** While it is open and you are away, it goes over past work with the model and leaves you a report. Nothing limits what that costs unless you [set a daily limit](docs/reference.md#spending-limits); then it may use a tenth of it. "Stop dreaming" ends it.
 - **Not built yet.** Theseus does not look for new goals by itself; you say what comes next. Nobody but you reviews what it wants to add to the World. Its agents have no web search of their own. The [full list](docs/development.md#not-built-yet) is longer.
 
 ## More

@@ -9,14 +9,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use serde::Deserialize;
 use serde_json::Value;
 use theseus_crew::Failure;
 use theseus_host::bridge::OFFER;
 use theseus_host::canon::{ALL_WORK, Canon, History, Status, ThreadEnd};
 use theseus_host::ledger::{
-    ActOffer, ExecutionId, JournalState, Ledger, ModeChangeId, Ref, Run, SpendOf, Task, TaskId,
-    WordId, held,
+    ActOffer, Brief, ExecutionId, JournalState, Ledger, ModeChangeId, Ref, Run, SpendOf, Task,
+    TaskId, WordId, held,
 };
+use theseus_lang::{Lang, Phrase};
 
 use crate::budget;
 use crate::print::short_model;
@@ -32,7 +34,7 @@ pub fn why(ledger: &Ledger, db: &Path, world: &Path, target: Ref) -> Result<Stri
 /// The reason behind `task/N`: what was agreed about it, what it was held to, and its purpose; with
 /// its runs and their executions, to go on from.
 pub fn task(ledger: &Ledger, db: &Path, world: &Path, id: TaskId) -> Result<String, Failure> {
-    let gone = |_| Failure(format!("{id} does not exist in this ledger"));
+    let gone = |_| Failure::new(format!("{id} does not exist in this ledger"));
     let task = ledger.task(id).map_err(gone)?;
     let mut w = Why::new(ledger, db, world);
     let runs = ledger.runs_of(id).map_err(err)?;
@@ -52,6 +54,7 @@ pub fn task(ledger: &Ledger, db: &Path, world: &Path, id: TaskId) -> Result<Stri
             format!("{} · {} · {} · {calls}", run.id, ended(run), run.role),
         );
     }
+    w.shield(0, SpendOf::Task(id))?;
     w.spend(0, SpendOf::Task(id), &id.to_string())?;
     Ok(w.out)
 }
@@ -69,7 +72,7 @@ struct Why<'a> {
 }
 
 fn err(e: impl std::fmt::Display) -> Failure {
-    Failure(e.to_string())
+    Failure::new(e.to_string())
 }
 
 impl Why<'_> {
@@ -98,7 +101,7 @@ impl Why<'_> {
 
     fn reference(&mut self, r: Ref, depth: usize) -> Result<(), Failure> {
         if self.ledger.origin_of(&r).map_err(err)?.is_none() {
-            return Err(Failure(format!("{r} does not exist in this ledger")));
+            return Err(Failure::new(format!("{r} does not exist in this ledger")));
         }
         match r {
             Ref::Exec(id) => self.execution(id, None, depth),
@@ -128,10 +131,10 @@ impl Why<'_> {
                 }
                 let canon = Canon::open(&self.world).ok();
                 if let Some(but) = canon.and_then(|c| proposals::altered(self.ledger, &c, id)) {
-                    self.field(depth, "but", but);
+                    self.field(depth, "but", but.en());
                 }
                 if depth == 0 {
-                    let diff = proposals::diff(&p).map_err(Failure)?;
+                    let diff = proposals::diff(&p).map_err(Failure::new)?;
                     self.field(depth, "diff", format!("\n{diff}"));
                 }
                 self.line(depth, format!("◀ proposed by {}#{}", p.execution, p.seq));
@@ -140,12 +143,33 @@ impl Why<'_> {
         }
     }
 
+    /// What a card showed of a talk: whose words are whose, and the messages that they are from.
+    fn brief(&mut self, depth: usize, brief: &Brief) {
+        for q in &brief.said {
+            let by = if q.pasted { " (pasted)" } else { "" };
+            let said = format!("“{}”{by} · {}", q.words, q.message);
+            self.field(depth, "you said", said);
+        }
+        for line in &brief.added {
+            self.field(depth, "added", line);
+        }
+    }
+
     /// Something the sovereign said to a crew at work: who heard it, and what came of it.
     fn word(&mut self, id: WordId, depth: usize) -> Result<(), Failure> {
         let told = self.ledger.told_word(id).map_err(err)?;
-        let told = told.ok_or_else(|| Failure(format!("{id} does not exist")))?;
-        self.line(depth, format!("{id} · you said it at {}", told.word.at));
-        self.field(depth, "words", format!("“{}”", told.word.text));
+        let told = told.ok_or_else(|| Failure::new(format!("{id} does not exist")))?;
+        match &told.word.sent {
+            Some(sent) => {
+                let head = format!("{id} · you sent it from a talk at {}", told.word.at);
+                self.line(depth, head);
+                self.brief(depth, &sent.brief);
+            }
+            None => {
+                self.line(depth, format!("{id} · you said it at {}", told.word.at));
+                self.field(depth, "words", format!("“{}”", told.word.text));
+            }
+        }
         for h in &told.heard {
             let how = match h.briefed {
                 true => "in its briefing".to_owned(),
@@ -179,6 +203,15 @@ impl Why<'_> {
                 format!("by Theseus, as {message}: no crew had"),
             );
         }
+        if let Some(sent) = &told.word.sent {
+            let card = self.ledger.act_offer(sent.card).map_err(err)?;
+            let (id, seq) = (card.execution, card.seq);
+            self.line(
+                depth,
+                format!("◀ picked on {}: offered by {id}#{seq}", card.id),
+            );
+            self.execution(id, Some(seq), depth + 1)?;
+        }
         self.line(depth, format!("◀ said to {}", told.word.task));
         let task = self.ledger.task(told.word.task).map_err(err)?;
         self.task(&task, depth + 1, &self.world.clone())
@@ -193,7 +226,7 @@ impl Why<'_> {
             .ledger
             .log_entry(id)
             .map_err(err)?
-            .ok_or_else(|| Failure(format!("{id} does not exist")))?;
+            .ok_or_else(|| Failure::new(format!("{id} does not exist")))?;
         let dream = if e.dream { " · ☾ dream" } else { "" };
         self.line(
             depth,
@@ -239,36 +272,51 @@ impl Why<'_> {
 
     /// A card this call put in the conversation: what it offered, what the sovereign decided and
     /// what came of it.
-    fn card(&mut self, card: &ActOffer, depth: usize) {
+    fn card(&mut self, card: &ActOffer, depth: usize) -> Result<(), Failure> {
         let words: Vec<String> = card
             .options
             .iter()
-            .map(|o| format!("“{}” ({})", o.button, o.line))
+            .map(|o| match &o.tells {
+                Some(t) => format!("“{}” ({})", o.button.en(), t.task),
+                None => format!("“{}” ({})", o.button.en(), o.line),
+            })
             .collect();
         self.field(
             depth,
             "card",
             format!("{} · {}", card.id, words.join(" or ")),
         );
+        for tells in card.options.iter().filter_map(|o| o.tells.as_ref()) {
+            self.brief(depth, &tells.brief);
+        }
         let decided = match (&card.choice, card.chosen()) {
             _ if card.look => "nothing to decide: it only shows something".to_owned(),
             (None, _) => "not decided".into(),
             (Some(c), None) => format!("you said not now at {}", c.at),
-            (Some(c), Some(o)) => format!("you chose “{}” ({}) at {}", o.button, o.line, c.at),
+            (Some(c), Some(o)) if o.tells.is_some() => {
+                format!("you chose “{}” at {}", o.button.en(), c.at)
+            }
+            (Some(c), Some(o)) => {
+                format!("you chose “{}” ({}) at {}", o.button.en(), o.line, c.at)
+            }
         };
         self.field(depth, "decided", decided);
         if card.chosen().is_some() {
             let came = match card.choice.as_ref().and_then(|c| c.came.as_ref()) {
                 Some(Ok(said)) if said.is_empty() => "done".to_owned(),
-                Some(Ok(said)) => said.clone(),
-                Some(Err(why)) => format!("refused or failed: {why}"),
+                Some(Ok(said)) => said.en().to_owned(),
+                Some(Err(why)) => format!("refused or failed: {}", why.en()),
                 None if held(&self.db, &card.id).is_some() => "under way".into(),
                 None => {
                     "not known: the process ended before it was told; it is not done again".into()
                 }
             };
             self.field(depth, "result", came);
+            if let Some(word) = self.ledger.word_from(card.id).map_err(err)? {
+                self.field(depth, "sent", format!("{word}"));
+            }
         }
+        Ok(())
     }
 
     fn execution(
@@ -286,7 +334,7 @@ impl Why<'_> {
                 None => self.line(depth, format!("{id}#{seq} · not in the journal")),
             }
             if let Some(card) = self.ledger.act_offer_at(id, seq).map_err(err)? {
-                self.card(&card, depth);
+                self.card(&card, depth)?;
             }
         }
         if !self.seen.insert(id.to_string()) {
@@ -334,7 +382,7 @@ impl Why<'_> {
         if seq.is_none() {
             for j in journal.iter().filter(|j| j.key.name == OFFER) {
                 if let Some(card) = self.ledger.act_offer_at(id, j.seq).map_err(err)? {
-                    self.card(&card, depth);
+                    self.card(&card, depth)?;
                 }
             }
         }
@@ -366,6 +414,7 @@ impl Why<'_> {
             "journal",
             format!("{} calls: {shown}{more}", calls.len()),
         );
+        self.shield(depth, SpendOf::Execution(id))?;
         if let Some(outcome) = &e.outcome {
             let text = if let Some(r) = outcome.pointer("/completion/report") {
                 format!(
@@ -437,9 +486,10 @@ impl Why<'_> {
             let picture = crate::pictures::named(&picture);
             match send.left_out {
                 None => self.field(depth, "shown", picture),
-                Some(why) => self.field(depth, "not shown", format!("{picture}: {why}")),
+                Some(why) => self.field(depth, "not shown", format!("{picture}: {}", why.en())),
             }
         }
+        self.shield(depth, SpendOf::Run(run_id))?;
         self.spend(depth, SpendOf::Run(run_id), &run_id.to_string())?;
         let spec = run
             .plank_set
@@ -452,6 +502,14 @@ impl Why<'_> {
         let task = self.ledger.task(run.task).map_err(err)?;
         let world = run.world.map_or_else(|| self.world.clone(), PathBuf::from);
         self.task(&task, depth, &world)
+    }
+
+    /// Whether the commands of `of` ran behind the shield, if the user had it on for any of them.
+    fn shield(&mut self, depth: usize, of: SpendOf<'_>) -> Result<(), Failure> {
+        if let Some(told) = self.ledger.shields_of(of).map_err(err)?.told(Lang::En) {
+            self.field(depth, "shield", told);
+        }
+        Ok(())
     }
 
     /// What `of` spent and, but for a Task's many runs, request by request; nothing when it made
@@ -542,27 +600,16 @@ impl Why<'_> {
             );
         }
         let agreed = self.ledger.agreed(task.id).map_err(err)?;
-        for q in agreed.brief.said {
-            let by = if q.pasted { " (pasted)" } else { "" };
-            self.field(
-                depth,
-                "you said",
-                format!("“{}”{by} · {}", q.words, q.message),
-            );
-        }
-        for line in agreed.brief.added {
-            self.field(depth, "added", line);
-        }
+        self.brief(depth, &agreed.brief);
         for line in agreed.planned {
             self.field(depth, "planned", line);
         }
         for word in self.ledger.told(task.id).map_err(err)? {
             let w = word.word;
-            self.field(
-                depth,
-                "told",
-                format!("“{}” at {} · {}", w.text, w.at, w.id),
-            );
+            let from = w.sent.as_ref();
+            let from = from.map_or_else(String::new, |s| format!(", picked on {}", s.card));
+            let told = format!("{} at {} · {}{from}", w.line(), w.at, w.id);
+            self.field(depth, "told", told);
         }
         if !task.after.is_empty() {
             let mut deps = Vec::new();
@@ -612,7 +659,7 @@ impl Why<'_> {
                     d.autonomy,
                     d.role,
                     theseus_crew::Rule::describe(&d.rule),
-                    d.reason
+                    d.reason.en()
                 ),
             );
         }
@@ -784,9 +831,8 @@ fn ended(run: &Run) -> String {
     let reason = stop["reason"].as_str().unwrap_or("?");
     match (reason, stop.get("error")) {
         ("error", Some(error)) => {
-            let detail = error["message"]
-                .as_str()
-                .map_or_else(String::new, |m| format!(": {m}"));
+            let detail = Phrase::deserialize(&error["message"])
+                .map_or_else(|_| String::new(), |m| format!(": {}", m.en()));
             format!(
                 "ended (error: {}{detail})",
                 error["kind"].as_str().unwrap_or("?")
@@ -796,8 +842,10 @@ fn ended(run: &Run) -> String {
             "ended (budget: {})",
             budget::stopped(
                 stop["turns"].as_u64().unwrap_or_default(),
-                stop.get("spend")
+                stop.get("spend"),
+                Phrase::deserialize(&stop["set_by"]).ok().as_ref(),
             )
+            .en()
         ),
         ("concluded", _) => match stop.pointer("/value/report/status").and_then(Value::as_str) {
             Some(status) => format!("ended (concluded, reported {status})"),

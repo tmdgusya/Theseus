@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use theseus_ai::{AiError, CancellationToken, Client, Message, MockApi, MockEnd, MockTurn};
 use theseus_loop::{
     Agent, Config, Entry, Executed, Executor, Exit, LoopEvent, RunCall, RunOutput, StopReason,
-    ToolError, Transcript,
+    ToolError, Transcript, TurnLimit,
 };
 
 #[derive(Default)]
@@ -117,6 +117,13 @@ fn run_turn(calls: &[(&str, Value)]) -> MockTurn {
     calls.iter().fold(MockTurn::new(), |t, (id, args)| {
         t.tool_call(*id, "run", args.clone())
     })
+}
+
+fn at_most(turns: u32) -> TurnLimit {
+    TurnLimit {
+        turns,
+        set_by: "a test".into(),
+    }
 }
 
 fn agent(mock: &Arc<MockApi>) -> Agent {
@@ -410,7 +417,7 @@ async fn what_is_said_is_heard_before_the_model_is_asked_and_before_the_loop_end
     // With no turn left to act on it, the report counts and the message stays where it was.
     let mock = MockApi::new([run_turn(&[("c1", json!({"code": "conclude after more"}))])]);
     let mut config = Config::new("You are a test.", "");
-    config.max_turns = 1;
+    config.turn_limit = Some(at_most(1));
     let mut last = Agent::new(Client::new().with(mock), MockApi::model(), config);
     let mut told = Told::hears(&said);
     let out = last.run(&mut told, &mut says(&said), "go").await.unwrap();
@@ -476,7 +483,7 @@ async fn an_answer_that_streams_in_full_after_an_abort_is_not_taken() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn the_turn_budget_ends_the_loop() {
+async fn a_limit_on_turns_ends_the_loop_and_says_who_set_it() {
     let mock = MockApi::new([
         run_turn(&[("c1", json!({"code": "1"}))]),
         run_turn(&[("c2", json!({"code": "2"}))]),
@@ -485,7 +492,7 @@ async fn the_turn_budget_ends_the_loop() {
         Client::new().with(mock.clone()),
         MockApi::model(),
         Config {
-            max_turns: 1,
+            turn_limit: Some(at_most(1)),
             ..Config::new("s", "")
         },
     );
@@ -498,7 +505,8 @@ async fn the_turn_budget_ends_the_loop() {
         out.exit,
         Exit::Ended(StopReason::Budget {
             turns: 1,
-            spend: None
+            spend: None,
+            set_by: Some("a test".into()),
         })
     );
     assert_eq!(mock.requests().len(), 1);
@@ -532,7 +540,7 @@ async fn what_was_said_before_goes_ahead_of_the_transcript_and_costs_no_turns() 
     let mock = MockApi::new([MockTurn::new().text("Two.")]);
     let mut config = Config::new("You are a test.", "");
     config.history = vec![Message::user("one?"), Message::user("two?")];
-    config.max_turns = 1;
+    config.turn_limit = Some(at_most(1));
     let client = Client::new().with(mock.clone());
     let mut agent = Agent::new(client, MockApi::model(), config);
     let mut transcript = Vec::new();

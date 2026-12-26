@@ -1,47 +1,62 @@
 use serde::{Deserialize, Serialize};
-
+use theseus_lang::{Lang, Phrase};
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
 /// Every way a request can fail. Callers branch on the variant, never on the message.
 ///
 /// Messages never contain credentials: request headers are not echoed anywhere.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AiError {
     /// The model or the provider's safety layer declined. Partial output may exist.
-    #[error("the model refused the request")]
     Refusal,
     /// The caller cancelled.
-    #[error("aborted")]
     Aborted,
     /// Missing or rejected credentials (401/403, or no key where one is required).
-    #[error("authentication failed: {message}")]
-    Auth { message: String },
+    Auth { message: Phrase },
     /// 429 after the retries ran out.
-    #[error("rate limited: {message}")]
     RateLimited {
-        message: String,
+        message: Phrase,
         retry_after_ms: Option<u64>,
     },
     /// Any other non-success HTTP status.
-    #[error("http {status}: {message}")]
-    Http { status: u16, message: String },
+    Http { status: u16, message: Phrase },
     /// An error the provider reported inside an accepted stream (overloaded, etc).
-    #[error("provider error: {message}")]
     Provider { message: String },
     /// The provider sent something this adapter cannot read, or the stream ended early.
-    #[error("protocol error: {message}")]
     Protocol { message: String },
     /// Connection-level failure.
-    #[error("transport error: {message}")]
     Transport { message: String },
     /// Bad catalog, unknown model or alias, unregistered api.
-    #[error("config error: {message}")]
-    Config { message: String },
+    Config { message: Phrase },
 }
 
+impl std::fmt::Display for AiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.said(Lang::En))
+    }
+}
+
+impl std::error::Error for AiError {}
+
 impl AiError {
+    /// For the user; what the other side said of it stays in its own words.
+    pub fn said(&self, lang: Lang) -> String {
+        let t = &lang.model;
+        match self {
+            AiError::Refusal => t.refused.into(),
+            AiError::Aborted => t.aborted.into(),
+            AiError::Auth { message } => t.auth(&message.is(lang)),
+            AiError::RateLimited { message, .. } => t.rate_limited(&message.is(lang)),
+            AiError::Http { status, message } => t.http(status, &message.is(lang)),
+            AiError::Provider { message } => t.provider(message),
+            AiError::Protocol { message } => t.protocol(message),
+            AiError::Transport { message } => t.transport(message),
+            AiError::Config { message } => t.config(&message.is(lang)),
+        }
+    }
+
     /// Whether resending the same request may succeed.
     pub fn is_retryable(&self) -> bool {
         match self {
@@ -51,7 +66,38 @@ impl AiError {
         }
     }
 
-    pub(crate) fn config(message: impl Into<String>) -> Self {
+    /// Whether the provider refused the request because it is longer than the model can take. Each
+    /// says it in words of its own; a limit on how much may be asked in a minute is another matter.
+    pub fn is_too_long(&self) -> bool {
+        // every word of a line, in any order: Anthropic, Bedrock, OpenAI and who speaks its api
+        const SAID: [&[&str]; 14] = [
+            &["prompt is too long"],
+            &["input is too long"],
+            &["exceed", "context limit"],
+            &["exceed", "context window"],
+            &["exceed", "context size"],
+            &["exceed", "context length"],
+            &["greater than the context length"],
+            &["maximum context length"],
+            &["maximum prompt length"],
+            &["context_length_exceeded"],
+            &["context_window_exceeded"],
+            &["input token count", "exceeds"],
+            &["reduce the length of the messages"],
+            &["exceeded model token limit"],
+        ];
+        let message = match self {
+            // the body itself is larger than the provider reads
+            AiError::Http { status: 413, .. } => return true,
+            AiError::Http { message, .. } => message.en().to_lowercase(),
+            AiError::Provider { message } => message.to_lowercase(),
+            _ => return false,
+        };
+        SAID.iter()
+            .any(|all| all.iter().all(|w| message.contains(w)))
+    }
+
+    pub(crate) fn config(message: impl Into<Phrase>) -> Self {
         AiError::Config {
             message: message.into(),
         }
@@ -177,4 +223,36 @@ pub(crate) fn place(text: &str, at: usize) -> String {
     let line = before.matches('\n').count() + 1;
     let column = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
     format!("line {line}, column {column}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AiError;
+
+    #[test]
+    fn a_request_that_is_too_long_is_told_from_one_that_came_too_soon() {
+        let http = |status, message: &str| AiError::Http {
+            status,
+            message: message.into(),
+        };
+        for said in [
+            "prompt is too long: 213462 tokens > 200000 maximum",
+            "input length and `max_tokens` exceed context limit: 180000 + 32000 > 200000",
+            "Input is too long for requested model.",
+            "Your input exceeds the context window of this model. Please adjust your input and try again.",
+            "This model's maximum context length is 128000 tokens. However, your messages resulted in 140000 tokens.",
+            "The input token count (1196265) exceeds the maximum number of tokens allowed (1048575).",
+            "the request exceeds the available context size, try increasing it",
+        ] {
+            assert!(http(400, said).is_too_long(), "{said}");
+        }
+        assert!(http(413, "").is_too_long());
+        assert!(!http(400, "max_tokens: must be at least 1").is_too_long());
+        assert!(!http(500, "overloaded").is_too_long());
+        let soon = AiError::RateLimited {
+            message: "Too many tokens, please wait before trying again.".into(),
+            retry_after_ms: None,
+        };
+        assert!(!soon.is_too_long());
+    }
 }

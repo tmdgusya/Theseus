@@ -7,8 +7,9 @@
 
 use std::path::Path;
 
-use serde_json::{Value, json};
+use serde_json::json;
 use theseus_host::{Engine, Grant, Launch, RunOutcome};
+use theseus_lang::Phrase;
 use theseus_ledger::{ExecutionId, Ledger, NewExecution, Origin, PetitionId, Status, VERDICTS};
 
 use crate::{Error, Result};
@@ -20,11 +21,11 @@ fn engine(ledger: &Path) -> Result<Engine> {
 }
 
 /// The gate execution that asks `question`, for the store to create together with its owner.
-pub(crate) fn gate(ledger: &Path, question: &str, run: &str) -> Result<NewExecution> {
+pub(crate) fn gate(ledger: &Path, question: &Phrase, run: &str) -> Result<NewExecution> {
     Ok(engine(ledger)?.new_execution(Launch {
         code: format!(
             "return await petition.ask({{ question: {}, options: {} }});\n",
-            Value::from(question),
+            json!(question),
             json!(VERDICTS)
         ),
         origin: Origin::Gate,

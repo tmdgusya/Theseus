@@ -1,5 +1,5 @@
-//! `dreaming.*`: when Theseus sleeps and how much one sleep may spend (world/architecture/
-//! dreaming.md §2), plus the knobs of the phases.
+//! `dreaming.*`: when Theseus sleeps and what dreams may spend, if the user limits that
+//! (world/architecture/dreaming.md §2), plus the knobs of the phases.
 
 use std::time::Duration;
 
@@ -20,10 +20,12 @@ pub struct DreamConfig {
     pub executions: u32,
     /// `dreaming.gap`: minimum time between two sleeps.
     pub gap: Duration,
-    /// `dreaming.daily_budget`: the day's budget in tokens, when the ledger's `[budget]` caps no
-    /// daily tokens.
-    pub daily_budget: u64,
-    /// `dreaming.budget_share`: the part of the day's budget the day's dreams may spend.
+    /// `dreaming.daily_budget`: the day's budget in tokens that dreams have a share of, when the
+    /// ledger's `[budget]` caps no daily tokens. `None`: the user set none, and dreams have no
+    /// limit in tokens.
+    pub daily_budget: Option<u64>,
+    /// `dreaming.budget_share`: the part of a limit the user set on the day that the day's dreams
+    /// may spend.
     pub budget_share: f64,
     /// `dreaming.model`: the model the dream thinks with, as `theseus run --model` names one.
     /// `None`: the shipwright crew role's.
@@ -53,7 +55,7 @@ impl Default for DreamConfig {
             idle: Duration::from_secs(30 * 60),
             executions: 20,
             gap: Duration::from_secs(6 * 3600),
-            daily_budget: 2_000_000,
+            daily_budget: None,
             budget_share: 0.10,
             model: None,
             enabled: true,
@@ -67,6 +69,10 @@ impl Default for DreamConfig {
         }
     }
 }
+
+/// What `dreaming.budget_share` is a share of where it is set and no budget of the day is: whoever
+/// wrote only the share limited their dreams, and what they wrote still means what it did.
+const SHARED: u64 = 2_000_000;
 
 const HH_MM: &str = "takes a time as HH:MM, such as 03:30";
 
@@ -146,7 +152,7 @@ impl DreamConfig {
             gap: raw
                 .gap_hours
                 .map_or(d.gap, |h| Duration::from_secs(h * 3600)),
-            daily_budget: raw.daily_budget.unwrap_or(d.daily_budget),
+            daily_budget: raw.daily_budget.or(raw.budget_share.map(|_| SHARED)),
             budget_share: raw.budget_share.unwrap_or(d.budget_share),
             model: raw.model,
             enabled: raw.enabled.unwrap_or(d.enabled),
@@ -162,19 +168,25 @@ impl DreamConfig {
         Ok(config)
     }
 
-    /// The budget of one sleep, in tokens.
-    pub fn cap(&self) -> u64 {
-        (self.daily_budget as f64 * self.budget_share).floor() as u64
+    /// What this alone lets one sleep spend, in tokens; `None`: as much as it takes.
+    pub fn cap(&self) -> Option<u64> {
+        self.daily_budget.map(|day| self.share(day))
+    }
+
+    /// The dreams' share of `day` tokens.
+    pub(crate) fn share(&self, day: u64) -> u64 {
+        (day as f64 * self.budget_share).floor() as u64
     }
 
     /// The spec's constants in the keeper's units. Refuses settings under which the spec's
-    /// guarantees do not hold: a sleep needs at least one unit of budget and one execution.
+    /// guarantees do not hold: a sleep needs one execution, and at least one unit of a budget
+    /// that is set.
     pub fn constants(&self) -> Result<Constants, DreamError> {
         let bad = |e: &str| Err(DreamError::Config(e.into()));
         if !(0.0..=1.0).contains(&self.budget_share) {
             return bad("dreaming.budget_share must be between 0 and 1");
         }
-        if self.cap() == 0 {
+        if self.cap() == Some(0) {
             return bad("dreaming.daily_budget × budget_share leaves a sleep no budget");
         }
         if self.executions == 0 {

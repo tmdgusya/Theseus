@@ -2,10 +2,7 @@
 //! the logbook's days and the daily cap; only what is drawn is local.
 
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
-
-const MONTHS: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
+use theseus_lang::Lang;
 
 /// `HH:MM` of an ISO timestamp, or the text as it is.
 pub fn clock(at: &str) -> String {
@@ -29,21 +26,21 @@ pub fn today() -> String {
 
 /// When a UTC day begins on the operator's clock: `09:00`, or `Dec 24 19:00` when that is on
 /// another date. `None` where the two days are the same.
-pub fn begins(utc_day: &str) -> Option<String> {
-    begins_in(utc_day, &Local)
+pub fn begins(utc_day: &str, lang: Lang) -> Option<String> {
+    begins_in(utc_day, &Local, lang)
 }
 
 /// When today's UTC day began, as [`begins`] says it.
-pub fn today_begins() -> Option<String> {
-    begins(&Utc::now().format("%Y-%m-%d").to_string())
+pub fn today_begins(lang: Lang) -> Option<String> {
+    begins(&Utc::now().format("%Y-%m-%d").to_string(), lang)
 }
 
 /// `Dec 19` for 2026-12-19.
-pub fn label(day: &str) -> String {
+pub fn label(day: &str, lang: Lang) -> String {
     let month = day.get(5..7).and_then(|m| m.parse::<usize>().ok());
     let date = day.get(8..10).and_then(|d| d.parse::<u32>().ok());
-    match (month.and_then(|m| MONTHS.get(m.wrapping_sub(1))), date) {
-        (Some(m), Some(d)) => format!("{m} {d}"),
+    match (month.filter(|m| (1..=12).contains(m)), date) {
+        (Some(m), Some(d)) => lang.time.date(m, d),
         _ => day.to_owned(),
     }
 }
@@ -56,7 +53,7 @@ fn shown<Tz: TimeZone>(at: &str, zone: &Tz, format: &str) -> String {
     local.format(format).to_string()
 }
 
-fn begins_in<Tz: TimeZone>(utc_day: &str, zone: &Tz) -> Option<String> {
+fn begins_in<Tz: TimeZone>(utc_day: &str, zone: &Tz, lang: Lang) -> Option<String> {
     let day: NaiveDate = utc_day.parse().ok()?;
     let start = Utc.from_utc_datetime(&day.and_time(NaiveTime::MIN));
     let local = start.with_timezone(zone).naive_local();
@@ -67,7 +64,7 @@ fn begins_in<Tz: TimeZone>(utc_day: &str, zone: &Tz) -> Option<String> {
     Some(if local.date() == day {
         time.to_string()
     } else {
-        format!("{} {time}", label(&local.date().to_string()))
+        format!("{} {time}", label(&local.date().to_string(), lang))
     })
 }
 
@@ -87,12 +84,11 @@ mod tests {
         assert_eq!(shown("2026-12-24T12:00:00+09:00", &Utc, "%H:%M"), "03:00");
         assert_eq!(shown("2026-12-24", &seoul, "%Y-%m-%d"), "2026-12-24");
 
-        assert_eq!(begins_in("2026-12-25", &seoul).as_deref(), Some("09:00"));
-        assert_eq!(
-            begins_in("2026-12-25", &ny).as_deref(),
-            Some("Dec 24 19:00")
-        );
-        assert_eq!(begins_in("2026-12-25", &Utc), None);
-        assert_eq!(label("2026-01-04"), "Jan 4");
+        let begins = |zone: &FixedOffset, lang| begins_in("2026-12-25", zone, lang);
+        assert_eq!(begins(&seoul, Lang::En).as_deref(), Some("09:00"));
+        assert_eq!(begins(&ny, Lang::En).as_deref(), Some("Dec 24 19:00"));
+        assert_eq!(begins(&ny, Lang::Ko).as_deref(), Some("12월 24일 19:00"));
+        assert_eq!(begins_in("2026-12-25", &Utc, Lang::En), None);
+        assert_eq!(label("2026-01-04", Lang::En), "Jan 4");
     }
 }

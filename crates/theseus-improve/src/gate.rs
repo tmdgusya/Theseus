@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use serde_json::{Value, json};
 use theseus_ledger::ExecutionId;
+use theseus_shield::Shield;
 
 use crate::exam::{Clean, ExamScore, ExamVerdict};
 use crate::model::{ImprovementId, Layer, ModelRef};
@@ -132,9 +133,10 @@ fn output(program: &Path, args: &[String], dir: &Path) -> std::io::Result<Output
     let mut java = std::env::var_os("JAVA_TOOL_OPTIONS").unwrap_or_default();
     java.push(" -Djava.io.tmpdir=");
     java.push(tmp.path());
-    std::process::Command::new(program)
+    // a crew wrote what is tried here
+    Shield::ours()
+        .check(program, dir)
         .args(args)
-        .current_dir(dir)
         .env("TMPDIR", tmp.path())
         .env("JAVA_TOOL_OPTIONS", java)
         .output()

@@ -61,8 +61,11 @@ fn the_card_that_was_changed_neither_starts_nor_comes_back() {
         b.say("write to 김서연");
         b.until(" Start it ");
         b.say("아 메모 얘기는 하지마");
-        b.until("you said: “아 메모 얘기는 하지마”");
+        b.until("replaced by the card below");
         let screen = b.until("The memo stays out.");
+        // the test's screen loses Hangul that moves by one column, so the words are read here
+        let agreed = ledger(d).agreed(TaskId(3)).unwrap().brief;
+        assert_eq!(agreed.said[0].words, "아 메모 얘기는 하지마");
         assert!(screen.contains("replaced by the card below"), "{screen}");
         assert_eq!(screen.matches(" Start it ").count(), 1, "{screen}");
         assert_eq!(status(d, 2), TaskStatus::Replaced);
@@ -81,7 +84,8 @@ fn the_card_that_was_changed_neither_starts_nor_comes_back() {
 
         // by hand, from a command line, by a pick made on a screen that was drawn before
         let mut helm = helm(d, None, Mode::Pilot);
-        let no = |why: String| {
+        let no = |why: Phrase| {
+            let why = why.en();
             assert!(why.contains("was replaced by the newer card"), "{why}");
             assert!(why.contains(title) && why.contains("task/3"), "{why}");
         };
@@ -91,10 +95,10 @@ fn the_card_that_was_changed_neither_starts_nor_comes_back() {
         let setup = &helm.ctx.setup;
         no(talk::start_offer(setup, &d.join("world"), TaskId(2), None)
             .unwrap_err()
-            .0);
+            .why);
         assert_eq!(
-            helm.ctx.moot(&Said::parse("/start task/2")).as_deref(),
-            Some("a newer card took its place")
+            helm.ctx.moot(&Said::parse("/start task/2")).unwrap().en(),
+            "a newer card took its place"
         );
         assert!(ledger(d).runs_of(TaskId(2)).unwrap().is_empty());
         assert_eq!(ledger(d).tasks(TaskStatus::Done).unwrap().len(), 1);

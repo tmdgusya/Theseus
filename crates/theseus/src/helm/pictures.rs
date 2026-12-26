@@ -1,9 +1,11 @@
 //! Messages with pictures, from the bridge (`spec/Pictures.tla`).
 
 use theseus_crew::talk;
+use theseus_lang::Phrase;
 use theseus_tui::{Eyes, Reply, WithPictures};
 
 use super::{Helm, text};
+use crate::words::Wrong;
 
 /// Most models offered in place of one that takes no pictures.
 const OTHERS: usize = 3;
@@ -76,7 +78,7 @@ impl Helm {
     pub(super) fn say_with(&self, said: WithPictures) -> Reply {
         let (setup, world) = (&self.ctx.setup, &self.ctx.world);
         let model = self.ctx.orders.model.as_deref();
-        let yet = |e| format!("I cannot answer yet: {e}");
+        let yet = |e| Wrong::from(e).with(|lang, why| lang.helm.cannot_answer_yet(&why));
         talk::ready(setup, world, said.model.as_deref().or(model)).map_err(yet)?;
         if !said.pictures.is_empty() {
             let eyes = match &said.model {
@@ -85,7 +87,7 @@ impl Helm {
             };
             if let Some(blind) = eyes.first().filter(|e| !e.sees) {
                 let name = &blind.name;
-                return Err(format!("{name} takes no pictures; nothing was sent"));
+                return Err(Phrase::of(|l| l.helm.takes_no_pictures(&name)));
             }
         }
         self.moor()?;
@@ -102,6 +104,6 @@ impl Helm {
             )
             .map_err(text)?;
         self.answer_waiting();
-        Ok(String::new())
+        Ok(Phrase::default())
     }
 }

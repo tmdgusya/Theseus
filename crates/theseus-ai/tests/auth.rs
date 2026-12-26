@@ -17,6 +17,7 @@ use theseus_ai::{
     Access, AiError, Auth, CancellationToken, Catalog, Client, Context, Credential, Keyring, Model,
     Options, Provider, ProviderId, Secret, SignInEvent, Standing,
 };
+use theseus_lang::Phrase;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc::unbounded_channel;
@@ -652,7 +653,7 @@ fn every_provider_has_a_standing_with_and_without_its_settings() {
         for name in &names {
             let mut env = vec![(name.as_str(), "v")];
             env.extend(settings.iter().map(|name| (name.as_str(), "v")));
-            let source = name.clone();
+            let source = name.as_str().into();
             let ready = Standing::Ready {
                 source,
                 stored: false,
@@ -765,7 +766,7 @@ async fn xai_signs_in_by_device_code() {
     assert_eq!(
         keyring.standing(&provider("xai")),
         Ok(Standing::Ready {
-            source: "signed in".into(),
+            source: Phrase::of(|l| l.sign.signed_in),
             stored: true
         })
     );
@@ -1346,7 +1347,7 @@ async fn google_binds_its_tokens_to_a_key_pair() {
             *nonce.lock().unwrap() = query(&url, "nonce");
             page = url;
         }
-        SignInEvent::Notice { message } => assert!(message.contains("Unpaid Services")),
+        SignInEvent::Notice { message } => assert!(message.en().contains("Unpaid Services")),
         other => panic!("{other:?}"),
     })
     .await;

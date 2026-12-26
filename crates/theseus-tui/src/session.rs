@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use rusqlite::{Connection, params};
+use theseus_lang::{Lang, Phrase};
 use theseus_ledger::{
     Agreed, ExecutionId, PetitionId, Spend, SpendOf, Status, TaskId, TaskStatus, Told as Word,
     WordId,
@@ -14,7 +15,8 @@ use theseus_ledger::{
 
 use crate::acts::State;
 use crate::app::{Choice, Tui};
-use crate::changed::{self, Brief, NOTHING};
+use crate::behind::{self, Origin};
+use crate::changed::{self, Brief};
 use crate::reader::{self, Cite, Task, collect, json};
 use crate::sheet::Page;
 use crate::steps::{self, Detail, Step};
@@ -44,7 +46,7 @@ pub(crate) enum What {
     /// What the user said to the crew, or to the work above it, by its title.
     Told(Box<Word>, Option<String>),
     /// Another run took over, and why.
-    Turned(String),
+    Turned(Phrase),
     /// What came of it, where it ended.
     Ended,
     /// Nothing to show: what a tool sent back.
@@ -87,7 +89,7 @@ struct Since {
     mark: i64,
     /// `None`: as it was.
     changed: Option<Option<Brief>>,
-    report: Option<String>,
+    report: Option<Phrase>,
     ran: Option<(i64, Option<i64>, Option<String>)>,
 }
 
@@ -106,9 +108,13 @@ struct Known {
 type Older = (Vec<Found>, bool);
 
 /// All it takes to open a page.
+/// How a piece of work came to be, in each language.
+type Begun = [Vec<Told>; Lang::ALL.len()];
+
 pub(crate) struct Opened {
     task: TaskId,
-    begun: Vec<Told>,
+    begun: Begun,
+    from: Option<Origin>,
     agreed: Agreed,
     older: Older,
     since: Since,
@@ -117,7 +123,9 @@ pub(crate) struct Opened {
 pub(crate) struct Session {
     pub task: TaskId,
     /// How it came to be, and what was agreed about it.
-    pub begun: Vec<Told>,
+    begun: Begun,
+    /// Where in a talk it was offered.
+    pub from: Option<Origin>,
     pub agreed: Agreed,
     pub entries: Vec<Entry>,
     /// There is more before the first entry.
@@ -129,7 +137,7 @@ pub(crate) struct Session {
     /// Grows with what is on record about its files.
     mark: i64,
     /// What it reported, or what ended it.
-    pub report: Option<String>,
+    pub report: Option<Phrase>,
     /// When its first run began and its last ended.
     pub ran: Option<(i64, Option<i64>, Option<String>)>,
 
@@ -190,7 +198,8 @@ impl Opened {
         };
         Ok(Opened {
             task: task.id,
-            begun: story::begun(conn, task),
+            begun: Lang::ALL.map(|lang| story::begun(conn, task, lang)),
+            from: behind::origin(conn, task.id),
             agreed: theseus_ledger::agreed(conn, task.id).unwrap_or_default(),
             since: since(conn, known)?,
             older,
@@ -279,6 +288,7 @@ impl Session {
         let mut out = Session {
             task: read.task,
             begun: read.begun,
+            from: read.from,
             agreed: read.agreed,
             entries: vec![Entry::new(BEGUN, What::Begun)],
             older: false,
@@ -307,6 +317,11 @@ impl Session {
         out.precede(read.older);
         out.go_on(read.since);
         out
+    }
+
+    /// How it came to be.
+    pub fn begun(&self, lang: Lang) -> &[Told] {
+        &self.begun[lang as usize]
     }
 
     /// Nothing is being read any more.
@@ -473,6 +488,16 @@ impl Session {
         out
     }
 
+    /// ↑ has nowhere to go on the page any more.
+    fn at_top(&self) -> bool {
+        let spots = self.spots();
+        let next = match &self.at {
+            Some(at) => spots.first().is_some_and(|(first, _)| first != at),
+            None => spots.iter().any(|(_, row)| *row < self.height),
+        };
+        self.first == 0 && !self.older && !next
+    }
+
     /// ↑ and ↓: to the next thing that opens when it is in sight, else a row further.
     fn step(&mut self, down: bool) {
         let spots = self.spots();
@@ -598,7 +623,7 @@ fn goes_on(step: &Step) -> bool {
 }
 
 /// Nothing more comes of a message: it was answered, and nothing in the answer waits for a pick.
-fn settled(said: &talk::What) -> bool {
+pub(crate) fn settled(said: &talk::What) -> bool {
     let talk::What::Said {
         reply,
         offers,
@@ -618,7 +643,7 @@ fn settled(said: &talk::What) -> bool {
 }
 
 /// What came between `run` and the one before it.
-fn turned(conn: &Connection, task: TaskId, run: i64) -> rusqlite::Result<String> {
+fn turned(conn: &Connection, task: TaskId, run: i64) -> rusqlite::Result<Phrase> {
     let model = |id: i64| -> rusqlite::Result<(String, Option<String>)> {
         conn.query_row("SELECT model, stop FROM runs WHERE id = ?1", [id], |r| {
             Ok((r.get(0)?, r.get(1)?))
@@ -631,20 +656,22 @@ fn turned(conn: &Connection, task: TaskId, run: i64) -> rusqlite::Result<String>
     )?;
     let ((was, stop), (now, _)) = (model(before)?, model(run)?);
     let why = json(0, stop)?.and_then(|stop| talk::failure(&stop));
-    Ok(match (why, was == now) {
-        (Some(why), false) => format!("{was} could not go on: {why}. {now} went on"),
-        (Some(why), true) => format!("It broke off: {why}. It began once more"),
-        (None, _) => format!("{now} went on with it"),
-    })
+    Ok(Phrase::with(|lang| match (&why, was == now) {
+        (Some(why), false) => lang.work.went_on(&was, &why.is(lang), &now),
+        (Some(why), true) => lang.work.began_again(&why.is(lang)),
+        (None, _) => lang.work.taken_over(&now),
+    }))
 }
 
 /// What each piece of work is at now, and since when.
-pub(crate) fn doing(conn: &Connection, snap: &reader::Snapshot) -> BTreeMap<TaskId, (String, i64)> {
+pub(crate) type Doing = BTreeMap<TaskId, (Phrase, i64)>;
+
+pub(crate) fn doing(conn: &Connection, snap: &reader::Snapshot) -> Doing {
     let runs = |e: &&reader::Exec| e.status == Status::Running;
     (snap.execs.iter().filter(runs))
         .filter_map(|e| {
             let task = snap.exec_task.get(&e.id)?;
-            Some((*task, steps::read(conn, e.id).ok()?.now?))
+            Some((*task, steps::now(conn, e.id).ok()??))
         })
         .collect()
 }
@@ -662,13 +689,13 @@ impl Tui {
                 self.open_page(Page::Work(id));
             }
             Some(Some(Err(e))) => self.unread_work(&e),
-            Some(None) => self.notice = Some(("there is no record of it".into(), false)),
-            None => self.notice = Some(("it could not be read. Try again".into(), true)),
+            Some(None) => self.notice = Some((self.lang.note.no_record.into(), false)),
+            None => self.notice = Some((self.lang.note.unread.into(), true)),
         }
     }
 
     fn unread_work(&mut self, e: &rusqlite::Error) {
-        self.notice = Some((format!("it cannot be read: {e}"), true));
+        self.notice = Some((self.lang.note.cannot_read(&e), true));
         self.dirty = true;
     }
 
@@ -687,6 +714,7 @@ impl Tui {
         for task in open {
             self.read_on_in(task);
         }
+        self.talk_reads_on();
     }
 
     fn read_on_in(&mut self, task: TaskId) {
@@ -729,9 +757,9 @@ impl Tui {
                 // in whichever talk it was offered
                 let offer = self.snap.offered.iter().find(|o| o.task == task);
                 if let Some(o) = offer.filter(|o| o.follows.is_none()) {
-                    put(Choice::Start(task), "Start it");
+                    put(Choice::Start(task), self.lang.act.start_it);
                     if !o.put_off {
-                        put(Choice::Later(task), "Not yet");
+                        put(Choice::Later(task), self.lang.act.not_yet);
                     }
                 }
             }
@@ -747,17 +775,15 @@ impl Tui {
                     put(
                         c,
                         match c {
-                            Choice::Continue(_) => "Continue",
-                            _ => "Stop it",
+                            Choice::Continue(_) => self.lang.act.continue_it,
+                            _ => self.lang.act.stop_it,
                         },
                     );
                 }
             }
             _ if self.undone().contains(&task) => {
-                let again = match t.was_stopped() {
-                    true => "Start it again",
-                    false => "Try again",
-                };
+                let cut_short = self.was_cut_short(task);
+                let again = crate::sea::again_word(t.was_stopped(), cut_short, self.lang);
                 put(Choice::Again(task), again);
             }
             _ => {}
@@ -774,17 +800,15 @@ impl Tui {
             .get(&task)
             .is_some_and(|s| s.changed.is_some())
         {
-            put(Choice::Changes(task), "Show changes");
+            put(Choice::Changes(task), self.lang.act.show_changes);
         }
-        put(Choice::WhyWork(task), "Why");
+        put(Choice::WhyWork(task), self.lang.act.why);
         // what Theseus offers in its answer about it
         let mut offered = self.offered_here(task);
         // two buttons of one name in a row: that one is the answer to what Theseus asks
         for (_, word) in &mut offered {
             if out.iter().any(|(_, own)| own == word) {
-                let mut rest = word.chars();
-                let first = rest.next().map(|c| c.to_lowercase().to_string());
-                *word = format!("Yes, {}{}", first.unwrap_or_default(), rest.as_str());
+                *word = self.lang.act.yes(word);
             }
         }
         offered.append(&mut out);
@@ -801,6 +825,10 @@ impl Tui {
             }
         };
         first.append(&mut out);
+        // it stands on top of the page, under the title
+        if self.sessions.get(&task).is_some_and(|s| s.from.is_some()) {
+            first.push((Choice::Talk(task), self.lang.behind.open_it.to_owned()));
+        }
         first
     }
 
@@ -814,24 +842,27 @@ impl Tui {
         for o in offers.iter().filter(|o| o.status == TaskStatus::Proposed) {
             if o.follows.is_none() {
                 let title = reader::short(&o.title, 24);
-                out.push((Choice::Start(o.task), format!("Start “{title}”")));
+                out.push((Choice::Start(o.task), self.lang.act.start(&title)));
                 if !o.put_off {
-                    out.push((Choice::Later(o.task), "Not yet".to_owned()));
+                    out.push((Choice::Later(o.task), self.lang.act.not_yet.to_owned()));
                 }
             }
         }
         for a in acts.iter().filter(|a| a.state == State::Open) {
             if a.look {
-                out.push((Choice::Look(a.id), "Open it".to_owned()));
+                out.push((Choice::Look(a.id), self.lang.card.open_it.to_owned()));
                 continue;
             }
             let can = |n: &usize| !self.moot.contains_key(&(a.id, *n));
             let before = out.len();
             for n in (0..a.options.len()).filter(can) {
-                out.push((Choice::Do(a.id, n), a.options[n].button.clone()));
+                out.push((
+                    Choice::Do(a.id, n),
+                    a.options[n].button.is(self.lang).to_owned(),
+                ));
             }
             if out.len() > before {
-                out.push((Choice::NotNow(a.id), "Not now".to_owned()));
+                out.push((Choice::NotNow(a.id), self.lang.card.not_now.to_owned()));
             }
         }
         out
@@ -882,10 +913,15 @@ impl Tui {
             KeyCode::Enter => match s.at.clone() {
                 Some(spot) => self.unfold(task, &spot),
                 None => {
-                    let how = "↑ goes to a step to open, ← → to what can be done";
+                    let how = self.lang.keys.where_to_go;
                     self.notice = Some((how.into(), false));
                 }
             },
+            // it lies between the title and the first row
+            KeyCode::Down if s.pick == Some(Choice::Talk(task)) => s.pick = None,
+            KeyCode::Up if s.at_top() && choices.contains(&Choice::Talk(task)) => {
+                s.pick = Some(Choice::Talk(task));
+            }
             KeyCode::Up | KeyCode::Down => {
                 s.pick = None;
                 s.step(k.code == KeyCode::Down);
@@ -906,17 +942,22 @@ impl Tui {
     pub(crate) fn session_keys(&self, task: TaskId) -> Vec<(String, String)> {
         let pair = |(k, l): (&str, &str)| (k.to_owned(), l.to_owned());
         let Some(s) = self.sessions.get(&task) else {
-            return vec![pair(("Esc", "back"))];
+            return vec![pair(("Esc", self.lang.keys.back))];
         };
         if s.pick.is_some() {
             let enter = match s.pick {
-                _ if s.hidden => "show it",
+                _ if s.hidden => self.lang.keys.show_it,
                 Some(Choice::Reply(..) | Choice::Send | Choice::Verdict(..)) => {
-                    "answer · it is final"
+                    self.lang.keys.answer_final
                 }
-                _ => "do it",
+                Some(Choice::Talk(_)) => self.lang.keys.open_it,
+                _ => self.lang.keys.do_it,
             };
-            let mut keys = vec![("Enter", enter), ("←→", "choose"), ("Esc", "leave it")];
+            let mut keys = vec![
+                ("Enter", enter),
+                ("←→", self.lang.keys.choose),
+                ("Esc", self.lang.keys.leave_it),
+            ];
             if self.work_choices(task).len() < 2 {
                 keys.remove(1);
             }
@@ -925,19 +966,19 @@ impl Tui {
         let on = s.at.as_ref().and_then(|(place, n)| {
             let e = s.entries.iter().find(|e| e.place == *place)?;
             Some(match (n, &e.open) {
-                (0, Some(_)) => "fold",
-                (0, None) => "show all of it",
-                _ => "open the part",
+                (0, Some(_)) => self.lang.keys.fold,
+                (0, None) => self.lang.keys.show_all,
+                _ => self.lang.keys.open_part,
             })
         });
         let mut out: Vec<_> = on.map(|word| pair(("Enter", word))).into_iter().collect();
-        out.push(pair(("Esc", "back")));
+        out.push(pair(("Esc", self.lang.keys.back)));
         if !self.work_choices(task).is_empty() {
-            out.push(pair(("←→", "choose")));
+            out.push(pair(("←→", self.lang.keys.choose)));
         }
         // there is more than fits, or something to go to
         if s.rows > s.height || s.spots().len() > usize::from(s.at.is_some()) {
-            out.push(pair(("↑↓", "read")));
+            out.push(pair(("↑↓", self.lang.keys.read)));
         }
         out
     }
@@ -1014,7 +1055,11 @@ impl Tui {
         let reply = match choice {
             Choice::Changes(task) => match self.changes_page(task) {
                 Ok(Some(page)) => return self.open_page(page),
-                Ok(None) => Ok(NOTHING.to_owned()),
+                Ok(None) => Ok(Phrase::of(|l| l.changes.nothing)),
+                Err(e) => Err(e),
+            },
+            Choice::Talk(task) => match self.talk_page(task) {
+                Ok(page) => return self.open_page(page),
                 Err(e) => Err(e),
             },
             Choice::WhyWork(task) => return self.read_why(Cite::Task(task)),
@@ -1037,8 +1082,8 @@ impl Tui {
         };
         self.notice = match reply {
             Ok(said) if said.is_empty() => None,
-            Ok(said) => Some((said, false)),
-            Err(why) => Some((format!("✗ {why}"), true)),
+            Ok(said) => Some((said.is(self.lang).to_owned(), false)),
+            Err(why) => Some((format!("✗ {}", why.is(self.lang)), true)),
         };
         self.refresh();
     }

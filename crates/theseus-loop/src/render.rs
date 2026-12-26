@@ -32,7 +32,7 @@ pub fn render(output: &RunOutput, console_limit: usize) -> (String, bool) {
     (Value::Object(fields).to_string(), output.error.is_some())
 }
 
-fn cut(text: &str, limit: usize, reference: Option<&str>) -> String {
+pub(crate) fn cut(text: &str, limit: usize, reference: Option<&str>) -> String {
     if text.len() <= limit {
         return text.to_owned();
     }

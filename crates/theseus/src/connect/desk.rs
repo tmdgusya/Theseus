@@ -13,10 +13,11 @@ use std::time::Duration;
 
 use theseus_ai::{Auth, CancellationToken, ProviderId, Secret, SignInEvent};
 use theseus_crew::{Setup, talk};
-use theseus_tui::{Alias, Heard, Hidden, Job, Model, Provider, Question, Roster};
+use theseus_lang::Phrase;
+use theseus_tui::{Alias, Blocked, Heard, Hidden, Job, Model, Provider, Question, Reply, Roster};
 use tokio::sync::oneshot;
 
-use super::{ALIASES, Connector, provider, takes_key};
+use super::{ALIASES, Connector, provider, ready, takes_key};
 use crate::lock;
 
 const LOOK: Duration = Duration::from_secs(1);
@@ -181,20 +182,17 @@ impl Desk {
         }
     }
 
-    pub fn set_alias(&self, alias: &str, model: &str) -> Result<String, String> {
+    pub fn set_alias(&self, alias: &str, model: &str) -> Reply {
         let set = self
             .shared
             .connector
             .set_alias(alias, model)
-            .map_err(|trouble| trouble.to_string())?;
+            .map_err(|trouble| trouble.said())?;
         self.shared.publish();
-        Ok(match &set[1..] {
-            [] => format!("{alias} is {model}"),
-            others => format!(
-                "{model} takes both jobs: {alias} and {} · /models changes either",
-                others.join(", ")
-            ),
-        })
+        Ok(Phrase::of(|l| match &set[1..] {
+            [] => l.connect.alias_is(&alias, &model),
+            others => l.connect.both_jobs(&model, &alias, &others.join(", ")),
+        }))
     }
 }
 
@@ -255,7 +253,10 @@ impl Shared {
         let mut roster = Roster {
             blocked: talk::ready(&self.setup, &self.world, self.model.as_deref())
                 .err()
-                .map(|e| e.0),
+                .map(|e| Blocked {
+                    why: e.why,
+                    unset: e.no_model,
+                }),
             ..Roster::default()
         };
         roster.only = self.model.as_ref().map(|name| Alias {
@@ -283,11 +284,11 @@ impl Shared {
             // it needs no key, but it is ready only while it answers
             let open = here(provider).map(|at| lock(&self.opens).get(&at).copied());
             let (ready, standing) = match (standing, open) {
-                (Ok(_), Some(Some(true))) => (true, "ready · running here".to_owned()),
-                (Ok(_), Some(Some(false))) => (false, "not running here".to_owned()),
-                (Ok(_), Some(None)) => (false, "looking for it…".to_owned()),
-                (Ok(source), None) => (true, format!("ready · {source}")),
-                (Err(lack), _) => (false, lack.to_string()),
+                (Ok(_), Some(Some(true))) => (true, Phrase::of(|l| l.connect.running)),
+                (Ok(_), Some(Some(false))) => (false, Phrase::of(|l| l.connect.not_running)),
+                (Ok(_), Some(None)) => (false, Phrase::of(|l| l.connect.looking)),
+                (Ok(source), None) => (true, ready(&source)),
+                (Err(lack), _) => (false, lack.words()),
             };
             roster.providers.push(Provider {
                 id: provider.id.0.clone(),
@@ -351,7 +352,6 @@ mod tests {
     use theseus_ai::Keyring;
     use theseus_host::ledger::PlankSet;
 
-    use super::super::Trouble;
     use super::*;
 
     /// A desk on `home` alone. Its Radius gateway, which issues its own tokens, is on this machine.
@@ -394,9 +394,10 @@ mod tests {
             planks: PlankSet::default(),
             observer: Arc::new(|_| {}),
             harbor: None,
-            reach: Some(connector.reach(Trouble::on_the_bridge)),
+            reach: Some(connector.reach(true)),
             cancel: CancellationToken::new(),
             fleet: Default::default(),
+            speaks: Default::default(),
         };
         let world = home.join("world");
         std::fs::create_dir(&world).unwrap();
@@ -451,7 +452,7 @@ mod tests {
         // Whoever hears that finds it in the roster.
         let radius = radius(&desk);
         assert!(radius.ready, "{radius:?}");
-        assert_eq!(radius.standing, "ready · signed in");
+        assert_eq!(radius.standing.en(), "ready · signed in");
     }
 
     #[test]
@@ -531,7 +532,7 @@ mod tests {
                 desk.shared.publish();
                 let roster = lock(&desk.shared.roster).0.clone();
                 let found = roster.providers.iter().find(|p| p.id == "ollama");
-                if found.is_some_and(|p| p.standing == standing) {
+                if found.is_some_and(|p| p.standing.en() == standing) {
                     return found.is_some_and(|p| p.ready);
                 }
             }

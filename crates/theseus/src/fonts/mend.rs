@@ -11,10 +11,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
+use theseus_lang::{Lang, Phrase};
 
 use super::config::{Kind, places};
 use super::fetch::{fetch, sha256};
-use super::install::{add, notes, unwritten, write};
+use super::install::{add, and_noted, notes, unwritten, write};
 use super::look::Why;
 use super::machine::Machine;
 use super::sfnt::{Fit, made_over};
@@ -51,28 +52,31 @@ pub struct Plan {
 pub fn plan(m: &Machine, loose: Loose) -> Result<Plan, Why> {
     let family = loose.family();
     if loose.own {
-        return Err(Why::again(format!(
-            "{} is set to take Korean from {}; take that out of its settings, and I can set a font that fits",
-            loose.terminal, loose.korean
-        )));
+        return Err(Why::again(Phrase::of(|l| {
+            l.fonts.set_already(&loose.terminal, &loose.korean)
+        })));
     }
     if [&family, &loose.main, &loose.set]
         .iter()
         .any(|n| n.contains(['"', '\n', '<', '&']))
     {
-        return Err(Why::never(format!("I cannot write down {}", loose.main)));
+        return Err(Why::never(Phrase::of(|l| {
+            l.fonts.cannot_write_down(&loose.main)
+        })));
     }
     let change = match loose.kind {
         Kind::Ghostty => {
-            let file = loose.choice.last.clone().ok_or_else(|| {
-                Why::again("Ghostty's fonts are named in a file that its settings include, and a line of mine would come before them")
-            })?;
+            let file = loose
+                .choice
+                .last
+                .clone()
+                .ok_or_else(|| Why::again(Phrase::of(|l| l.fonts.ghostty_order)))?;
             Change::Lines(file, format!("font-family = \"{family}\"\n"))
         }
         kind => {
             let dir = m
                 .config()
-                .ok_or_else(|| Why::again("there is no home folder"))?;
+                .ok_or_else(|| Why::again(Phrase::of(|l| l.fonts.no_home)))?;
             let program = kind.program();
             // what the terminal asks for when a letter is missing, and the font that is: right
             // behind that one, it comes before what the person's own rules put there
@@ -116,43 +120,30 @@ fn rule(program: &str, after: &[&str], family: &str) -> String {
 
 impl Plan {
     /// The exact change, in words and in full.
-    pub fn told(&self, m: &Machine, undo: &str) -> String {
+    pub fn told(&self, m: &Machine, undo: &str) -> Phrase {
+        Phrase::with(|lang| self.told_in(m, undo, lang))
+    }
+
+    fn told_in(&self, m: &Machine, undo: &str, lang: Lang) -> String {
+        let t = &lang.fonts;
         let Loose { terminal, main, .. } = &self.loose;
-        let mut out = format!(
-            "1. Make the font “{}”: D2Coding, with letters as wide as two columns. It goes into your own font folder; 8.5 MB are fetched for it.\n",
-            self.loose.family()
-        );
-        let (first, text) = match &self.change {
-            Change::File(file, text) => (
-                format!(
-                    "2. Add the file {}. Only {terminal} heeds it, and your settings of {terminal} stay as they are:\n",
-                    m.shown(file)
-                ),
-                text.clone(),
-            ),
+        let (second, text) = match &self.change {
+            Change::File(file, text) => (t.step_file(&m.shown(file), terminal), text.clone()),
             Change::Lines(file, lines) => {
                 let real = file.canonicalize().unwrap_or_else(|_| file.clone());
-                let through = match real == *file {
-                    true => String::new(),
-                    false => format!(" (that is {})", m.shown(&real)),
+                let second = match real == *file {
+                    true => t.step_lines(&m.shown(file)),
+                    false => t.step_lines_through(&m.shown(file), &m.shown(&real)),
                 };
-                (
-                    format!(
-                        "2. Add this to the end of {}{through}, and keep a copy of the file as it is now:\n",
-                        m.shown(file)
-                    ),
-                    block(lines),
-                )
+                (second, block(lines))
             }
         };
-        out += &first;
-        for line in text.lines() {
-            out += &format!("     {line}\n");
-        }
-        out += &format!(
-            "Latin letters stay in {main}. Korean ones get a little bigger. {undo} takes it all back."
-        );
-        out
+        let text: String = text.lines().map(|l| format!("     {l}\n")).collect();
+        format!(
+            "{}\n{second}\n{text}{}",
+            t.step_font(&self.loose.family()),
+            t.latin_stay(main, &undo)
+        )
     }
 }
 
@@ -165,7 +156,7 @@ pub(crate) struct Source {
 
 /// Does what [`plan`] says; `by` says who asked, for the record. Ok: how it went, in a line.
 /// Either all of it is done or none.
-pub fn set(m: &Machine, by: &str) -> Result<String, Why> {
+pub fn set(m: &Machine, by: &str) -> Result<Phrase, Why> {
     let source = Source {
         regular: D2CODING.file,
         bold: D2CODING_BOLD,
@@ -174,15 +165,15 @@ pub fn set(m: &Machine, by: &str) -> Result<String, Why> {
     set_from(m, by, &source)
 }
 
-pub(crate) fn set_from(m: &Machine, by: &str, source: &Source) -> Result<String, Why> {
+pub(crate) fn set_from(m: &Machine, by: &str, source: &Source) -> Result<Phrase, Why> {
     let Some(found) = loose(m)? else {
-        return Ok("Korean letters stand as they should here.".into());
+        return Ok(Phrase::of(|l| l.fonts.korean_fine));
     };
     let plan = plan(m, found)?;
     let (terminal, family) = (plan.loose.terminal, plan.loose.family());
     let folder = m
         .folder()
-        .ok_or_else(|| Why::again("there is no home folder"))?;
+        .ok_or_else(|| Why::again(Phrase::of(|l| l.fonts.no_home)))?;
     let fit = Fit::into(plan.loose.cell);
     // what was installed before need not be fetched again
     let at_hand = |f: &File| {
@@ -200,7 +191,7 @@ pub(crate) fn set_from(m: &Machine, by: &str, source: &Source) -> Result<String,
     let mut files = vec![(source.licence.name.to_owned(), licence)];
     for (style, file) in [("Regular", &source.regular), ("Bold", &source.bold)] {
         let made = made_over(&one(file)?, &fit, &family)
-            .ok_or_else(|| Why::never("D2Coding could not be made over"))?;
+            .ok_or_else(|| Why::never(Phrase::of(|l| l.fonts.not_made)))?;
         files.push((format!("{FONTS}{word}-{style}.ttf"), made));
     }
     let named: Vec<(&str, &[u8])> = files
@@ -214,9 +205,7 @@ pub(crate) fn set_from(m: &Machine, by: &str, source: &Source) -> Result<String,
         None => Ok(kept),
         Some(_) => {
             unchange(m, &plan.change);
-            Err(Why::again(format!(
-                "{terminal} would not take Korean from it, so I took it back"
-            )))
+            Err(Why::again(Phrase::of(|l| l.fonts.taken_back(&terminal))))
         }
     });
     let kept = done.inspect_err(|_| {
@@ -231,17 +220,15 @@ pub(crate) fn set_from(m: &Machine, by: &str, source: &Source) -> Result<String,
         "from": [source.regular.url, source.bold.url],
         "sha256": [source.regular.sha256, source.bold.sha256],
     });
-    let unnoted = match add(m, by, "set Korean", more) {
-        Ok(()) => "",
-        Err(_) => " I could not note down that I did it.",
-    };
-    Ok(format!(
-        "Korean is set for {terminal}. Quit {terminal} and start it again to see it.{unnoted}"
+    let noted = add(m, by, "set Korean", more).is_ok();
+    Ok(and_noted(
+        Phrase::of(|l| l.fonts.korean_set(&terminal)),
+        noted,
     ))
 }
 
 /// Takes back all that [`set`] did here, in every terminal. Ok: how it went, in a line.
-pub fn undo(m: &Machine, by: &str) -> Result<String, Why> {
+pub fn undo(m: &Machine, by: &str) -> Result<Phrase, Why> {
     let mut gone = Vec::new();
     let mut files = places(m, Kind::Ghostty);
     // where the settings were when they were changed
@@ -276,7 +263,7 @@ pub fn undo(m: &Machine, by: &str) -> Result<String, Why> {
         }
     }
     if gone.is_empty() {
-        return Ok("There is nothing to take back: Korean is as your terminal has it.".into());
+        return Ok(Phrase::of(|l| l.fonts.nothing_to_take_back));
     }
     if let Some(folder) = m.folder() {
         // the licence belongs to the fonts it came with
@@ -285,13 +272,8 @@ pub fn undo(m: &Machine, by: &str) -> Result<String, Why> {
         }
         seen_anew(m, &folder);
     }
-    let unnoted = match add(m, by, TOOK_BACK, json!({ "removed": gone })) {
-        Ok(()) => "",
-        Err(_) => " I could not note down that I did it.",
-    };
-    Ok(format!(
-        "Korean is as it was before. Quit your terminal and start it again to see it.{unnoted}"
-    ))
+    let noted = add(m, by, TOOK_BACK, json!({ "removed": gone })).is_ok();
+    Ok(and_noted(Phrase::of(|l| l.fonts.korean_back), noted))
 }
 
 /// What Theseus set here is still in force for some terminal.
@@ -318,7 +300,7 @@ fn change(m: &Machine, change: &Change) -> Result<Option<PathBuf>, Why> {
             let (dir, name) = (file.parent(), file.file_name().and_then(|n| n.to_str()));
             let (dir, name) = dir
                 .zip(name)
-                .ok_or_else(|| Why::never("there is no place for it"))?;
+                .ok_or_else(|| Why::never(Phrase::of(|l| l.fonts.no_place)))?;
             write(m, dir, &[(name, text.as_bytes())])?;
             Ok(None)
         }
@@ -355,7 +337,7 @@ fn unchange(m: &Machine, change: &Change) {
 /// Keeps `file` as it is now, in Theseus's own folder.
 fn copy_of(m: &Machine, file: &Path) -> Result<PathBuf, Why> {
     let dir = m.record().and_then(|r| Some(r.parent()?.join("copies")));
-    let dir = dir.ok_or_else(|| Why::again("there is no home folder"))?;
+    let dir = dir.ok_or_else(|| Why::again(Phrase::of(|l| l.fonts.no_home)))?;
     let bytes = fs::read(file).map_err(|e| unwritten(m, file, &e))?;
     let at = chrono::Utc::now().format("%Y%m%dT%H%M%S%3fZ");
     let name = format!("ghostty-config-{at}");
@@ -368,12 +350,9 @@ fn without(m: &Machine, file: &Path, text: &str) -> Result<Option<String>, Why> 
     let Some(from) = text.find(BEGIN) else {
         return Ok(None);
     };
-    let end = text[from..].find(END).ok_or_else(|| {
-        Why::again(format!(
-            "the last of my lines is missing in {}; take them out by hand",
-            m.shown(file)
-        ))
-    })?;
+    let end = text[from..]
+        .find(END)
+        .ok_or_else(|| Why::again(Phrase::of(|l| l.fonts.last_missing(&m.shown(file)))))?;
     let after = &text[from + end + END.len()..];
     let after = after.strip_prefix('\r').unwrap_or(after);
     let after = after.strip_prefix('\n').unwrap_or(after);

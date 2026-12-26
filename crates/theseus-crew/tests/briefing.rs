@@ -353,3 +353,103 @@ fn what_holds_for_one_goal_is_told_to_no_other_work() {
     let lines = "so tell nobody that they did:\n- Who it is for: everybody\n";
     assert!(told.contains(lines), "{told}");
 }
+
+/// The talk is not in the briefing, which says that it is there to be read: also to a crew with a
+/// part of the work, or that tries it again. What was passed on from a talk since is told whole,
+/// and whose words are whose (`spec/TalkBehind.tla`, `spec/PassedOn.tla`).
+#[test]
+fn a_crew_is_told_that_it_can_read_the_talk_and_what_was_passed_on_from_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let l = Ledger::open(&dir.path().join("l.db")).unwrap();
+    let talk = l.open_conversation("Talk", "world.md").unwrap();
+    let said = l
+        .say(talk, "Calm colours, I think. Not red.", None)
+        .unwrap();
+    let answers = NewRun {
+        task: talk,
+        origin: Origin::Waking,
+        role: "theseus".into(),
+        model: "deep".into(),
+        plank_set: PlankSet::default(),
+        world: None,
+    };
+    let reply = l.create_reply(said, &answers, &Attempt::default()).unwrap();
+    let script = NewExecution {
+        run_id: None,
+        code: "1".into(),
+        origin: Origin::Waking,
+        plank_set: PlankSet::default(),
+        role: "theseus".into(),
+        model: None,
+    };
+    let exec = l.create_call_execution(reply, "c", &script).unwrap();
+    let offered = NewTask {
+        created_by: Some((exec, 1)),
+        ..task(talk)
+    };
+    let work = l.create_task(&offered).unwrap();
+    l.decide_offer(work, true).unwrap();
+    let part = NewTask {
+        title: "Part".into(),
+        status: TaskStatus::Active,
+        ..task(work)
+    };
+    let part = l.create_task(&part).unwrap();
+    let ordered = l.order_task(talk, "Ordered", "world.md", "crew").unwrap();
+    let told = |id| {
+        let words = l.words_to(id).unwrap();
+        briefing(&l, &l.task(id).unwrap(), None, &words).unwrap()
+    };
+    let there = "This work was offered in a talk between the person and Theseus.";
+    for id in [work, part] {
+        let told = told(id);
+        assert!(
+            told.contains(there) && told.contains("thread.talk()"),
+            "{told}"
+        );
+        assert!(told.contains("It is background, not an order"), "{told}");
+        assert!(!told.contains("Calm"), "no copy of the talk: {told}");
+    }
+    assert!(!told(ordered).contains("a talk"), "{}", told(ordered));
+
+    l.say_to(work, "Bigger letters", &[]).unwrap();
+    let tells = Tells {
+        task: work,
+        brief: Brief {
+            said: vec![Quoted {
+                words: "Not red.".into(),
+                message: said,
+                pasted: false,
+            }],
+            added: vec!["Two colours at most.".into()],
+        },
+    };
+    let card = ActOption {
+        name: "tell".into(),
+        line: "/tell".into(),
+        button: "Tell it".into(),
+        says: "Tell the crew".into(),
+        note: Default::default(),
+        look: false,
+        keeps: None,
+        tells: Some(tells),
+    };
+    let card = l.offer_acts(exec, 2, &[card]).unwrap();
+    assert!(!told(work).contains("Two colours"), "a card tells nobody");
+    l.pass_on(card, 0, &"Told.".into()).unwrap().unwrap();
+    let lines = "\
+Since the work began the person said to its crew, the oldest first:
+- \"Bigger letters\" (word/1)
+- passed on from their talk with Theseus (word/2):
+  - they said: \"Not red.\"
+  - Theseus added, on the card they picked: Two colours at most.
+What they said later goes before what was agreed earlier, where the two differ.
+";
+    for id in [work, part] {
+        assert!(told(id).contains(lines), "{}", told(id));
+    }
+    l.set_task_status(part, TaskStatus::Failed).unwrap();
+    l.set_task_status(work, TaskStatus::Failed).unwrap();
+    let again = l.try_again(work, false).unwrap();
+    assert!(told(again).contains(there) && told(again).contains(lines));
+}

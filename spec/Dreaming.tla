@@ -19,16 +19,21 @@
 (*   report     Report: the morning report. Always runs, even when the     *)
 (*              budget runs out (Article 5)                                *)
 (*                                                                         *)
+(* A sleep has a budget only when the user set one (Cap). Without one it   *)
+(* ends by itself: each phase runs once, then the report (SleepEnds). The  *)
+(* same spec is checked both ways, here and in DreamingUncapped.           *)
+(*                                                                         *)
 (* Applying changes (replacing planks) happens only after the dream ends   *)
 (* and while nobody is sailing. SelfImprove.tla decides what may be        *)
 (* applied.                                                                *)
 (***************************************************************************)
-EXTENDS Naturals
+EXTENDS Naturals, Sequences
 
 CONSTANTS IdleT,        \* this much idle time allows sleep
           Pressure,     \* this much experience (finished runs) must pile up
           Gap,          \* minimum gap between two sleeps
-          Cap,          \* budget for one sleep
+          Cap,          \* budget for one sleep, or NoCap
+          NoCap,        \* the user set no budget
           MaxArrivals   \* cap on user visits, for model checking
 
 Phases == <<"replay", "abstract", "rehearse", "anticipate", "report">>
@@ -60,7 +65,7 @@ TypeOK ==
   /\ idle \in 0..IdleT /\ pressure \in 0..Pressure /\ since \in 0..Gap
   /\ alarm \in BOOLEAN
   /\ phase \in {"none", "replay", "abstract", "rehearse", "anticipate", "report"}
-  /\ spent \in 0..Cap
+  /\ spent \in Nat
   /\ staged \in BOOLEAN /\ plank \in {0, 1}
   /\ arrivals \in 0..MaxArrivals
 
@@ -123,7 +128,7 @@ FallAsleep ==
 (* One dream phase. When the budget runs out, skip the remaining phases and go to report *)
 DreamStep ==
   /\ mode = "dreaming" /\ phase /= "report"
-  /\ IF spent < Cap
+  /\ IF Cap = NoCap \/ spent < Cap
        THEN /\ spent' = spent + 1 /\ phase' = NextPhase(phase)
        ELSE /\ phase' = "report" /\ UNCHANGED spent
   /\ UNCHANGED <<mode, user, crew, idle, pressure, alarm, since, staged, plank, arrivals>>
@@ -155,7 +160,13 @@ Spec == Init /\ [][Next]_vars
 SailingMeansAwake == Sailing => mode = "awake"
 
 \* One sleep never exceeds its budget (Article 6)
-DreamWithinBudget == spent <= Cap
+DreamWithinBudget == Cap = NoCap \/ spent <= Cap
+
+\* With or without one, each phase before the report runs at most once in a sleep
+EachPhaseOnce == spent < Len(Phases)
+
+\* and only a budget leaves one out
+OnlyABudgetCuts == (Cap = NoCap /\ phase = "report") => spent = Len(Phases) - 1
 
 \* No plank replacement while sailing
 NoSwapWhileSailing == [][plank' /= plank => ~Sailing /\ mode = "awake"]_vars
@@ -172,4 +183,7 @@ SleepBeforeAutonomy == [][~crew /\ crew' => user \/ pressure < Pressure]_vars
 \* When experience piles up and things eventually go idle, Theseus sleeps and applies the dream
 PressureIsDigested == (pressure = Pressure) ~> (pressure = 0)
 StagedIsApplied    == staged ~> ~staged
+
+\* A sleep ends by itself, whatever it may spend
+SleepEnds == (mode = "dreaming") ~> (mode = "awake")
 =============================================================================

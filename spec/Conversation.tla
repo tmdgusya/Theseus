@@ -225,7 +225,8 @@ StartByOrder(t) ==
     /\ startedAt' = [startedAt EXCEPT ![t] = Standing]
     /\ UNCHANGED <<reply, from, petition, talking, aboard, stopped, told, again, newer, crashes, orders, giver, since>>
 
-\* The sovereign sets the mode: the order before it is over at once
+\* The sovereign sets the mode: the order before it is over at once.  How a key press gets here,
+\* and that Shift+Tab asks before yolo, is BeforeYolo.tla
 SetMode(m) ==
     /\ Changes < MaxChanges /\ m # Mode
     /\ orders' = Append(orders, [to |-> m, who |-> "sovereign", how |-> "change"])

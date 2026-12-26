@@ -6,6 +6,7 @@ use image::codecs::gif::GifEncoder;
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
 use image::{DynamicImage, Frame, ImageEncoder, ImageFormat, Rgb, RgbImage, Rgba, RgbaImage};
+use theseus_lang::Lang;
 use theseus_pictures::{BYTES, Refused, drawing, drawn_size, is_picture, ready};
 
 fn flat(w: u32, h: u32) -> DynamicImage {
@@ -56,7 +57,7 @@ fn a_file_is_what_it_holds_and_not_what_it_is_called() {
         let p = ready(&bytes).unwrap();
         assert_eq!((p.original_type, p.media_type), (media_type, sent));
         assert_eq!((p.width, p.height, p.moves), (40, 20, false));
-        assert_eq!(p.note(), None);
+        assert_eq!(p.note(Lang::En), None);
         assert!(is_picture(&p.bytes));
     }
     let refused = |bytes: &[u8]| ready(bytes).unwrap_err().to_string();
@@ -116,11 +117,11 @@ fn a_screenshot_stays_sharp_and_a_large_one_is_scaled() {
     let p = ready(&file(&strokes(3840, 2160), ImageFormat::Png)).unwrap();
     assert_eq!((p.width, p.height), (2666, 1500));
     assert_eq!((p.original_width, p.original_height), (3840, 2160));
-    assert_eq!(p.note(), None);
+    assert_eq!(p.note(Lang::En), None);
 
     let p = ready(&file(&strokes(600, 20_000), ImageFormat::Png)).unwrap();
     assert_eq!(p.height, 6000);
-    let note = p.note().unwrap();
+    let note = p.note(Lang::En).unwrap();
     assert!(
         note.starts_with("scaled from 600x20000 to 180x6000"),
         "{note}"
@@ -164,7 +165,7 @@ fn what_shows_through_is_white_and_a_moving_picture_says_so() {
     let p = ready(&bytes).unwrap();
     assert!(p.moves);
     assert_eq!(
-        p.note().unwrap(),
+        p.note(Lang::En).unwrap(),
         "it moves, and only its first picture is sent"
     );
     let first = image::load_from_memory(&p.bytes).unwrap().into_rgb8();
@@ -197,7 +198,7 @@ fn a_drawing_goes_as_a_picture_on_white() {
     );
     assert_eq!((ready.original_width, ready.original_height), (24, 12));
     assert_eq!(
-        ready.note().unwrap(),
+        ready.note(Lang::En).unwrap(),
         "it is a drawing, and a picture of it is sent"
     );
     let sent = image::load_from_memory(&ready.bytes).unwrap().into_rgb8();

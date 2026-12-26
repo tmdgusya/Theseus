@@ -4,6 +4,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use theseus_lang::{Lang, Phrase};
 
 use crate::Brief;
 
@@ -92,6 +93,19 @@ string_enum!(Status {
     Diverged = "diverged",
 });
 
+impl Status {
+    pub fn said(self, lang: Lang) -> &'static str {
+        let t = &lang.status;
+        match self {
+            Status::Running => lang.why.running,
+            Status::Parked => t.parked,
+            Status::Done => t.done,
+            Status::Failed => t.failed,
+            Status::Diverged => t.diverged,
+        }
+    }
+}
+
 // A Task's state. `proposed`: registered by a script, not yet taken up. `active`: a run serves it.
 // `replaced`: offered, and a newer offer took its place before it was started; it never is.
 // The rest mirror the report that ended the run serving it.
@@ -104,6 +118,21 @@ string_enum!(TaskStatus {
     Blocked = "blocked",
     Failed = "failed",
 });
+
+impl TaskStatus {
+    pub fn said(self, lang: Lang) -> &'static str {
+        let t = &lang.status;
+        match self {
+            TaskStatus::Proposed => t.proposed,
+            TaskStatus::Replaced => t.replaced,
+            TaskStatus::Active => t.active,
+            TaskStatus::Done => t.done,
+            TaskStatus::Partial => t.partial,
+            TaskStatus::Blocked => t.blocked,
+            TaskStatus::Failed => t.failed,
+        }
+    }
+}
 
 // A run is `ended` once its transcript holds an end entry; the ledger flips it in that write.
 string_enum!(RunStatus { Running = "running", Ended = "ended" });
@@ -304,7 +333,7 @@ pub struct Petition {
     pub id: PetitionId,
     pub execution: ExecutionId,
     pub seq: Seq,
-    pub question: String,
+    pub question: Phrase,
     pub answer: Option<String>,
     pub answered_at: Option<String>,
     /// The answers it offers, if any. The sovereign may give another.
@@ -318,7 +347,7 @@ pub struct NewLogEntry {
     pub seq: Seq,
     pub watch: String,
     pub kind: String,
-    pub text: String,
+    pub text: Phrase,
     /// The text as the script wrote it, when the engine filled `{ref.field}` placeholders.
     pub template: Option<String>,
     pub cites: Vec<Ref>,
@@ -345,6 +374,9 @@ pub struct LogEntry {
 
 /// The signer of entries that carry the sovereign's decisions. Only the ledger writes it.
 pub const CAPTAIN: &str = "captain";
+
+/// The title of the standing Task every dream serves, by which it is found again.
+pub const TEND: &str = "Tend Theseus";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct NewTask {
@@ -405,6 +437,9 @@ pub struct Attempt {
     /// The run whose provider failure this one retries. Its transcript continues from that run's
     /// last message, on a new branch.
     pub retry_of: Option<RunId>,
+    /// The run of the work this Task tries again that a limit ended ([`Ledger::cut_short`]), when
+    /// this one goes on from there. Its transcript continues from that run's in the same way.
+    pub goes_on: Option<RunId>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -424,7 +459,8 @@ pub struct Run {
     /// Empty for a run started before the crew (ledger version 2).
     pub chain: Vec<String>,
     pub retry_of: Option<RunId>,
-    /// The entry of `retry_of`'s transcript this run's transcript continues from.
+    /// The entry this run's transcript continues from: of the run it retries, or, without
+    /// `retry_of`, of the run that a limit ended and whose work it goes on with.
     pub branch_from: Option<i64>,
 }
 
@@ -434,7 +470,7 @@ string_enum!(EntryKind { Message = "message", End = "end" });
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionEntry {
     pub id: i64,
-    /// The run that wrote it: the run itself, or a run it retries (the shared trunk).
+    /// The run that wrote it: the run itself, or one that its transcript continues from.
     pub run: RunId,
     pub parent: Option<i64>,
     pub kind: EntryKind,
@@ -459,7 +495,7 @@ pub struct NewDispatch {
     pub rule: String,
     pub decision: DispatchDecision,
     /// In words: why this decision. Never empty.
-    pub reason: String,
+    pub reason: Phrase,
     /// The execution the dispatcher ran to ask the sovereign or to propose a Voyage.
     pub gate: Option<ExecutionId>,
     /// The standing order it was sent under, without a word from the sovereign.
@@ -479,7 +515,7 @@ pub struct Dispatch {
     pub role: String,
     pub rule: String,
     pub decision: DispatchDecision,
-    pub reason: String,
+    pub reason: Phrase,
     pub gate: Option<ExecutionId>,
     pub at: String,
     pub standing: Option<ModeChangeId>,
@@ -608,13 +644,71 @@ pub struct Cap {
 }
 
 /// What a UTC day may spend across everything, what one Task may spend over all its runs, and
-/// what one run may spend.
+/// what one run may spend and how many turns it may take.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(from = "BudgetsAsSet", into = "BudgetsAsSet")]
 pub struct Budgets {
     pub daily: Cap,
     pub task: Cap,
     pub run: Cap,
+    /// `run.turns`: the most model requests a run may make.
+    pub turns: Option<u32>,
+}
+
+/// [`Budgets`] as they are written.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct BudgetsAsSet {
+    daily: Cap,
+    task: Cap,
+    run: RunCap,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RunCap {
+    tokens: Option<u64>,
+    cost: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    turns: Option<u32>,
+}
+
+impl From<BudgetsAsSet> for Budgets {
+    fn from(set: BudgetsAsSet) -> Budgets {
+        Budgets {
+            daily: set.daily,
+            task: set.task,
+            run: Cap {
+                tokens: set.run.tokens,
+                cost: set.run.cost,
+            },
+            turns: set.run.turns,
+        }
+    }
+}
+
+impl From<Budgets> for BudgetsAsSet {
+    fn from(b: Budgets) -> BudgetsAsSet {
+        BudgetsAsSet {
+            daily: b.daily,
+            task: b.task,
+            run: RunCap {
+                tokens: b.run.tokens,
+                cost: b.run.cost,
+                turns: b.turns,
+            },
+        }
+    }
+}
+
+/// Why a run ended at a limit on its turns, to follow its name and a colon. `set_by`: where the
+/// limit was set. Without that nobody had set it: Theseus had limits of its own once.
+pub fn out_of_turns(turns: u64, set_by: Option<&Phrase>) -> Phrase {
+    let turns = usize::try_from(turns).unwrap_or(usize::MAX);
+    Phrase::with(|lang| match set_by {
+        Some(by) => lang.budget.turns_set(turns, &by.is(lang)),
+        None => lang.budget.turns_old(turns),
+    })
 }
 
 /// The budgets in force and where they came from.
@@ -627,6 +721,16 @@ pub struct BudgetsSet {
 }
 
 string_enum!(Scope { Daily = "daily", Task = "task", Run = "run" });
+
+impl Scope {
+    pub fn said(self, lang: Lang) -> &'static str {
+        match self {
+            Scope::Daily => lang.budget.daily,
+            Scope::Task => lang.budget.task,
+            Scope::Run => lang.budget.run,
+        }
+    }
+}
 
 /// A budget that ran out: which one, and the measure that reached its cap.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -650,20 +754,23 @@ pub enum Measure {
     },
 }
 
+impl Overrun {
+    pub fn said(&self, lang: Lang) -> String {
+        let t = &lang.budget;
+        match (self.budget, self.measure) {
+            (Scope::Daily, Measure::Tokens { limit, spent }) => t.daily_tokens(spent, limit),
+            (Scope::Task, Measure::Tokens { limit, spent }) => t.task_tokens(spent, limit),
+            (Scope::Run, Measure::Tokens { limit, spent }) => t.run_tokens(spent, limit),
+            (Scope::Daily, Measure::Cost { limit, spent }) => t.daily_cost(spent, limit),
+            (Scope::Task, Measure::Cost { limit, spent }) => t.task_cost(spent, limit),
+            (Scope::Run, Measure::Cost { limit, spent }) => t.run_cost(spent, limit),
+        }
+    }
+}
+
 impl fmt::Display for Overrun {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.measure {
-            Measure::Tokens { limit, spent } => write!(
-                f,
-                "the {} token budget ran out: {spent} of {limit} tokens spent",
-                self.budget
-            ),
-            Measure::Cost { limit, spent } => write!(
-                f,
-                "the {} cost budget ran out: ${spent:.4} of ${limit:.4} spent",
-                self.budget
-            ),
-        }
+        f.write_str(&self.said(Lang::En))
     }
 }
 
@@ -713,18 +820,29 @@ pub struct ActOption {
     /// The command it stands for, as the sovereign would type it.
     pub line: String,
     /// The words on the button.
-    pub button: String,
-    /// What will happen, in plain words.
-    pub says: String,
+    pub button: Phrase,
+    /// What will happen, in plain words. Of one that [`tells`](Self::tells), who is told.
+    pub says: Phrase,
     /// What to know before choosing it; may be empty.
     #[serde(default)]
-    pub note: String,
+    pub note: Phrase,
     /// It only shows something.
     #[serde(default)]
     pub look: bool,
     /// The rule that choosing it keeps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keeps: Option<KeptRule>,
+    /// What choosing it passes on to a crew at work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tells: Option<Tells>,
+}
+
+/// What a card passes on from the talk to the crew of `task` (`spec/PassedOn.tla`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tells {
+    pub task: TaskId,
+    #[serde(flatten)]
+    pub brief: Brief,
 }
 
 /// A rule on a card, as it is written into the World once the sovereign picks it.
@@ -773,5 +891,5 @@ pub struct ActChoice {
     pub at: String,
     /// What came of it, `Err` when it was refused or failed. `None` for an option chosen: the
     /// process ended before it could say.
-    pub came: Option<Result<String, String>>,
+    pub came: Option<Result<Phrase, Phrase>>,
 }

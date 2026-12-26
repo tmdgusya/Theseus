@@ -13,27 +13,27 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
-use theseus_ai::AssistantMessage;
 use theseus_genesis::{Rules, Stands};
 use theseus_host::canon::{ALL_WORK, Bundle, Change, Measure, Way, diff, diff_text, tally};
 use theseus_host::ledger::{
-    self, ActOffer, Attachment, Autonomy, Base, CONVERSATION, EntryKind, Ledger, MessageId,
-    ModeChangeId, Origin, Petition, Proposal, Ref, RunId, RunStatus, Talk, TalkKind, Task, TaskId,
-    TaskStatus, WordId, held,
+    self, ActOffer, ActOption, Attachment, Autonomy, Base, CONVERSATION, EntryKind, Ledger,
+    MessageId, ModeChangeId, Origin, Petition, Proposal, Ref, RunId, RunStatus, Talk, TalkKind,
+    Task, TaskId, TaskStatus, WordId, held,
 };
+use theseus_lang::Phrase;
 use theseus_loop::Exit;
 use theseus_pictures::LATER;
 
 use crate::dispatch::{finished, plan_for};
 use crate::first_talk::{company, goal_note, no_world};
 use crate::model::{canonical_spec, resolve};
-use crate::pictures::{OLD, PAST, SPENT, Shown, aged, blind_words};
+use crate::pictures::{Shown, aged, blind_words};
 use crate::role::{Crew, Role, VOICE};
 use crate::sail::{
     Order, Plan, WORLD, attempt, attempts, chart, connected, open_world, report_of, retry_due,
     role_chain, said_before_the_end, sail_planned, unreported, usable, vision,
 };
-use crate::{Failure, Setup, fail, settle};
+use crate::{Failure, Setup, Unreachable, fail, settle};
 
 /// Most of the conversation sent back to the model, in bytes of JSON.
 const HISTORY: usize = 240_000;
@@ -60,11 +60,16 @@ journaled. You may call only the host functions declared below.
   with the button “Start it”, and returns its id. It has not started until a note says that it did. \
   Work offered with `after` can be started once those Tasks are done: until then its card has no \
   button, so say what it waits for.
-- The crew hears nothing of this talk but the title and the `brief`. Put in the brief every condition \
-  that holds for this work. `said`: their words, copied exactly from their messages, typos too, one \
-  condition each; the whole sentence or list it stands in goes along. `added`: what you decided, or what you promise them in your answer; also what their words \
-  point at, when they do not say it (\"those days\"). Leave out what you only suppose they would \
-  like. The card shows both, apart. Write the title and `added` in their language.
+- The crew is told the title and the `brief`, and holds to them; this talk it can only look up. So \
+  the brief has all that was settled for this work, anywhere in the talk: the conditions, the \
+  direction you two agreed on, and what the result will be judged by. `said`: their words, copied \
+  exactly from their messages, typos too, one condition each; the whole sentence or list it stands \
+  in goes along. `added`: what no sentence of theirs says: what you concluded together, what you \
+  promise them in your answer, what their words point at (\"those days\"). Leave out ideas that were \
+  dropped, and what you only suppose they would like. The card shows both, apart, and they read \
+  all of it before they pick: put one point in each line of `added`, in one or two short plain \
+  sentences, the most important first, and say nothing twice. Write the title and `added` in their \
+  language.
 - Work too large for one crew goes to a role that plans it: one that may offer more work and cannot \
   change files. Unless they want to be asked before each task, its card says that it also starts \
   what it plans, as far as that serves the same goal. Other parts that a crew plans wait on one \
@@ -98,11 +103,14 @@ journaled. You may call only the host functions declared below.
   it takes the place of several. That closes the earlier card, so they cannot start the old one by \
   mistake. Leave `replaces` out when it is other work: the earlier card stays open for them. Work \
   that has started is not replaced: its crew is told (below), or it is stopped and offered anew.
-- While a crew works, it can be told something: offer `tell` with the task and their words in \
-  `said`, copied from their messages. It hears them after the step it is on, holds to them and \
-  answers them on the page of that work, where they can also type to it themselves. When what they \
-  say changes most of the work, offer to stop it instead, and the work anew. What the notes say was \
-  told to a crew it knows: do not offer it again.
+- While a crew works, it can be told something: offer `tell` with the task, and `said` and `added` \
+  as in a brief. When this talk settles something that bears on work under way (a direction, a \
+  condition, what it will be judged by), offer that in the same answer, without being asked. Do not \
+  for small talk, for an idea that is still open, or for what its crew knows: its brief, and what the \
+  notes say it was told. What they did not pick, offer again only when they ask for it. The crew \
+  hears it after the step it is on, holds to it and answers on the page of that work, where they can \
+  also type to it themselves. When it changes most of the work, offer to stop it instead, and the \
+  work anew.
 - Work serves a goal. The notes list the goals under way: when one of them is what a Task is for, \
   name it in `serves`. When they say what they aim for, offer `goal.soon` for the next days or \
   weeks and `goal` for anything longer, in their own words; put a day or a way to tell that it is \
@@ -163,7 +171,7 @@ fn plan(setup: &Setup, world: &Path, model: Option<&str>) -> Result<Plan, Failur
     };
     let (_, crew) = company(&world)?;
     let chain = match model {
-        Some(spec) => vec![canonical_spec(spec, Path::new(".")).map_err(Failure)?],
+        Some(spec) => vec![canonical_spec(spec, Path::new(".")).map_err(Failure::new)?],
         None => role_chain(crew.role(VOICE)?, &world)?,
     };
     // One model that can be called is enough to answer: whatever is wrong with the others is no
@@ -184,14 +192,14 @@ fn plan(setup: &Setup, world: &Path, model: Option<&str>) -> Result<Plan, Failur
 }
 
 fn canonical(world: &Path) -> Result<PathBuf, Failure> {
-    std::fs::canonicalize(world).map_err(|e| Failure(format!("{}: {e}", world.display())))
+    std::fs::canonicalize(world).map_err(|e| Failure::new(Phrase::at(world.display(), e)))
 }
 
-fn unanswered(why: Failure) -> Failure {
-    if why.0.starts_with("no model is connected") {
-        return why;
+fn unanswered(e: Unreachable) -> Failure {
+    match e.none {
+        true => e.into(),
+        false => Failure::new(Phrase::with(|lang| lang.talk.no_model(&e.why.is(lang)))),
     }
-    Failure(format!("no model is connected. {why}"))
 }
 
 /// A model that could answer a message now.
@@ -213,7 +221,7 @@ pub fn eyes(setup: &Setup, world: &Path, model: Option<&str>) -> Result<Vec<Eyes
 /// [`Eyes`] of one model, by its name.
 pub fn eyes_of(setup: &Setup, spec: &str) -> Result<Eyes, Failure> {
     let model = resolve(spec, setup.catalog.as_deref(), 0)
-        .map_err(Failure)?
+        .map_err(Failure::new)?
         .model;
     Ok(Eyes {
         spec: spec.to_owned(),
@@ -246,10 +254,10 @@ fn plan_for_message(
     }
     if can.is_empty() {
         let name = blind.unwrap_or_default();
-        return Err(Failure(format!(
-            "your message has a picture, and {}; it is answered once a model that does is connected",
-            blind_words(&name)
-        )));
+        let blind = blind_words(&name);
+        return Err(Failure::new(Phrase::with(|lang| {
+            lang.talk.picture_waits(&blind.is(lang))
+        })));
     }
     plan.chain = can;
     Ok(plan)
@@ -298,7 +306,7 @@ impl Talker {
         let mut name = setup.db.file_name().unwrap_or_default().to_owned();
         name.push(".talk");
         let path = setup.db.with_file_name(name);
-        let shown = |e: std::io::Error| Failure(format!("{}: {e}", path.display()));
+        let shown = |e: std::io::Error| Failure::new(Phrase::at(path.display(), e));
         let file = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -367,40 +375,14 @@ impl Talker {
         let message = ledger
             .message_of(run)
             .map_err(fail)?
-            .ok_or_else(|| Failure(format!("{run} answers no message")))?;
+            .ok_or_else(|| Failure::new(format!("{run} answers no message")))?;
         Ok(Some((message.id, exit)))
     }
 }
 
-/// What Theseus answered to `message` so far: the text of its turns, and the words of one that
-/// was cut off.
+/// [`theseus_host::talk::answer`].
 pub fn answer(ledger: &Ledger, message: &Talk) -> Result<String, Failure> {
-    let Some(first) = message.reply else {
-        return Ok(String::new());
-    };
-    let last = ledger.last_attempt(first).map_err(fail)?;
-    let mut said: Vec<String> = bodies(ledger, last)?
-        .into_iter()
-        .filter(|m| m["role"] == "assistant")
-        .map(|m| {
-            serde_json::from_value::<AssistantMessage>(m)
-                .map(|a| a.text().trim().to_owned())
-                .map_err(|e| Failure(format!("{last}: unreadable transcript entry: {e}")))
-        })
-        .collect::<Result<Vec<_>, _>>()?
-        .into_iter()
-        .filter(|t| !t.is_empty())
-        .collect();
-    let run = ledger.run(last).map_err(fail)?;
-    if let Some(cut) = run.stop.as_ref().and_then(said_before_the_end) {
-        said.push(cut.to_owned());
-    }
-    if said.is_empty()
-        && let Some((_, summary)) = report_of(&run)
-    {
-        said.push(summary);
-    }
-    Ok(said.join("\n\n"))
+    theseus_host::talk::answer(ledger, message).map_err(fail)
 }
 
 // ── ordered work ────────────────────────────────────────────────────────────────
@@ -429,14 +411,13 @@ fn offer_plan(
     for &dep in &task.after {
         let d = ledger.task(dep).map_err(fail)?;
         if d.status != TaskStatus::Done {
-            let then = match finished(d.status) {
-                true => "; that has to be done first",
-                false => "",
-            };
-            return Err(Failure(format!(
-                "{} waits for {dep} \"{}\", which is {}{then}",
-                task.id, d.title, d.status
-            )));
+            return Err(Failure::new(Phrase::with(|lang| {
+                let how = d.status.said(lang);
+                match finished(d.status) {
+                    true => lang.talk.waits_first(&task.id, &dep, &d.title, &how),
+                    false => lang.talk.waits_on(&task.id, &dep, &d.title, &how),
+                }
+            })));
         }
     }
     plan_for(setup, &canonical(world)?, task, model)
@@ -472,7 +453,10 @@ pub fn start_with_plans(
 /// have models that can be called; a dispatcher then sends the crews. Returns the Tasks that go.
 pub fn start_parts(setup: &Setup, world: &Path, parts: &[TaskId]) -> Result<Vec<TaskId>, Failure> {
     let ledger = Ledger::open(&setup.db).map_err(fail)?;
-    let mut named = ledger.startable(parts).map_err(fail)?.map_err(Failure)?;
+    let mut named = ledger
+        .startable(parts)
+        .map_err(fail)?
+        .map_err(Failure::new)?;
     named.sort_by_key(|p| p.work);
     let first = named.first().map_or(TaskId(0), |p| p.work);
     let world = canonical(world)?;
@@ -480,13 +464,14 @@ pub fn start_parts(setup: &Setup, world: &Path, parts: &[TaskId]) -> Result<Vec<
     for part in ledger::picked_with(&named) {
         let task = ledger.task(part).map_err(fail)?;
         let (role, _) = crew.assign(&task);
-        connected(setup, &world, &role, None)
-            .map_err(|e| Failure(format!("“{}” cannot start: {e}", task.title)))?;
+        connected(setup, &world, &role, None).map_err(|e| {
+            Failure::new(Phrase::with(|lang| {
+                lang.talk.cannot_start(&task.title, &e.why.is(lang))
+            }))
+        })?;
     }
     if named.iter().any(|p| p.work != first) {
-        return Err(Failure(
-            "they are parts of different work; start those of one at a time".into(),
-        ));
+        return Err(Failure::new(Phrase::of(|l| l.talk.parts_apart)));
     }
     ledger.start_parts(first, parts).map_err(fail)
 }
@@ -518,13 +503,10 @@ pub fn start_by_order(
 fn replaced(ledger: &Ledger, task: &Task) -> Result<Failure, Failure> {
     let newer = ledger.newer_offer(task.id).map_err(fail)?;
     let newer = newer.map(|n| ledger.task(n)).transpose().map_err(fail)?;
-    Ok(Failure(match newer {
-        Some(n) => format!(
-            "“{}” was replaced by the newer card “{}” ({}), so it does not start",
-            task.title, n.title, n.id
-        ),
-        None => format!("“{}” was replaced by a newer card", task.title),
-    }))
+    Ok(Failure::new(Phrase::of(|l| match &newer {
+        Some(n) => l.talk.newer_card(&task.title, &n.title, &n.id),
+        None => l.talk.newer(&task.title),
+    })))
 }
 
 /// The ledger, once it is sure that a crew can take up `task` if it is still an offer.
@@ -559,31 +541,29 @@ pub fn try_again(
     let ledger = Ledger::open(&setup.db).map_err(fail)?;
     let old = ledger
         .task(task)
-        .map_err(|_| Failure(format!("there is no {task}")))?;
+        .map_err(|_| Failure::new(Phrase::of(|l| l.talk.no_task(&task))))?;
     let title = &old.title;
     let offered = match old.parent {
         Some(parent) => ledger.is_conversation(parent).map_err(fail)?,
         None => false,
     };
     if !offered {
-        return Err(Failure(format!(
-            "“{title}” was not offered in a conversation; /task {title} gives it to a crew anew"
-        )));
+        return Err(Failure::new(Phrase::of(|l| l.talk.not_offered(title))));
     }
     match old.status {
         TaskStatus::Proposed => {
-            return Err(Failure(format!(
-                "“{title}” has not started yet; /start {task} starts it"
-            )));
+            return Err(Failure::new(Phrase::of(|l| {
+                l.talk.not_started(title, &task)
+            })));
         }
-        TaskStatus::Active => return Err(Failure(format!("“{title}” has not ended yet"))),
+        TaskStatus::Active => return Err(Failure::new(Phrase::of(|l| l.talk.not_ended(title)))),
         TaskStatus::Replaced => return Err(replaced(&ledger, &old)?),
         _ => {}
     }
     offer_plan(setup, &ledger, world, &old, model)?;
     ledger
         .try_again(task, plans)
-        .map_err(|e| Failure(format!("“{title}” cannot be tried again: {e}")))
+        .map_err(|e| Failure::new(Phrase::of(|l| l.talk.not_again(title, &e))))
 }
 
 /// Takes up what a process that died left of started offers. One whose last run had ended is
@@ -669,12 +649,12 @@ pub(crate) fn history(
     let (mut kept, mut pictures) = (Vec::new(), Vec::new());
     for (i, (_, messages, of_it)) in exchanges.into_iter().enumerate() {
         let why = match () {
-            () if i < cut => Some(PAST),
-            () if i < spent => Some(SPENT),
-            () if i < aged => Some(OLD),
+            () if i < cut => Some(Phrase::of(|l| l.picture.past)),
+            () if i < spent => Some(Phrase::of(|l| l.picture.spent(LATER))),
+            () if i < aged => Some(Phrase::of(|l| l.picture.old)),
             () => None,
         };
-        pictures.extend(of_it.into_iter().map(|p| (p, why.map(str::to_owned))));
+        pictures.extend(of_it.into_iter().map(|p| (p, why.clone())));
         if i >= cut {
             kept.extend(messages);
         }
@@ -746,7 +726,7 @@ fn outcome(ledger: &Ledger, task: &Task, status: &str) -> Result<String, Failure
     }
     let said = match (report, &last) {
         (Some((_, summary)), _) => format!("reported: {}", short(&summary, 600)),
-        (None, Some(run)) => unreported(ledger, run),
+        (None, Some(run)) => unreported(ledger, run).en().to_owned(),
         (None, None) => "without a report".to_owned(),
     };
     Ok(format!(
@@ -764,7 +744,7 @@ fn told_crew(ledger: &Ledger, task: TaskId) -> Result<String, Failure> {
     let told = ledger.told(task).map_err(fail)?;
     let mut out = String::new();
     for w in &told[told.len().saturating_sub(LAST)..] {
-        let words = short(&w.word.text, 200);
+        let words = short(&w.word.line(), 200);
         let came = match (w.answered, w.heard.is_empty()) {
             (true, _) => {
                 let said = ledger.answer_to(w.word.id).map_err(fail)?.said;
@@ -775,9 +755,11 @@ fn told_crew(ledger: &Ledger, task: TaskId) -> Result<String, Failure> {
             (_, true) if w.passed.is_some() => "it ended before it heard that".into(),
             _ => "it hears that after the step it is on".into(),
         };
-        out.push_str(&format!(
-            "; the sovereign told its crew: \"{words}\", and {came}"
-        ));
+        let who = match w.word.sent {
+            Some(_) => "passed on from a talk to its crew, by the sovereign's pick",
+            None => "the sovereign told its crew",
+        };
+        out.push_str(&format!("; {who}: {words}, and {came}"));
     }
     Ok(out)
 }
@@ -903,7 +885,7 @@ pub(crate) fn brief(
             out.push_str(&format!(
                 "[They are talking over {id}, asked by {}: \"{}\"{}. It stays open until they pick an answer on its card.]\n",
                 p.execution,
-                p.question,
+                p.question.en(),
                 offers(&p)
             ));
         }
@@ -1022,21 +1004,29 @@ fn work_note(
         out.push_str(files.trim_start_matches(';'));
     }
     if let Some(word) = word {
-        let heard = ledger.told_word(word).map_err(fail)?;
-        let how = match heard.is_some_and(|w| !w.heard.is_empty()) {
+        let told = ledger.told_word(word).map_err(fail)?;
+        let sent = told.as_ref().is_some_and(|w| w.word.sent.is_some());
+        let what = match sent {
+            true => {
+                "This was passed on from a talk, by their pick, to the crew of that work. A line that \
+                 begins with “Theseus added” is yours, not theirs. The crew"
+            }
+            false => "They said this to the crew of that work, which",
+        };
+        let how = match told.is_some_and(|w| !w.heard.is_empty()) {
             true => "had heard it, but ended without a word about it",
             false => "had ended before it could hear it",
         };
         out.push_str(&format!(
-            "\nThey said this to the crew of that work, which {how}. Tell them so in a few words, and \
+            "\n{what} {how}. Tell them so in a few words, and \
              answer it yourself. When they want something changed or done, offer what fits: `again` \
              for work that did not end well, whose next crew is told this too; else new work with \
              it in the brief.",
         ));
     } else if underway {
         out.push_str(
-            "\nIts crew does not hear this message. When they want something of it, offer `tell` with \
-             their words.",
+            "\nIts crew does not hear this message. When they want something of it, or you two settle \
+             something for it, offer `tell`.",
         );
     }
     out.push_str("]\n");
@@ -1083,8 +1073,12 @@ fn change_note(p: &Proposal) -> String {
 
 /// What the sovereign decided about a card, and what came of it.
 fn decision(db: &Path, offer: &ActOffer) -> String {
+    let says = |o: &ActOption| match &o.tells {
+        Some(t) => format!("{}: {}", o.says.en(), t.brief.line()),
+        None => o.says.en().to_owned(),
+    };
     let Some(chosen) = offer.chosen() else {
-        let all: Vec<&str> = offer.options.iter().map(|o| o.says.as_str()).collect();
+        let all: Vec<_> = offer.options.iter().map(says).collect();
         return format!(
             "the sovereign said not now to the card \"{}\"",
             all.join("\" or \"")
@@ -1092,12 +1086,12 @@ fn decision(db: &Path, offer: &ActOffer) -> String {
     };
     let came = match offer.choice.as_ref().and_then(|c| c.came.as_ref()) {
         Some(Ok(said)) if said.is_empty() => "it was done".to_owned(),
-        Some(Ok(said)) => format!("the bridge said: {}", short(said, 400)),
-        Some(Err(why)) => format!("it was refused or failed: {}", short(why, 400)),
+        Some(Ok(said)) => format!("the bridge said: {}", short(said.en(), 400)),
+        Some(Err(why)) => format!("it was refused or failed: {}", short(why.en(), 400)),
         None if held(db, &offer.id).is_some() => "it is under way".into(),
         None => "the bridge stopped before it could say what came of it".into(),
     };
-    format!("the sovereign chose \"{}\", and {came}", chosen.says)
+    format!("the sovereign chose \"{}\", and {came}", says(chosen))
 }
 
 fn list(out: &mut String, title: &str, lines: &[String], max: usize) {
@@ -1167,7 +1161,7 @@ fn ship(setup: &Setup, ledger: &Ledger, message: &Talk) -> Result<Vec<String>, F
         out.push(format!(
             "{} waits for the sovereign: \"{}\"{}",
             p.id,
-            short(&p.question, 300),
+            short(p.question.en(), 300),
             offers(&p)
         ));
     }
@@ -1401,6 +1395,7 @@ mod tests {
             reach: None,
             cancel: Default::default(),
             fleet: Default::default(),
+            speaks: Default::default(),
         };
         let brief = brief(&setup, &ledger, &message(second), None, None).unwrap();
         let note = "your last answer did not finish: the sovereign stopped it, \
