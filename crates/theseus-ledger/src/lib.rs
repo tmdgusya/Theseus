@@ -918,8 +918,19 @@ impl Ledger {
         self.create_run_with(r, &Attempt::default())
     }
 
+    /// The run that a limit ended `task` at ([`cut_short`]).
+    pub fn cut_short(&self, task: TaskId) -> Result<Option<RunId>> {
+        cut_short(&self.conn, task)
+    }
+
+    /// The run whose work `task` can go on with ([`Attempt::goes_on`]).
+    pub fn goes_on(&self, task: TaskId) -> Result<Option<RunId>> {
+        goes_on(&self.conn, task)
+    }
+
     /// Records a run as one attempt at its Task. A retry branches from the last message of the
-    /// run it retries: its transcript is that run's, minus its end, plus its own entries.
+    /// run it retries: its transcript is that run's, minus its end, plus its own entries. So does
+    /// one that goes on with work that a limit ended.
     pub fn create_run_with(&self, r: &NewRun, attempt: &Attempt) -> Result<RunId> {
         let tx = self.write()?;
         let id = insert_run(&tx, r, attempt)?;
@@ -1028,7 +1039,7 @@ impl Ledger {
     // ── transcript ──────────────────────────────────────────────────────────────
 
     /// A run's transcript, oldest entry first: the chain of parents from its last entry, which
-    /// for a retry runs back through the transcript of the run it retries.
+    /// for one that goes on from another run goes back through the transcript of that one.
     pub fn session(&self, run: RunId) -> Result<Vec<SessionEntry>> {
         let mut stmt = self.conn.prepare(
             "WITH RECURSIVE chain(id) AS (
@@ -1174,29 +1185,37 @@ fn insert_task(tx: &Connection, t: &NewTask, orders: &Orders) -> Result<TaskId> 
 
 /// [`Ledger::create_run_with`] in the caller's transaction.
 fn insert_run(tx: &Connection, r: &NewRun, attempt: &Attempt) -> Result<RunId> {
-    let branch_from: Option<i64> = match attempt.retry_of {
+    if let Some(of) = attempt.retry_of {
+        let (task, status): (i64, String) = tx
+            .query_row(
+                "SELECT task_id, status FROM runs WHERE id = ?1",
+                [of.0],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| Error::Invalid(format!("no {of} to retry")))?;
+        if task != r.task.0 || status != RunStatus::Ended.as_str() {
+            return Err(Error::Invalid(format!(
+                "{of} is not an ended run of {}; only that can be retried",
+                r.task
+            )));
+        }
+    } else if attempt.goes_on.is_some() && attempt.goes_on != goes_on(tx, r.task)? {
+        return Err(Error::Invalid(format!(
+            "{} does not go on with a run that a limit ended",
+            r.task
+        )));
+    }
+    let after = attempt.retry_of.or(attempt.goes_on);
+    let branch_from: Option<i64> = match after {
         None => None,
         Some(of) => {
-            let (task, status): (i64, String) = tx
-                .query_row(
-                    "SELECT task_id, status FROM runs WHERE id = ?1",
-                    [of.0],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()?
-                .ok_or_else(|| Error::Invalid(format!("no {of} to retry")))?;
-            if task != r.task.0 || status != RunStatus::Ended.as_str() {
-                return Err(Error::Invalid(format!(
-                    "{of} is not an ended run of {}; only that can be retried",
-                    r.task
-                )));
-            }
             let end: Option<i64> = tx.query_row(
                 "SELECT max(id) FROM session_entries WHERE run_id = ?1 AND kind = 'end'",
                 [of.0],
                 |r| r.get(0),
             )?;
-            // The end entry's parent: the last message of the retried run's transcript.
+            // The end entry's parent: the last message of that run's transcript.
             tx.query_row(
                 "SELECT parent FROM session_entries WHERE id = ?1",
                 [end],
@@ -1209,7 +1228,7 @@ fn insert_run(tx: &Connection, r: &NewRun, attempt: &Attempt) -> Result<RunId> {
     tx.execute(
         "INSERT INTO runs (task_id, origin, role, model, plank_set, world, status, chain, retry_of, branch_from, dir)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7, ?8, ?9,
-                 coalesce((SELECT dir FROM runs WHERE id = ?8),
+                 coalesce((SELECT dir FROM runs WHERE id = ?11),
                           (SELECT r.dir FROM tasks t
                            JOIN run_calls c ON c.execution_id = t.created_by_execution
                            JOIN runs r ON r.id = c.run_id WHERE t.id = ?1),
@@ -1225,9 +1244,32 @@ fn insert_run(tx: &Connection, r: &NewRun, attempt: &Attempt) -> Result<RunId> {
             attempt.retry_of.map(|of| of.0),
             branch_from,
             here(),
+            after.map(|of| of.0),
         ],
     )?;
     Ok(RunId(tx.last_insert_rowid()))
+}
+
+/// The run that a limit ended `task` at, on its turns or on what may be spent: whatever goes on
+/// with that work goes on from there.
+pub fn cut_short(conn: &Connection, task: TaskId) -> Result<Option<RunId>> {
+    let sql = "SELECT id FROM runs r WHERE task_id = ?1 AND origin = 'waking'
+                 AND json_extract(stop, '$.reason') = 'budget'
+                 AND id = (SELECT max(id) FROM runs WHERE task_id = ?1)
+                 AND NOT EXISTS (SELECT 1 FROM conversations c WHERE c.task_id = r.task_id)";
+    Ok(conn
+        .query_row(sql, [task.0], |r| r.get(0).map(RunId))
+        .optional()?)
+}
+
+/// The run whose work `task` goes on with: the work it tries again was [`cut_short`].
+fn goes_on(conn: &Connection, task: TaskId) -> Result<Option<RunId>> {
+    let of = conn
+        .query_row("SELECT of FROM tries WHERE task_id = ?1", [task.0], |r| {
+            r.get(0).map(TaskId)
+        })
+        .optional()?;
+    of.map_or(Ok(None), |of| cut_short(conn, of))
 }
 
 const LOG_COLUMNS: &str =

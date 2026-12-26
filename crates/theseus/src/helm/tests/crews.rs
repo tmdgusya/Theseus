@@ -370,7 +370,7 @@ fn budget_and_crew_answer_before_anything_is_started_and_write_nothing() {
     }));
     let said = helm.submit("/budget").unwrap();
     assert!(
-        said.starts_with("Spent today: nothing\n") && said.contains("  a day: none\n"),
+        said.starts_with("Spent today: nothing\n") && said.contains("  a day: no limit\n"),
         "{said}"
     );
     assert!(said.lines().all(|l| l.chars().count() <= 60), "{said}");

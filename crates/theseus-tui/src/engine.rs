@@ -13,7 +13,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread::JoinHandle;
 
 use theseus_genesis::Genesis;
-use theseus_ledger::{Mode, TaskId};
+use theseus_ledger::{ActOption, Mode, TaskId};
 
 use crate::app::Tui;
 use crate::connect::{Heard, Job};
@@ -76,6 +76,7 @@ pub(crate) struct Round {
     refused: BTreeMap<TaskId, String>,
     dreaming: Option<bool>,
     fonts: Option<Fonts>,
+    yolo: Option<ActOption>,
     world: Option<Inspected>,
     moot: BTreeMap<String, Option<String>>,
     plans: BTreeMap<TaskId, bool>,
@@ -105,6 +106,7 @@ impl Round {
             refused: b.refused(),
             dreaming: b.dreaming(),
             fonts: b.fonts(),
+            yolo: b.yolo(),
             world: wants.world.map(|blank| inspect(b, blank)),
             plans: wants.plans.into_iter().map(|t| (t, b.plans(t))).collect(),
             moot: (wants.moot.into_iter())
@@ -140,6 +142,7 @@ impl Aside {
             refused: bridge.refused(),
             dreaming: bridge.dreaming(),
             fonts: bridge.fonts(),
+            yolo: bridge.yolo(),
             ..Round::default()
         };
         let thread = worker(ENGINE, told.clone(), move || work(bridge, &to))?;
@@ -322,6 +325,11 @@ impl Engine {
     pub fn fonts(&mut self) -> Option<Fonts> {
         self.here()
             .map_or_else(|a| a.last.fonts.clone(), |b| b.fonts())
+    }
+
+    pub fn yolo(&self) -> Option<ActOption> {
+        self.seen()
+            .map_or_else(|a| a.last.yolo.clone(), |b| b.yolo())
     }
 
     /// `None`: it can be chosen, or nobody has asked before.

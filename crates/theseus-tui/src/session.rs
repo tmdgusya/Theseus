@@ -771,10 +771,7 @@ impl Tui {
                 }
             }
             _ if self.undone().contains(&task) => {
-                let again = match t.was_stopped() {
-                    true => "Start it again",
-                    false => "Try again",
-                };
+                let again = crate::sea::again_word(t.was_stopped(), self.was_cut_short(task));
                 put(Choice::Again(task), again);
             }
             _ => {}

@@ -742,6 +742,7 @@ fn a_retry_continues_the_retried_transcript_on_a_new_branch() {
             &Attempt {
                 chain: chain.clone(),
                 retry_of: None,
+                goes_on: None,
             },
         )
         .unwrap();
@@ -751,6 +752,7 @@ fn a_retry_continues_the_retried_transcript_on_a_new_branch() {
             &Attempt {
                 chain: chain.clone(),
                 retry_of: Some(of),
+                goes_on: None,
             },
         )
     };

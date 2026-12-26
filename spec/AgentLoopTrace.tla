@@ -8,14 +8,16 @@
 (* `theseus` binary on canned model turns, crashed after each loop event   *)
 (* and resumed, and runs of theseus-loop's Agent that steer and abort,     *)
 (* which the binary never does. Durable[t] is the transcript the run's     *)
-(* ledger held at the end. Call ids are numbered as AgentLoop numbers      *)
+(* ledger held at the end. TraceLimits[t] is the limit on turns it was     *)
+(* given, and TraceTrunks[t] how many entries of its transcript a loop     *)
+(* before it wrote. Call ids are numbered as AgentLoop numbers             *)
 (* them, in the order the transcript names them; steering shows as "user". *)
 (*                                                                         *)
 (* A MessageEnd of the first entry of a commit is the AgentLoop action     *)
 (* that appends the commit; the MessageEnds after it must show what that   *)
 (* action appended. The other events commit nothing and must find the     *)
 (* spec in a state that allows them (a request only with every call        *)
-(* answered and budget left, a tool start only of a pending call before an *)
+(* answered and turns left, a tool start only of a pending call before an  *)
 (* abort, ...). An event the spec does not allow leaves no successor: TLC  *)
 (* reports a deadlock and prints the trace and position. The spec's        *)
 (* transcript must stay a prefix of Durable[t], and a fully matched trace  *)
@@ -44,14 +46,20 @@ TraceNames == <<
   "a report before the last call",
   "three calls: thrown, fine, malformed; crash after MessageEnd:3 of process 0",
   "in process: steer while a call runs",
-  "in process: abort while a call runs"
+  "in process: abort while a call runs",
+  "in process: no limit: the model finishes when it wants",
+  "in process: a loop goes on from one that a limit ended, and takes its own turns"
 >>
+TraceLimits == <<NoLimit, NoLimit, NoLimit, NoLimit, NoLimit, NoLimit, 2>>
+TraceTrunks == <<0, 0, 0, 0, 0, 0, 3>>
 Durable == <<
   [end |-> "concluded", msgs |-> <<[kind |-> "user", id |-> 0, calls |-> {}], [kind |-> "assistant", id |-> 0, calls |-> {1, 2}], [kind |-> "result", id |-> 1, calls |-> {}], [kind |-> "result", id |-> 2, calls |-> {}], [kind |-> "assistant", id |-> 0, calls |-> {3}], [kind |-> "result", id |-> 3, calls |-> {}]>>],
   [end |-> "concluded", msgs |-> <<[kind |-> "user", id |-> 0, calls |-> {}], [kind |-> "assistant", id |-> 0, calls |-> {1, 2}], [kind |-> "result", id |-> 1, calls |-> {}], [kind |-> "result", id |-> 2, calls |-> {}]>>],
   [end |-> "concluded", msgs |-> <<[kind |-> "user", id |-> 0, calls |-> {}], [kind |-> "assistant", id |-> 0, calls |-> {1, 2, 3}], [kind |-> "result", id |-> 1, calls |-> {}], [kind |-> "result", id |-> 2, calls |-> {}], [kind |-> "result", id |-> 3, calls |-> {}], [kind |-> "assistant", id |-> 0, calls |-> {4}], [kind |-> "result", id |-> 4, calls |-> {}]>>],
   [end |-> "stop", msgs |-> <<[kind |-> "user", id |-> 0, calls |-> {}], [kind |-> "assistant", id |-> 0, calls |-> {1, 2}], [kind |-> "result", id |-> 1, calls |-> {}], [kind |-> "result", id |-> 2, calls |-> {}], [kind |-> "user", id |-> 0, calls |-> {}], [kind |-> "assistant", id |-> 0, calls |-> {}]>>],
-  [end |-> "aborted", msgs |-> <<[kind |-> "user", id |-> 0, calls |-> {}], [kind |-> "assistant", id |-> 0, calls |-> {1, 2}], [kind |-> "result", id |-> 1, calls |-> {}], [kind |-> "result", id |-> 2, calls |-> {}]>>]
+  [end |-> "aborted", msgs |-> <<[kind |-> "user", id |-> 0, calls |-> {}], [kind |-> "assistant", id |-> 0, calls |-> {1, 2}], [kind |-> "result", id |-> 1, calls |-> {}], [kind |-> "result", id |-> 2, calls |-> {}]>>],
+  [end |-> "stop", msgs |-> <<[kind |-> "user", id |-> 0, calls |-> {}], [kind |-> "assistant", id |-> 0, calls |-> {1}], [kind |-> "result", id |-> 1, calls |-> {}], [kind |-> "assistant", id |-> 0, calls |-> {2}], [kind |-> "result", id |-> 2, calls |-> {}], [kind |-> "assistant", id |-> 0, calls |-> {3}], [kind |-> "result", id |-> 3, calls |-> {}], [kind |-> "assistant", id |-> 0, calls |-> {4}], [kind |-> "result", id |-> 4, calls |-> {}], [kind |-> "assistant", id |-> 0, calls |-> {5}], [kind |-> "result", id |-> 5, calls |-> {}], [kind |-> "assistant", id |-> 0, calls |-> {}]>>],
+  [end |-> "turns", msgs |-> <<[kind |-> "user", id |-> 0, calls |-> {}], [kind |-> "assistant", id |-> 0, calls |-> {1}], [kind |-> "result", id |-> 1, calls |-> {}], [kind |-> "user", id |-> 0, calls |-> {}], [kind |-> "assistant", id |-> 0, calls |-> {2}], [kind |-> "result", id |-> 2, calls |-> {}], [kind |-> "assistant", id |-> 0, calls |-> {3}], [kind |-> "result", id |-> 3, calls |-> {}]>>]
 >>
 Traces == <<
   <<
@@ -153,6 +161,69 @@ Traces == <<
     [ev |-> "MessageEnd", kind |-> "result", id |-> 2, calls |-> {}, n |-> 0],
     [ev |-> "TurnEnd", kind |-> "", id |-> 0, calls |-> {}, n |-> 1],
     [ev |-> "AgentEnd", kind |-> "aborted", id |-> 0, calls |-> {}, n |-> 0]
+  >>,
+  <<
+    [ev |-> "AgentStart", kind |-> "fresh", id |-> 0, calls |-> {}, n |-> 0],
+    [ev |-> "MessageEnd", kind |-> "user", id |-> 0, calls |-> {}, n |-> 0],
+    [ev |-> "TurnStart", kind |-> "", id |-> 0, calls |-> {}, n |-> 1],
+    [ev |-> "MessageStart", kind |-> "", id |-> 0, calls |-> {}, n |-> 1],
+    [ev |-> "MessageEnd", kind |-> "assistant", id |-> 0, calls |-> {1}, n |-> 0],
+    [ev |-> "ToolExecutionStart", kind |-> "", id |-> 1, calls |-> {}, n |-> 0],
+    [ev |-> "ToolExecutionEnd", kind |-> "", id |-> 1, calls |-> {}, n |-> 0],
+    [ev |-> "MessageEnd", kind |-> "result", id |-> 1, calls |-> {}, n |-> 0],
+    [ev |-> "TurnEnd", kind |-> "", id |-> 0, calls |-> {}, n |-> 1],
+    [ev |-> "TurnStart", kind |-> "", id |-> 0, calls |-> {}, n |-> 2],
+    [ev |-> "MessageStart", kind |-> "", id |-> 0, calls |-> {}, n |-> 2],
+    [ev |-> "MessageEnd", kind |-> "assistant", id |-> 0, calls |-> {2}, n |-> 0],
+    [ev |-> "ToolExecutionStart", kind |-> "", id |-> 2, calls |-> {}, n |-> 0],
+    [ev |-> "ToolExecutionEnd", kind |-> "", id |-> 2, calls |-> {}, n |-> 0],
+    [ev |-> "MessageEnd", kind |-> "result", id |-> 2, calls |-> {}, n |-> 0],
+    [ev |-> "TurnEnd", kind |-> "", id |-> 0, calls |-> {}, n |-> 2],
+    [ev |-> "TurnStart", kind |-> "", id |-> 0, calls |-> {}, n |-> 3],
+    [ev |-> "MessageStart", kind |-> "", id |-> 0, calls |-> {}, n |-> 3],
+    [ev |-> "MessageEnd", kind |-> "assistant", id |-> 0, calls |-> {3}, n |-> 0],
+    [ev |-> "ToolExecutionStart", kind |-> "", id |-> 3, calls |-> {}, n |-> 0],
+    [ev |-> "ToolExecutionEnd", kind |-> "", id |-> 3, calls |-> {}, n |-> 0],
+    [ev |-> "MessageEnd", kind |-> "result", id |-> 3, calls |-> {}, n |-> 0],
+    [ev |-> "TurnEnd", kind |-> "", id |-> 0, calls |-> {}, n |-> 3],
+    [ev |-> "TurnStart", kind |-> "", id |-> 0, calls |-> {}, n |-> 4],
+    [ev |-> "MessageStart", kind |-> "", id |-> 0, calls |-> {}, n |-> 4],
+    [ev |-> "MessageEnd", kind |-> "assistant", id |-> 0, calls |-> {4}, n |-> 0],
+    [ev |-> "ToolExecutionStart", kind |-> "", id |-> 4, calls |-> {}, n |-> 0],
+    [ev |-> "ToolExecutionEnd", kind |-> "", id |-> 4, calls |-> {}, n |-> 0],
+    [ev |-> "MessageEnd", kind |-> "result", id |-> 4, calls |-> {}, n |-> 0],
+    [ev |-> "TurnEnd", kind |-> "", id |-> 0, calls |-> {}, n |-> 4],
+    [ev |-> "TurnStart", kind |-> "", id |-> 0, calls |-> {}, n |-> 5],
+    [ev |-> "MessageStart", kind |-> "", id |-> 0, calls |-> {}, n |-> 5],
+    [ev |-> "MessageEnd", kind |-> "assistant", id |-> 0, calls |-> {5}, n |-> 0],
+    [ev |-> "ToolExecutionStart", kind |-> "", id |-> 5, calls |-> {}, n |-> 0],
+    [ev |-> "ToolExecutionEnd", kind |-> "", id |-> 5, calls |-> {}, n |-> 0],
+    [ev |-> "MessageEnd", kind |-> "result", id |-> 5, calls |-> {}, n |-> 0],
+    [ev |-> "TurnEnd", kind |-> "", id |-> 0, calls |-> {}, n |-> 5],
+    [ev |-> "TurnStart", kind |-> "", id |-> 0, calls |-> {}, n |-> 6],
+    [ev |-> "MessageStart", kind |-> "", id |-> 0, calls |-> {}, n |-> 6],
+    [ev |-> "MessageEnd", kind |-> "assistant", id |-> 0, calls |-> {}, n |-> 0],
+    [ev |-> "TurnEnd", kind |-> "", id |-> 0, calls |-> {}, n |-> 6],
+    [ev |-> "AgentEnd", kind |-> "stop", id |-> 0, calls |-> {}, n |-> 0]
+  >>,
+  <<
+    [ev |-> "AgentStart", kind |-> "fresh", id |-> 0, calls |-> {}, n |-> 0],
+    [ev |-> "MessageEnd", kind |-> "user", id |-> 0, calls |-> {}, n |-> 0],
+    [ev |-> "TurnStart", kind |-> "", id |-> 0, calls |-> {}, n |-> 1],
+    [ev |-> "MessageStart", kind |-> "", id |-> 0, calls |-> {}, n |-> 1],
+    [ev |-> "MessageEnd", kind |-> "assistant", id |-> 0, calls |-> {2}, n |-> 0],
+    [ev |-> "ToolExecutionStart", kind |-> "", id |-> 2, calls |-> {}, n |-> 0],
+    [ev |-> "ToolExecutionEnd", kind |-> "", id |-> 2, calls |-> {}, n |-> 0],
+    [ev |-> "MessageEnd", kind |-> "result", id |-> 2, calls |-> {}, n |-> 0],
+    [ev |-> "TurnEnd", kind |-> "", id |-> 0, calls |-> {}, n |-> 1],
+    [ev |-> "TurnStart", kind |-> "", id |-> 0, calls |-> {}, n |-> 2],
+    [ev |-> "MessageStart", kind |-> "", id |-> 0, calls |-> {}, n |-> 2],
+    [ev |-> "MessageEnd", kind |-> "assistant", id |-> 0, calls |-> {3}, n |-> 0],
+    [ev |-> "ToolExecutionStart", kind |-> "", id |-> 3, calls |-> {}, n |-> 0],
+    [ev |-> "ToolExecutionEnd", kind |-> "", id |-> 3, calls |-> {}, n |-> 0],
+    [ev |-> "MessageEnd", kind |-> "result", id |-> 3, calls |-> {}, n |-> 0],
+    [ev |-> "TurnEnd", kind |-> "", id |-> 0, calls |-> {}, n |-> 2],
+    [ev |-> "AgentEnd", kind |-> "turns", id |-> 0, calls |-> {}, n |-> 0]
   >>
 >>
 \* END TRACES
@@ -187,7 +258,7 @@ Commit(e) ==
     [] e.kind = "assistant" -> RespondWithTools(Cardinality(e.calls))
     [] e.kind = "result" /\ aborted -> AbortSettle
     [] e.kind = "result" /\ D.end = "concluded" /\ Len(D.msgs) = Len(transcript) + k ->
-           Conclude \/ (steerQ > 0 /\ turns < MaxTurns /\ ConcludeSpent)
+           Conclude \/ (steerQ > 0 /\ ~OutOfTurns /\ ConcludeSpent)
     [] e.kind = "result" /\ HeardWithResults -> ConcludeFollowUp
     [] e.kind = "result" -> CommitResults
     [] OTHER -> FALSE
@@ -199,18 +270,18 @@ Message(e) ==
     /\ Shown(e) = Proj(transcript'[seen + 1])
 
 \* AgentEnd: the process exits. A suspended call is still running; otherwise the loop has ended,
-\* or ends now if its end entry has no event of its own (budget, abort before a request). The
-\* end of a spend budget shows as "spend": the loop records it as a budget stop.
+\* or ends now if its end entry has no event of its own (a limit, abort before a request). The
+\* loop records the end of either limit as a budget stop; here they are "turns" and "spend".
 \* n is the steering the process handed back (each scenario that steers is one process).
 AgentEnd(e) ==
     /\ IF e.kind = "suspended"
          THEN phase = "executing" /\ e.id \in running /\ ProcessEnd(TRUE)
          ELSE /\ CASE phase = "done" -> UNCHANGED vars
-                   [] e.kind = "budget" -> BudgetExhausted
+                   [] e.kind = "turns" -> TurnsExhausted
                    [] e.kind = "spend" -> SpendExhausted
                    [] e.kind = "aborted" -> phase = "requesting" /\ AbortSettle
                    [] OTHER -> FALSE
-              /\ stopReason' = IF e.kind = "spend" THEN "budget" ELSE e.kind
+              /\ stopReason' = e.kind
     /\ returned' = e.n
 
 \* TurnEnd of a turn whose request failed: the loop committed its end. Otherwise it closes the
@@ -231,7 +302,7 @@ Step(e) ==
          /\ UNCHANGED <<vars, seen, live>>
     [] e.ev = "MessageStart" ->
          \* nothing is asked while a message waits
-         /\ live /\ phase = "requesting" /\ turns < MaxTurns /\ e.n = turns + 1 /\ steerQ = 0
+         /\ live /\ phase = "requesting" /\ ~OutOfTurns /\ e.n = turns + 1 /\ steerQ = 0
          /\ UNCHANGED <<vars, seen, live>>
     [] e.ev = "MessageEnd"         -> live /\ Message(e) /\ UNCHANGED live
     [] e.ev = "ToolExecutionStart" -> live /\ ToolExecutionStart(e.id) /\ UNCHANGED <<seen, live>>
@@ -243,13 +314,15 @@ Step(e) ==
     [] e.ev = "Crash"              -> ProcessEnd(FALSE) /\ seen' = Len(transcript) /\ live' = FALSE
     [] OTHER                       -> FALSE
 
-TraceInit == Init /\ t \in DOMAIN Traces /\ l = 1 /\ seen = 0 /\ live = FALSE
+TraceInit ==
+    /\ Init /\ t \in DOMAIN Traces /\ l = 1 /\ live = FALSE
+    /\ limit = TraceLimits[t] /\ trunk = TraceTrunks[t] /\ seen = trunk
 
 TraceNext ==
   \/ /\ l \in DOMAIN Traces[t]
      /\ Step(Traces[t][l])
      /\ l' = l + 1
-     /\ UNCHANGED t
+     /\ UNCHANGED <<t, set>>
   \/ /\ l = Len(Traces[t]) + 1     \* the whole trace matched
      /\ UNCHANGED <<vars, t, l, seen, live>>
 

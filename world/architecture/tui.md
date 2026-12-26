@@ -92,7 +92,7 @@ The conversation is read from the Ledger, so it is there again when the bridge i
 
 ### How much Theseus does by itself
 
-The name of the mode (ask, pilot, auto, yolo) is always on the box, in its own colour, never the thread's. `Shift+Tab` goes to the next one. In yolo the whole box takes the colour. Yolo covers only what this window's own answers offered; what another window or `theseus say` offered waits for you. What each mode does is in [Conversation](conversation.md).
+The name of the mode (ask, pilot, auto, yolo) is always on the box, in its own colour, never the thread's. `Shift+Tab` goes to the next one, and [asks before yolo](conversation.md#the-question-before-yolo), above the box. In yolo the whole box takes the colour. Yolo covers only what this window's own answers offered; what another window or `theseus say` offered waits for you. What each mode does is in [Conversation](conversation.md).
 
 ### What is written
 

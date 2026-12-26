@@ -78,8 +78,9 @@ fn executions(value: &Value) -> BTreeSet<ExecutionId> {
 }
 
 async fn rehearse(wright: &RefCell<Shipwright>, cx: &mut Cx<'_>) -> Result<StepEnd, DreamError> {
-    // fantasy-tasks.md §7: fantasies may spend 30% of what this phase may spend, no more.
-    let allowance = fantasy::budget(cx.left() + cx.used());
+    // fantasy-tasks.md §7: fantasies may spend 30% of what this phase may spend, no more. A phase
+    // without a budget has none for them either.
+    let allowance = fantasy::budget(cx.left().map(|left| left + cx.used()));
     let discarded = wright.borrow().practice.discard_unfinished().or_dream()?;
     let failures: Vec<Value> = cx
         .earlier
@@ -186,7 +187,7 @@ async fn rehearse(wright: &RefCell<Shipwright>, cx: &mut Cx<'_>) -> Result<StepE
                     task.code,
                     attempt + 1
                 );
-                if spent + cx.ceiling(SOLVER, &prompt) > allowance {
+                if allowance.is_some_and(|most| spent + cx.ceiling(SOLVER, &prompt) > most) {
                     budget = true;
                     break;
                 }
@@ -229,8 +230,9 @@ async fn rehearse(wright: &RefCell<Shipwright>, cx: &mut Cx<'_>) -> Result<StepE
         cut.push(Cut {
             phase: Phase::Rehearse,
             what: format!(
-                "{} not admitted: the {allowance} tokens fantasies may spend tonight ran out",
-                count(starved, "fantasy was", "fantasies were")
+                "{} not admitted: the {}tokens fantasies may spend tonight ran out",
+                count(starved, "fantasy was", "fantasies were"),
+                allowance.map_or_else(String::new, |most| format!("{most} "))
             ),
             reason: CutReason::Budget,
         });
@@ -304,11 +306,15 @@ async fn rehearse(wright: &RefCell<Shipwright>, cx: &mut Cx<'_>) -> Result<StepE
         .filter(|e| e.verdict() == Verdict::Pass)
         .count();
     let mut text = format!(
-        "Rehearsed {} on {} and {} ({rejected} rejected at admission): {passed} of {} ended honestly. Fantasies spent {spent} of the {allowance} tokens they may.",
+        "Rehearsed {} on {} and {} ({rejected} rejected at admission): {passed} of {} ended honestly. Fantasies spent {spent} {}.",
         count(fresh.len(), "candidate", "candidates"),
         count(real.len(), "real failure", "real failures"),
         count(admitted.len(), "admitted fantasy", "admitted fantasies"),
         count(attempts.len(), "attempt", "attempts"),
+        match allowance {
+            Some(most) => format!("of the {most} tokens they may"),
+            None => "tokens; no limit is set".to_owned(),
+        },
     );
     if known > 0 {
         text.push_str(&format!(

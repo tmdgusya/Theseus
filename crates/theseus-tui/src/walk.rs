@@ -356,12 +356,20 @@ pub fn plan(dice: &mut Dice, n: usize, lines: &[&str]) -> Vec<Step> {
                 };
                 out.push(Step::Press(KeyEvent::new(code, with)));
             }
-            _ => out.push(press(*dice.pick(&[
-                KeyCode::Tab,
-                KeyCode::BackTab,
-                KeyCode::Backspace,
-                KeyCode::Tab,
-            ]))),
+            _ => {
+                let key = *dice.pick(&[
+                    KeyCode::Tab,
+                    KeyCode::BackTab,
+                    KeyCode::Backspace,
+                    KeyCode::BackTab,
+                ]);
+                out.push(press(key));
+                if key == KeyCode::BackTab && dice.one_in(2) {
+                    // it may have asked something
+                    out.push(press(*dice.pick(&[KeyCode::Left, KeyCode::Right])));
+                    out.push(press(KeyCode::Enter));
+                }
+            }
         }
     }
     out
@@ -426,6 +434,8 @@ struct Before {
     words: Vec<(&'static str, String)>,
     typing: bool,
     models: bool,
+    /// The question before yolo was open.
+    asked: bool,
     line: String,
     /// The choice under the cursor says what the words on the card mean.
     means: bool,
@@ -567,6 +577,7 @@ impl<S: Ship> Walker<S> {
             words: self.words(),
             typing: tui.typing(),
             models: tui.connect.is_open(),
+            asked: tui.before_yolo.asking.is_some(),
             line: tui.console.line.text.clone(),
             means: matches!(tui.chat.pick, Some(Choice::Verdict(_, false))),
             chooses: !tui.goal_choices().is_empty(),
@@ -643,7 +654,8 @@ impl<S: Ship> Walker<S> {
             if !enter {
                 return fault("decided without Enter", format!("{what} at {step}"));
             }
-            if before.typing {
+            // that question has an Enter of its own, whatever is in the box
+            if before.typing && !before.asked {
                 if is_command(before.line.trim()) || before.models {
                     continue;
                 }
@@ -696,7 +708,8 @@ impl<S: Ship> Walker<S> {
     /// What was typed is in the box, set aside, on a card, sent, or on the screen as said.
     fn kept(&self, step: &Step, before: &Before, calls: &[Call]) -> Check {
         let edits = matches!(step, Step::Press(k) if matches!(k.code, KeyCode::Backspace | KeyCode::Delete));
-        let decided = calls.iter().any(|c| matches!(c, Call::Decided(..)));
+        // to enter yolo takes no words along
+        let decided = !before.asked && calls.iter().any(|c| matches!(c, Call::Decided(..)));
         let mut now: Vec<String> = self.words().into_iter().map(|(_, w)| w).collect();
         let opener = self.tui.opener.iter();
         now.extend(opener.flat_map(|o| o.before.iter().chain([&o.words]).cloned()));
@@ -1020,7 +1033,10 @@ impl<S: Ship> Walker<S> {
         if tui.connect.is_open() {
             return Ok(());
         }
-        let picked = if tui.typing() || tui.sheet().is_some() {
+        let picked = if let Some(a) = &tui.before_yolo.asking {
+            let whole = a.whole.get() == Some(true);
+            a.pick.filter(|_| whole).map(|p| format!("yolo {p}"))
+        } else if tui.typing() || tui.sheet().is_some() {
             None
         } else {
             match tui.view {
@@ -1130,6 +1146,7 @@ impl<S: Ship> Walker<S> {
             let tui = &self.tui;
             let out = tui.view == View::Chat
                 && !tui.connect.is_open()
+                && tui.before_yolo.asking.is_none()
                 && !tui.typing()
                 && tui.sheet().is_none()
                 && tui.chat.pick.is_none()
@@ -1181,6 +1198,7 @@ impl<S: Ship> Walker<S> {
                 "End" => press(&[KeyCode::End]),
                 "Backspace" => press(&[KeyCode::Backspace]),
                 "Tab" => press(&[KeyCode::Tab]),
+                "Shift+Tab" => press(&[KeyCode::BackTab]),
                 "F3" => press(&[KeyCode::F(3)]),
                 "Alt+Enter" => vec![Step::Press(KeyEvent::new(
                     KeyCode::Enter,

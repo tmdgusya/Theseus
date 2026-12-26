@@ -67,6 +67,8 @@ struct Recorder {
     first: Rc<RefCell<Option<PathBuf>>>,
     speaking: Rc<RefCell<Option<Speaking>>>,
     mode: Rc<Cell<Option<Mode>>>,
+    /// The words of the card that offers yolo, as the engine has them.
+    yolo: Rc<RefCell<Option<ActOption>>>,
     /// A command that makes no sense now, and why.
     moot: Rc<RefCell<Option<(String, String)>>>,
     /// The models as they stand, until the TUI has taken them.
@@ -270,6 +272,9 @@ impl Bridge for Recorder {
     fn set_mode(&mut self, mode: Mode, how: &str) -> Reply {
         self.mode.set(Some(mode));
         Ok(format!("{mode} by {how}"))
+    }
+    fn yolo(&self) -> Option<ActOption> {
+        self.yolo.borrow().clone()
     }
     fn trace(&mut self, target: &str) -> Option<Reply> {
         Some(match target.strip_prefix("procedure/")? {
@@ -3858,6 +3863,11 @@ fn the_mode_is_always_beside_the_box_and_shift_tab_goes_round() {
                 }
             }
             h.press(KeyCode::BackTab);
+            if name == "auto" {
+                assert_eq!(h.sent.mode.get(), Some(Mode::Auto), "yolo is asked about");
+                h.press(KeyCode::Right);
+                h.press(KeyCode::Enter);
+            }
         }
         assert_eq!(h.sent.mode.get(), Some(Mode::Ask), "round again");
         assert!(!colours.contains(&RED));
@@ -3868,8 +3878,239 @@ fn the_mode_is_always_beside_the_box_and_shift_tab_goes_round() {
     let mut h = harness(120, 40);
     h.sent.mode.set(Some(Mode::Auto));
     h.press(KeyCode::BackTab);
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Enter);
     let s = h.screen();
     assert!(s.contains("yolo by Shift+Tab · /autonomy explains"), "{s}");
+}
+
+/// The words of the engine's own card.
+fn yolo_card() -> ActOption {
+    let says = "Start all work without asking you, 8 crews at a time, until you pick another mode";
+    let note = "All the work that is ready and offered begins at once, 21 pieces, and what they plan \
+                goes on by itself. Questions and changes to the World still wait for you.";
+    ActOption {
+        name: "autonomy.yolo".into(),
+        line: "/autonomy yolo".into(),
+        button: "Switch to yolo".into(),
+        says: says.into(),
+        note: note.into(),
+        look: false,
+        keeps: None,
+        tells: None,
+    }
+}
+
+/// A bridge in auto, one Shift+Tab before yolo.
+fn before_yolo(w: u16, ht: u16) -> Harness {
+    let h = opened(w, ht);
+    h.sent.mode.set(Some(Mode::Auto));
+    *h.sent.yolo.borrow_mut() = Some(yolo_card());
+    h
+}
+
+/// The words of a screen, without the frame around them and where its rows end.
+fn flowed(s: &str) -> String {
+    let words = s.split(|c: char| c.is_whitespace() || "│┃".contains(c));
+    let words: Vec<&str> = words.filter(|w| !w.is_empty()).collect();
+    words.join(" ")
+}
+
+#[test]
+fn shift_tab_asks_before_yolo_on_every_view_and_only_a_pick_enters_it() {
+    let card = yolo_card();
+    for (w, ht) in [(40, 14), (60, 20), (80, 24), (100, 30), (200, 60)] {
+        for n in 1..=5 {
+            let mut h = before_yolo(w, ht);
+            h.press(KeyCode::F(n));
+            h.press(KeyCode::BackTab);
+            let s = h.screen();
+            let at = format!("{w}×{ht} F{n}:\n{s}");
+            assert_eq!(h.sent.mode.get(), Some(Mode::Auto), "{at}");
+            assert!(s.contains("┗━ auto "), "{at}");
+            assert!(flowed(&s).contains(&card.says), "{at}");
+            assert!(
+                s.contains("Switch to yolo") && s.contains("Not now"),
+                "{at}"
+            );
+            if ht >= 20 {
+                assert!(flowed(&s).contains(&card.note), "{at}");
+            }
+            // nothing is lit yet, so Enter picks nothing
+            h.press(KeyCode::Enter);
+            assert_eq!(h.sent.mode.get(), Some(Mode::Auto));
+            assert!(h.screen().contains("pick with ← → first"));
+            h.press(KeyCode::Right);
+            let buf = h.draw();
+            let (x, y) = cell_of(&buf, "Switch to yolo");
+            assert_eq!(buf[(x, y)].bg, INK, "{}", text(&buf));
+            h.press(KeyCode::Enter);
+            assert_eq!(h.sent.mode.get(), Some(Mode::Yolo), "{at}");
+            let s = h.screen();
+            assert!(!s.contains("Not now"), "the question is gone:\n{s}");
+            assert_eq!(h.sent.sent.borrow().len(), 0, "nothing was said");
+        }
+    }
+}
+
+#[test]
+fn whatever_else_is_pressed_never_enters_yolo_and_keeps_the_draft() {
+    for draft in ["", "my long draft"] {
+        let asked = || {
+            let mut h = before_yolo(100, 30);
+            h.keys(draft);
+            h.press(KeyCode::BackTab);
+            assert!(h.screen().contains("Switch to yolo"));
+            h
+        };
+        let kept = |h: &mut Harness, mode: Mode| {
+            let s = h.screen();
+            assert_eq!(h.sent.mode.get(), Some(mode), "{s}");
+            assert!(!s.contains("Switch to yolo"), "{s}");
+            assert!(s.contains(draft), "{s}");
+            assert_eq!(h.sent.sent.borrow().len(), 0);
+        };
+        // Esc closes the question, and only that
+        let mut h = asked();
+        h.press(KeyCode::Esc);
+        kept(&mut h, Mode::Auto);
+        // "Not now"
+        let mut h = asked();
+        h.press(KeyCode::Right);
+        h.press(KeyCode::Right);
+        h.press(KeyCode::Enter);
+        kept(&mut h, Mode::Auto);
+        // Shift+Tab goes on, whatever is lit
+        for lit in [None, Some(KeyCode::Right), Some(KeyCode::Left)] {
+            let mut h = asked();
+            lit.into_iter().for_each(|k| h.press(k));
+            h.press(KeyCode::BackTab);
+            kept(&mut h, Mode::Ask);
+            // and round again, any number of times
+            for mode in [Mode::Pilot, Mode::Auto, Mode::Auto, Mode::Ask] {
+                h.press(KeyCode::BackTab);
+                assert_eq!(h.sent.mode.get(), Some(mode));
+            }
+        }
+        // it is asked each time, also of who said yes before
+        let mut h = asked();
+        h.press(KeyCode::Right);
+        h.press(KeyCode::Enter);
+        kept(&mut h, Mode::Yolo);
+        for _ in 0..3 {
+            h.press(KeyCode::BackTab);
+        }
+        assert_eq!(h.sent.mode.get(), Some(Mode::Auto));
+        h.press(KeyCode::BackTab);
+        assert_eq!(h.sent.mode.get(), Some(Mode::Auto));
+        assert!(h.screen().contains("Switch to yolo"));
+    }
+}
+
+#[test]
+fn the_question_before_yolo_gives_way_to_who_types_and_a_yes_brings_it_back() {
+    // a letter, and what is pasted
+    let mut h = at_ease(100, 30);
+    h.sent.mode.set(Some(Mode::Auto));
+    h.press(KeyCode::BackTab);
+    h.press(KeyCode::Right);
+    h.keys("n");
+    let s = h.screen();
+    assert!(!s.contains("Switch to yolo") && s.contains("┃ › n"), "{s}");
+    h.keys("ext, the tests");
+    h.press(KeyCode::Enter);
+    assert_eq!(h.sent.mode.get(), Some(Mode::Auto));
+    let sent = h.sent.sent.borrow().clone();
+    assert_eq!(sent, [Sent::Submit("next, the tests".into())]);
+
+    let mut h = before_yolo(100, 30);
+    h.press(KeyCode::BackTab);
+    h.tui.paste("from elsewhere");
+    let s = h.screen();
+    assert!(
+        !s.contains("Switch to yolo") && s.contains("from elsewhere"),
+        "{s}"
+    );
+
+    // "yes" is an answer to it, and it is picked like any other: with Enter, once it was seen
+    let mut h = before_yolo(100, 30);
+    h.press(KeyCode::BackTab);
+    h.keys("yes");
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(s.contains("Enter picks “Switch to yolo”"), "{s}");
+    assert_eq!(h.sent.mode.get(), Some(Mode::Auto));
+    h.press(KeyCode::Enter);
+    assert_eq!(
+        h.sent.mode.get(),
+        Some(Mode::Auto),
+        "a double Enter is no pick"
+    );
+    h.glance();
+    h.press(KeyCode::Enter);
+    assert_eq!(h.sent.mode.get(), Some(Mode::Yolo));
+    assert_eq!(h.sent.sent.borrow().len(), 0, "the yes went nowhere else");
+
+    // a draft that was there before the question answers nothing
+    let mut h = before_yolo(100, 30);
+    h.keys("ye");
+    h.press(KeyCode::BackTab);
+    h.keys("s");
+    h.press(KeyCode::Enter);
+    h.glance();
+    h.press(KeyCode::Enter);
+    assert_eq!(h.sent.mode.get(), Some(Mode::Auto));
+}
+
+#[test]
+fn who_names_yolo_is_not_asked_again() {
+    let mut h = before_yolo(100, 30);
+    h.keys("/autonomy yolo");
+    h.press(KeyCode::Enter);
+    let sent = h.sent.sent.borrow().clone();
+    assert_eq!(sent, [Sent::Submit("/autonomy yolo".into())]);
+    assert!(!h.screen().contains("Not now"));
+}
+
+#[test]
+fn the_question_before_yolo_goes_when_the_mode_changes_elsewhere() {
+    for mode in Mode::ALL.into_iter().filter(|m| *m != Mode::Auto) {
+        let mut h = before_yolo(100, 30);
+        h.press(KeyCode::BackTab);
+        h.press(KeyCode::Right);
+        h.sent.mode.set(Some(mode));
+        h.press(KeyCode::Enter);
+        assert_eq!(h.sent.mode.get(), Some(mode));
+        assert!(!h.screen().contains("Not now"));
+    }
+}
+
+#[test]
+fn a_window_without_room_for_the_question_enters_no_yolo() {
+    let mut h = before_yolo(100, 30);
+    h.press(KeyCode::BackTab);
+    h.press(KeyCode::Right);
+    // the buttons may be there, but not all of what they do
+    for (w, ht) in [(39, 30), (100, 11)] {
+        h.term.backend_mut().resize(w, ht);
+        h.press(KeyCode::Enter);
+        assert_eq!(h.sent.mode.get(), Some(Mode::Auto), "{w}×{ht}");
+    }
+    h.term.backend_mut().resize(100, 30);
+    h.press(KeyCode::Enter);
+    assert_eq!(h.sent.mode.get(), Some(Mode::Yolo));
+
+    // a draft of many lines takes no row from it
+    let mut h = before_yolo(40, 12);
+    h.tui.paste(&["a line of it"; 30].join("\n"));
+    h.press(KeyCode::BackTab);
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    match h.sent.mode.get() {
+        Some(Mode::Yolo) => {}
+        _ => assert!(s.contains("no room to show this whole"), "{s}"),
+    }
 }
 
 #[test]
@@ -4241,6 +4482,41 @@ fn work_that_failed_offers_another_try_and_a_word_about_it() {
     assert!(!s.contains("Try again"), "{s}");
     let (next, failed) = (s.rfind("│  serves "), s.find("Sort the notes · failed"));
     assert!(next > failed && failed.is_some(), "{s}");
+}
+
+/// Work that a limit ended says which limit, and its button goes on instead of starting over.
+#[test]
+fn work_that_a_limit_ended_names_it_and_offers_to_go_on() {
+    let old = serde_json::json!({ "reason": "budget", "turns": 40 });
+    let set = serde_json::json!({ "reason": "budget", "turns": 3,
+        "set_by": "the configuration (`run.turns` under [budget])" });
+    let spent = serde_json::json!({ "reason": "budget", "turns": 3,
+        "spend": { "budget": "run", "measure": "tokens", "limit": 50_000, "spent": 51_200 } });
+    for (stop, says) in [
+        (old, "by a limit that Theseus had then and has no more"),
+        (
+            set,
+            "it took all 3 turns that the configuration (run.turns under [budget]) allows",
+        ),
+        (spent, "the run token budget ran out"),
+    ] {
+        for (width, height) in [(120, 50), (60, 40)] {
+            let mut h = at_ease(width, height);
+            let (talk, task, crew) = under_way(&h);
+            talk.end(crew, stop.clone());
+            talk.l.set_task_status(task, TaskStatus::Failed).unwrap();
+            h.tui.refresh();
+            let s = h.screen();
+            let told = words(&s.replace('│', " "));
+            assert!(told.contains(says), "{says}:\n{s}");
+            assert!(s.contains(" Continue "), "{s}");
+            assert!(!s.contains("Try again") && !s.contains("40/"), "{s}");
+            h.press(KeyCode::Right);
+            h.press(KeyCode::Enter);
+            let again = Sent::Submit(format!("/again {task}"));
+            assert_eq!(h.sent.sent.borrow().as_slice(), [again]);
+        }
+    }
 }
 
 /// A crew's call that wrote `became` to a file which held `was`, as the journal has it.
@@ -4655,6 +4931,13 @@ fn every_card_and_models_can_be_read_in_every_palette() {
                 h.press(KeyCode::Right);
                 check(&mut h, "a row of Work, →");
             }
+            h.sent.mode.set(Some(Mode::Auto));
+            for key in [KeyCode::BackTab, KeyCode::Left, KeyCode::Right] {
+                h.press(key);
+                check(&mut h, "the question before yolo");
+            }
+            h.press(KeyCode::Esc);
+            h.sent.mode.set(Some(Mode::Yolo));
             h.keys("/help");
             h.press(KeyCode::Enter);
             check(&mut h, "/help");

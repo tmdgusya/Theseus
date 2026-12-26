@@ -158,3 +158,77 @@ fn a_run_spends_turn_by_turn_and_stops_when_its_budget_runs_out() {
     );
     assert!(budget.contains("by role\n  crew  750 tokens"), "{budget}");
 }
+
+/// Nothing limits the turns of a run until the user does, and then the limit that ended it is
+/// named: the lower of the role's page and the configuration, or `--max-turns` before both.
+#[test]
+fn a_run_takes_the_turns_it_needs_unless_the_user_limits_them() {
+    let dir = fixture();
+    let d = dir.path();
+    let turns: Vec<Value> = (0..60)
+        .map(|_| json!({ "run": ["return 1;"] }))
+        .chain([json!({ "text": "Sorted." })])
+        .collect();
+    write(d, "turns.json", &json!(turns).to_string());
+    let page = |turns: u32| {
+        write(
+            d,
+            "world/crew/crew.md",
+            &format!("---\ntype: Crew Role\ntheseus:\n  role:\n    turns: {turns}\n---\n"),
+        );
+    };
+    let config = |turns: u32| {
+        let text = format!("[budget]\nrun = {{ turns = {turns} }}\n");
+        write(d, "config.toml", &text);
+    };
+    let run = |more: &[&str]| {
+        let mut args = vec!["run", "sort the notes", "--model", "mock:turns.json"];
+        args.extend(more);
+        theseus(d, &args)
+    };
+    let stopped = |out: Output, turns: u32, by: &str| {
+        let said = stdout(&out);
+        assert!(!out.status.success(), "{said}");
+        let why = format!("it took all {turns} turns that {by} allows");
+        assert!(said.contains(&why), "{why}: {said}");
+        assert!(said.contains("raise that or take it out"), "{said}");
+    };
+
+    let out = run(&[]);
+    assert!(out.status.success(), "{}", stdout(&out));
+    let l = Ledger::open(&d.join("ledger.db")).unwrap();
+    assert_eq!(l.run(RunId(1)).unwrap().stop.unwrap()["reason"], "stop");
+    assert_eq!(l.calls_of(RunId(1)).unwrap().len(), 60);
+    let roles = stdout(&theseus(d, &["crew", "crew"]));
+    assert!(roles.contains("turns     no limit"), "{roles}");
+
+    config(5);
+    stopped(
+        run(&[]),
+        5,
+        "the configuration (`run.turns` under [budget])",
+    );
+    let budget = stdout(&theseus(d, &["budget"]));
+    assert!(budget.contains("· run 5 turns"), "{budget}");
+
+    page(9);
+    stopped(
+        run(&[]),
+        5,
+        "the configuration (`run.turns` under [budget])",
+    );
+    page(3);
+    stopped(run(&[]), 3, "crew/crew.md in the World (`turns`)");
+    let roles = stdout(&theseus(d, &["crew", "crew"]));
+    assert!(roles.contains("turns     at most 3"), "{roles}");
+
+    stopped(run(&["--max-turns", "7"]), 7, "`--max-turns`");
+    let why = stdout(&theseus(
+        d,
+        &[
+            "why",
+            &format!("exec/{}", l.calls_of(RunId(5)).unwrap()[6].0),
+        ],
+    ));
+    assert!(why.contains("`--max-turns`"), "{why}");
+}

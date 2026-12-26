@@ -518,3 +518,53 @@ fn what_was_pasted_stays_marked_as_pasted() {
     };
     assert!(known.is_in([&brief]) && !brief.is_in([&known]));
 }
+
+/// Work tried again, or gone on with after a limit, is the same work to the sovereign: what they
+/// passed over for the first try is not offered for the next one unasked, nor what its crew was told.
+#[test]
+fn a_later_try_is_not_offered_what_was_passed_over_before() {
+    let mut ship = Ship::new();
+    ship.l
+        .say(ship.talks[0], "Make it dark. Keep it small.", None)
+        .unwrap();
+    ship.answer(0);
+    let (_, exec, _) = ship.answers[0].unwrap();
+    let tells = |task, added: &str| Tells {
+        task,
+        brief: Brief {
+            added: vec![added.into()],
+            ..Brief::default()
+        },
+    };
+    let first = ship.tasks[0];
+    let card = |seq, added| {
+        let tells = tells(first, added);
+        ship.l.can_offer_to_tell(exec, seq, &tells, false).unwrap();
+        ship.l.offer_acts(exec, seq, &[option(&tells)]).unwrap()
+    };
+    let (dark, small) = (card(1, "A dark ground."), card(2, "Two pages."));
+    assert!(ship.l.pass_on(dark, 0, "Told.").unwrap().is_ok());
+    ship.l.choose_act(small, None).unwrap();
+
+    ship.l.set_task_status(first, TaskStatus::Failed).unwrap();
+    let second = ship.l.try_again(first, false).unwrap();
+    ship.l.set_task_status(second, TaskStatus::Failed).unwrap();
+    let third = ship.l.try_again(second, false).unwrap();
+    ship.l.say(ship.talks[0], "How is it going?", None).unwrap();
+    ship.answer(0);
+    let (_, exec, _) = ship.answers[0].unwrap();
+    let may = |added, again| {
+        let tells = tells(third, added);
+        let may = ship.l.can_offer_to_tell(exec, 1, &tells, again);
+        may.map_err(|e| e.to_string())
+    };
+    let told = may("A dark ground.", true).unwrap_err();
+    assert!(told.contains("was told this already"), "{told}");
+    let passed = may("Two pages.", false).unwrap_err();
+    assert!(passed.contains("they did not pick it"), "{passed}");
+    assert_eq!(may("Two pages.", true), Ok(()), "they ask for it now");
+    assert_eq!(may("A red line.", false), Ok(()));
+    // other work is told apart
+    let other = tells(ship.tasks[1], "Two pages.");
+    ship.l.can_offer_to_tell(exec, 1, &other, false).unwrap();
+}

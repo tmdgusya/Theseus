@@ -754,7 +754,7 @@ fn same_dir(path: &str, bundle: &Bundle) -> bool {
     canon(std::path::Path::new(path)).is_some_and(|a| Some(a) == canon(bundle.root()))
 }
 
-/// Why a run stopped for budget, and whether a spend budget ran out (rather than its turns);
+/// Why a run stopped at a limit, and whether a spend budget ran out (rather than its turns);
 /// `None` when it stopped for anything else.
 fn budget_stop(stop: &Value) -> Option<(String, bool)> {
     if stop["reason"] != "budget" {
@@ -762,10 +762,7 @@ fn budget_stop(stop: &Value) -> Option<(String, bool)> {
     }
     let turns = stop["turns"].as_u64().unwrap_or_default();
     let Some(spend) = stop.get("spend") else {
-        return Some((
-            format!("the turn budget ran out after {turns} turns"),
-            false,
-        ));
+        return Some((talk::out_of_turns(stop), false));
     };
     let text = match serde_json::from_value::<Overrun>(spend.clone()) {
         Ok(Overrun {

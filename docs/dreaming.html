@@ -89,13 +89,13 @@ svg text{font-family:"IBM Plex Sans KR",sans-serif}
 <section class="band alt">
 <div class="wrap">
 <h2>The five phases of a dream</h2>
-<p>Consolidate first, rehearse later. When the budget runs out, the remaining phases are skipped and the dream goes straight to Report. Report is never skipped.</p>
+<p>Consolidate first, rehearse later. There is no budget unless you set one. When it runs out, the remaining phases are skipped and the dream goes straight to Report. Report is never skipped.</p>
 <ol class="phases">
 <li><span>① Cartographer</span><b>Replay</b><p>Reads the Ledger without changing it and carries it into Canon as incremental Proposals with provenance attached. Never rewrites wholesale.</p></li>
 <li><span>② Cartographer</span><b>Abstract</b><p>Turns the shared parts of repeatedly successful scripts into named procedure candidates.</p></li>
 <li><span>③ Shipwright, Auditor</span><b>Rehearse</b><p>Refines candidates on the practice set and fantasy tasks, then judges them on a hidden exam set.</p></li>
 <li><span>④ Navigator</span><b>Anticipate</b><p>Prepares briefings for the next Tasks on the Thread in advance. The more predictable the next question, the bigger the payoff.</p></li>
-<li><span>⑤ Herald</span><b>Report</b><p>The morning report. Always written, even when the budget runs out. Work that was cut short is recorded too.</p></li>
+<li><span>⑤ Herald</span><b>Report</b><p>The morning report. Always written, even when a budget runs out. Work that was cut short is recorded too.</p></li>
 </ol>
 <div class="report"><span class="k">Last night's dream</span> (03:00–03:42, 6.1% of budget used)
   <span class="k">Digested</span>        34 runs · 1 Voyage
@@ -180,11 +180,12 @@ This run differs from yesterday's by one plank: <span class="g">procedures.triag
 <section class="band alt">
 <div class="wrap">
 <h2>What the spec guarantees</h2>
-<p><code>spec/Dreaming.tla</code> explores every combination of user arrivals and departures, Crew departures, alarms and idle time, and budget exhaustion, and confirms the properties below. It also caught all eight mutations with deliberately planted bugs. The lineage of fantasy tasks is verified separately in <code>spec/Fantasy.tla</code> (eight mutations caught).</p>
+<p><code>spec/Dreaming.tla</code> explores every combination of user arrivals and departures, Crew departures, alarms and idle time, with a budget that runs out and with none, and confirms the properties below. It also caught all eleven mutations with deliberately planted bugs. The lineage of fantasy tasks is verified separately in <code>spec/Fantasy.tla</code> (eight mutations caught).</p>
 <div class="props">
 <div><b>SailingMeansAwake</b>If the user or the Crew is active, Theseus is awake</div>
 <div><b>NoSwapWhileSailing</b>No plank is swapped while sailing</div>
-<div><b>DreamWithinBudget</b>A single sleep never exceeds its budget</div>
+<div><b>DreamWithinBudget</b>A single sleep never exceeds its budget, if you set one</div>
+<div><b>SleepEnds</b>A sleep ends by itself, with a budget or without</div>
 <div><b>WakeOnlyAfterReport</b>When it wakes on its own, it always goes through Report first</div>
 <div><b>PressureIsDigested</b>Accumulated experience is eventually digested</div>
 <div><b>StagedIsApplied</b>Staged changes eventually reach the apply step</div>

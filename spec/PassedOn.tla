@@ -25,7 +25,8 @@ EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS
     Talks,       \* the sovereign may begin another talk, and go back to one
-    Tasks,       \* work under way
+    Tasks,       \* work under way. A later try, or one that goes on after a limit, is a Task of its
+                 \* own in the ledger and the same work here: what was on cards for the first counts
     Notes,       \* what Theseus may add, numbered from above the sentences of the sovereign
     MaxSaid,     \* messages the sovereign says in the talk; each has one sentence, its number
     MaxCards,

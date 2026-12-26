@@ -352,3 +352,159 @@ fn a_later_try_is_told_what_was_passed_on_and_reads_the_same_talk() {
         "{page}"
     );
 }
+
+/// The scout's page, which allows a run `turns` turns, or as many as it needs.
+fn scout(dir: &Path, turns: Option<u32>) {
+    let limit = turns.map_or_else(String::new, |n| format!("    turns: {n}\n"));
+    let page = format!(
+        "---\ntype: Crew Role\ntheseus:\n  role:\n    model: mock:../mocks/scout.json\n    fallback: []\n{limit}---\n"
+    );
+    write(dir, "world/crew/scout.md", &page);
+}
+
+/// What the crew of `task` was shown: the transcript it goes on with, and its own.
+fn halves(l: &Ledger, task: TaskId) -> (Vec<String>, Vec<String>) {
+    let run = l.runs_of(task).unwrap().pop().unwrap().id;
+    let all = l.session(run).unwrap();
+    let (own, before): (Vec<_>, Vec<_>) = all.into_iter().partition(|e| e.run == run);
+    let text = |all: Vec<theseus_host::ledger::SessionEntry>| {
+        all.iter().map(|e| e.body.to_string()).collect()
+    };
+    (text(before), text(own))
+}
+
+/// A limit of `turns` turns ends the work after something was picked for its crew, which has heard
+/// it by then when it had a turn left. The work goes on with one pick, is killed at `crash`, and is
+/// taken up: it knows what was passed on, and reads the talk of the first try.
+fn goes_on_after_a_limit(turns: u32, crash: Option<&str>) {
+    let at = format!("{turns} turns, {crash:?}");
+    let dir = project(&self::turns());
+    let d = dir.path();
+    scout(d, Some(turns));
+    theseus(d, &["start", "task/2"], Some("TurnEnd:1"));
+    ok(d, &["say", LATER]);
+    let l = ledger(d);
+    let offer = card(&l).unwrap();
+    l.pass_on(offer.id, 0, "Told.").unwrap().unwrap();
+    theseus(d, &["resume"], None);
+    assert_eq!(l.task(WORK).unwrap().status, TaskStatus::Failed, "{at}");
+    assert!(l.cut_short(WORK).unwrap().is_some(), "{at}: by the limit");
+    let word = l.told_word(WordId(1)).unwrap().unwrap();
+    let heard = turns > 1;
+    assert_eq!(word.answered, heard, "{at}: {word:?}");
+    // what no crew answered, Theseus has
+    assert_eq!(word.passed.is_some(), !heard, "{at}: {word:?}");
+
+    let again = l.try_again(WORK, false).unwrap();
+    let reads = json!([
+        { "text": "I go on.", "run": ["return await thread.talk({ after: 'talk/1' });"] },
+        { "run": ["report({ status: 'done', summary: 'drawn' });"] },
+    ]);
+    write(d, "mocks/scout.json", &reads.to_string());
+    scout(d, None);
+    if crash.is_some() {
+        let died = theseus(d, &["resume"], crash);
+        assert!(!died.status.success(), "{at}: it was killed");
+    }
+    ok(d, &["resume"]);
+    assert_eq!(l.task(again).unwrap().status, TaskStatus::Done, "{at}");
+
+    let (before, own) = halves(&l, again);
+    let picked = "they picked it to be passed on to you";
+    assert_eq!(count(&before, picked), usize::from(heard), "{at}");
+    assert!(before[0].contains("Two colours at most"), "{at}");
+    // its own briefing says all of it once more, whose words are whose, after what it goes on with
+    let briefing = &own[0];
+    let places: Vec<usize> = [
+        "It goes on with the work of task/2",
+        "Two colours at most",
+        "passed on from their talk with Theseus (word/1)",
+        &format!("they said: \\\"{LATER}\\\""),
+        &format!("Theseus added, on the card they picked: {SETTLED}"),
+        "read it with thread.talk()",
+    ]
+    .iter()
+    .map(|part| {
+        let at = briefing.find(part);
+        at.unwrap_or_else(|| panic!("{at:?}: {part}: {briefing}"))
+    })
+    .collect();
+    assert!(places.is_sorted(), "{at}: {briefing}");
+    assert_eq!(count(&own, picked), 0, "{at}: told it twice");
+    // the talk of the first try, with what was said since
+    let page = own[1..].iter().find(|e| e.contains(TASTE)).unwrap();
+    for part in ["Go ahead", LATER, "later"] {
+        assert!(page.contains(part), "{at}: {part}: {page}");
+    }
+    assert!(!page.contains("Draw the tides for me"), "{at}: {page}");
+    // each run that heard it is on record, once
+    let word = l.told_word(WordId(1)).unwrap().unwrap();
+    let runs: Vec<TaskId> = word.heard.iter().map(|h| h.task).collect();
+    let all: &[TaskId] = if heard { &[WORK, again] } else { &[again] };
+    assert_eq!(runs, all, "{at}");
+    let last = word.heard.last().unwrap();
+    assert!(last.briefed && last.step == 1, "{at}: {last:?}");
+}
+
+#[test]
+fn work_that_goes_on_after_a_limit_keeps_its_talk_and_what_it_was_told() {
+    let crashes = [
+        None,
+        Some("AgentStart:1"),
+        Some("MessageEnd:1"),
+        Some("ExecutionStart:1"),
+        Some("ExecutionEnd:1"),
+        Some("TurnEnd:1"),
+    ];
+    for turns in [1, 2] {
+        for crash in crashes {
+            goes_on_after_a_limit(turns, crash);
+        }
+    }
+}
+
+/// It may reach a limit more than once, and be told something in between.
+#[test]
+fn work_that_goes_on_twice_knows_all_it_was_told() {
+    let dir = project(&turns());
+    let d = dir.path();
+    scout(d, Some(2));
+    theseus(d, &["start", "task/2"], Some("TurnEnd:1"));
+    ok(d, &["say", LATER]);
+    let l = ledger(d);
+    l.pass_on(card(&l).unwrap().id, 0, "Told.")
+        .unwrap()
+        .unwrap();
+    theseus(d, &["resume"], None);
+    let second = l.try_again(WORK, false).unwrap();
+    let typed = "Name the harbour";
+    l.say_to(second, typed, &[]).unwrap();
+    theseus(d, &["resume"], None);
+    assert!(l.cut_short(second).unwrap().is_some());
+    // the same card would tell its crew nothing new
+    let settled = card(&l).unwrap().options[0].tells.clone().unwrap();
+    let third = l.try_again(second, false).unwrap();
+    let anew = theseus_host::ledger::Tells {
+        task: third,
+        ..settled
+    };
+    let refused = l.can_pass_on(&anew).unwrap_err().to_string();
+    assert!(refused.contains("told this already"), "{refused}");
+    scout(d, None);
+    let reads = json!([
+        { "run": ["return (await thread.talk()).offered;"] },
+        { "run": ["report({ status: 'done', summary: 'drawn' });"] },
+    ]);
+    write(d, "mocks/scout.json", &reads.to_string());
+    ok(d, &["resume"]);
+    assert_eq!(l.task(third).unwrap().status, TaskStatus::Done);
+    let (before, own) = halves(&l, third);
+    assert_eq!(count(&before, "It goes on with the work of task/2"), 1);
+    assert_eq!(
+        count(&own, &format!("It goes on with the work of {second}")),
+        1
+    );
+    let told = own[0].find(SETTLED).unwrap();
+    assert!(told < own[0].find(typed).unwrap(), "in order: {}", own[0]);
+    assert!(own[1..].iter().any(|e| e.contains("talk/3")), "{own:#?}");
+}

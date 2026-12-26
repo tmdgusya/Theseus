@@ -828,7 +828,8 @@ fn ended(run: &Run) -> String {
             "ended (budget: {})",
             budget::stopped(
                 stop["turns"].as_u64().unwrap_or_default(),
-                stop.get("spend")
+                stop.get("spend"),
+                stop["set_by"].as_str(),
             )
         ),
         ("concluded", _) => match stop.pointer("/value/report/status").and_then(Value::as_str) {

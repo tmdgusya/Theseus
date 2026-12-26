@@ -112,9 +112,11 @@ pub fn ending(exit: &Exit) -> String {
             )
         }
         Exit::Ended(StopReason::Stop) => "the model stopped without a report".into(),
-        Exit::Ended(StopReason::Budget { turns, spend }) => {
-            crate::budget::stopped(u64::from(*turns), spend.as_ref())
-        }
+        Exit::Ended(StopReason::Budget {
+            turns,
+            spend,
+            set_by,
+        }) => crate::budget::stopped(u64::from(*turns), spend.as_ref(), set_by.as_deref()),
         Exit::Ended(StopReason::Error { error }) => error.to_string(),
         Exit::Ended(StopReason::Aborted) => "stopped".into(),
         Exit::Suspended { call } => format!("{call} waits for the sovereign"),
@@ -374,7 +376,11 @@ fn role_block(out: &mut String, role: &Role) {
     let _ = writeln!(out, "  may       {}", role.may("you"));
     let _ = writeln!(out, "  models    {}", models.join(" → "));
     let _ = writeln!(out, "  grant     {}", role.grant.functions().join(" "));
-    let _ = writeln!(out, "  budget    {} turns", role.turns);
+    let turns = match role.turns {
+        Some(n) => format!("at most {n}"),
+        None => "no limit".into(),
+    };
+    let _ = writeln!(out, "  turns     {turns}");
     if !role.keywords.is_empty() {
         let _ = writeln!(out, "  keywords  {}", role.keywords.join(", "));
     }

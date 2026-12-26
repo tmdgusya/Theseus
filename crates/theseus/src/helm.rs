@@ -41,8 +41,8 @@ use theseus_dream::Order as DreamOrder;
 use theseus_genesis::{Event, Genesis, Stage, Store, place};
 use theseus_host::canon::Canon;
 use theseus_host::ledger::{
-    EntryId, ExecutionId, Ledger, Mode, OfferId, Origin, PetitionId, ProposalId, Ref, RulePick,
-    Seen, TalkKind, TaskId, Verdict, answered_elsewhere,
+    ActOption, EntryId, ExecutionId, Ledger, Mode, OfferId, Origin, PetitionId, ProposalId, Ref,
+    RulePick, Seen, TalkKind, TaskId, Verdict, answered_elsewhere,
 };
 use theseus_host::{Completion, Engine, GoalOrder, GoalStep, Grant, Launch, RunOutcome};
 use theseus_improve::HullMode;
@@ -1737,6 +1737,10 @@ impl Bridge for Helm {
         Ok(said)
     }
 
+    fn yolo(&self) -> Option<ActOption> {
+        theseus_host::bridge::card("autonomy.yolo")
+    }
+
     fn refused(&self) -> BTreeMap<TaskId, String> {
         let mut why = lock(&self.ctx.refused).clone();
         for task in lock(&self.ctx.queued).iter() {
@@ -1818,6 +1822,7 @@ mod tests {
     mod crews;
     mod fonts;
     mod ground;
+    mod limits;
     mod parts;
     mod pictures;
     mod port;
@@ -3124,6 +3129,8 @@ mod tests {
         ] {
             assert!(note.contains(part), "{note}");
         }
+        // Shift+Tab asks in the same words
+        assert_eq!(helm.yolo().as_ref(), Some(&yolo.options[0]));
         assert_eq!(helm.mode(), Some(Mode::Pilot), "only offered");
         assert_eq!(l.mode_changes().unwrap(), []);
 

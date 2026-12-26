@@ -78,12 +78,15 @@ impl Ledger {
         rows.map(|r| r?).collect()
     }
 
-    /// The cards, of every conversation, that offer to pass something on to the crew of `task`.
+    /// The cards, of every conversation, that offer to pass something on to the crew of `task`, or
+    /// of the work it tries again or goes on with.
     pub fn acts_that_tell(&self, task: TaskId) -> Result<Vec<ActOffer>> {
         let mut stmt = self.conn.prepare(&format!(
-            "SELECT {COLUMNS} WHERE EXISTS (
+            "WITH RECURSIVE same (id) AS (
+               SELECT ?1 UNION SELECT t.of FROM same JOIN tries t ON t.task_id = same.id)
+             SELECT {COLUMNS} WHERE EXISTS (
                SELECT 1 FROM json_each(o.options) x
-               WHERE json_extract(x.value, '$.tells.task') = ?1) ORDER BY o.id"
+               WHERE json_extract(x.value, '$.tells.task') IN same) ORDER BY o.id"
         ))?;
         let rows = stmt.query_map([task.0], |r| Ok(offer_row(r)))?;
         rows.map(|r| r?).collect()

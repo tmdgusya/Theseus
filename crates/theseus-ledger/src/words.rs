@@ -364,14 +364,13 @@ impl Ledger {
         let mut cards = self.acts_that_tell(tells.task)?;
         // the same call, made once more after a crash
         cards.retain(|c| (c.execution, c.seq) != (execution, seq));
-        let Tells { task, brief: new } = tells;
         let shown = |of: &dyn Fn(&ActOffer) -> bool| {
             let cards = cards.iter().filter(|c| of(c));
-            let tells = cards
-                .flat_map(|c| &c.options)
-                .filter_map(|o| o.tells.as_ref());
+            // such a card has nothing else on it
+            let options = cards.flat_map(|c| &c.options);
+            let shown = options.filter_map(|o| Some(&o.tells.as_ref()?.brief));
             // a brief is never empty, so it is not in none
-            new.is_in(tells.filter(|t| t.task == *task).map(|t| &t.brief))
+            tells.brief.is_in(shown)
         };
         if shown(&|c| Some(c.message) == message.as_ref().map(|m| m.id)) {
             return no("a card of this answer offers that already");
