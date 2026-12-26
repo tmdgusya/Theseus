@@ -537,7 +537,7 @@ impl Tui {
             true => format!("· {} ", self.hears_when(task)),
             false => String::new(),
         };
-        let room = w.saturating_sub(width(&to("")) + 3);
+        let room = w.saturating_sub(width(&to("")) + 2);
         let end = match room >= width(&end) + LEAST.min(width(title)) {
             true => end,
             false => String::new(),

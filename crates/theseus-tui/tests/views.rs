@@ -8333,6 +8333,14 @@ fn the_box_of_opened_work_talks_about_it() {
     let s = h.screen();
     let to = " To the crew of “Sort the notes” · it hears this after the step it is on ";
     assert!(s.contains(to), "{s}");
+    // a title is cut where it no longer fits, and not a letter earlier
+    let least = (60..100).find(|w| {
+        h.term = Terminal::new(TestBackend::new(*w, 44)).unwrap();
+        h.screen().contains(to)
+    });
+    let s = h.screen();
+    assert!(s.contains(&format!("┏━{to}━┓")), "at {least:?}:\n{s}");
+    h.term = Terminal::new(TestBackend::new(100, 44)).unwrap();
     // what is typed about it is not carried into the talk, and is there when one comes back
     h.keys("half a thou");
     h.press(KeyCode::F(1));
