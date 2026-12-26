@@ -4705,7 +4705,9 @@ fn work_that_a_limit_ended_names_it_and_offers_to_go_on() {
             let s = h.screen();
             let told = words(&s.replace('│', " "));
             assert!(told.contains(says), "{says}:\n{s}");
-            assert!(s.contains(" Continue "), "{s}");
+            // where it started is one line, and what can be done about its end stands whole there
+            let line = row_of(&s, "✗  Sort the notes · its result is below");
+            assert!(line < row_of(&s, " Continue "), "{s}");
             assert!(!s.contains("Try again") && !s.contains("40/"), "{s}");
             h.press(KeyCode::Right);
             h.press(KeyCode::Enter);
@@ -8492,6 +8494,113 @@ fn what_is_passed_on_from_the_talk_says_whose_words_are_whose() {
         &format!("picked on {card}"),
     ];
     in_order(&s, &shown);
+}
+
+/// The line of work under way hides no word to its crew: what may be told to it stands whole in the
+/// talk until it is picked, and after. It is an offer, so nothing counts it as waiting for an
+/// answer. How far the word came stands on the page the line opens.
+#[test]
+fn the_line_of_work_hides_no_word_to_its_crew() {
+    for (w, ht) in [(100, 40), (156, 40)] {
+        let mut h = at_ease(w, ht);
+        let (talk, task, crew) = worked(&h);
+        let aboard = Hold::take(&h.fx.ledger, &task).unwrap().unwrap();
+        h.tui.refresh();
+        h.screen();
+        let said = talk.say("Two groups are enough");
+        let run = talk.answer(said, "Shall I tell its crew?");
+        let words = "Two groups are enough".into();
+        let quote = Quoted {
+            words,
+            message: said,
+            pasted: false,
+        };
+        let brief = Brief {
+            said: vec![quote],
+            added: Vec::new(),
+        };
+        let tells = ActOption {
+            note: String::new(),
+            tells: Some(Tells { task, brief }),
+            ..option("/tell", "Tell them", "Tell the crew of “Sort the notes”")
+        };
+        talk.card(run, &[tells]);
+        talk.end(run, serde_json::json!({ "reason": "stop" }));
+        h.tui.refresh();
+        let s = h.screen();
+        let line = row_of(&s, "█  Sort the notes · ");
+        let card = row_of(&s, "◇  Tell the crew of “Sort the notes”");
+        assert!(line < card, "{s}");
+        assert!(row_of(&s, "│  you said: “Two groups are enough”") > card);
+        assert!(row_of(&s, " Tell them ") > card);
+        for asks in ["Waiting for you", "F3 answer", "needs you"] {
+            assert!(!s.contains(asks), "{s}");
+        }
+
+        h.press(KeyCode::Right);
+        h.press(KeyCode::Enter);
+        h.tui.refresh();
+        let s = h.screen();
+        assert!(s.contains("█  Sort the notes · "), "{s}");
+        let card = row_of(&s, "◆  Tell the crew of “Sort the notes”");
+        assert!(row_of(&s, "│  you said: “Two groups are enough”") > card);
+
+        // no one has heard it yet, and the page says so
+        open_row(&mut h, "Sort the notes");
+        let s = h.screen();
+        assert!(
+            s.contains("sent · it hears this after the step it is on"),
+            "{s}"
+        );
+        h.press(KeyCode::Esc);
+        h.press(KeyCode::F(1));
+
+        // it ended before it heard: the word comes back into the talk, under the line
+        concluded(&talk, task, crew);
+        drop(aboard);
+        h.tui.refresh();
+        let s = h.screen();
+        let line = row_of(&s, "░  Sort the notes · its result is below");
+        let to = "to the crew of “Sort the notes”, which ended before it answered";
+        assert!(line < row_of(&s, to), "{s}");
+    }
+}
+
+/// The question before yolo stands between the line and the box, and beside the panel. Where the
+/// two leave the talk too little, what is under way is told in the header.
+#[test]
+fn what_is_under_way_and_the_question_before_yolo_have_rows_of_their_own() {
+    let sizes = [
+        (156, 40, "beside"),
+        (100, 30, "above"),
+        (80, 24, "above"),
+        (60, 20, "header"),
+        (40, 24, "header"),
+    ];
+    for (w, ht, place) in sizes {
+        let mut h = at_ease(w, ht);
+        h.sent.mode.set(Some(Mode::Auto));
+        *h.sent.yolo.borrow_mut() = Some(yolo_card());
+        let (_talk, task, _) = worked(&h);
+        let _aboard = Hold::take(&h.fx.ledger, &task).unwrap().unwrap();
+        h.tui.refresh();
+        let told = "█  Sort the notes · <1 min";
+        let said = |s: &str| s.replace(" · Thinking", "");
+        let s = said(&h.screen());
+        assert_eq!(s.contains(told), w < 156, "{s}");
+        h.press(KeyCode::BackTab);
+        let s = said(&h.screen());
+        let asks = row_of(&s, "◇  Start all work without asking");
+        assert!(row_of(&s, "█  Sort the notes · working") < asks, "{s}");
+        assert!(row_of(&s, "Switch to yolo") < row_of(&s, "Talk to Theseus"));
+        let head = row_of(&s, "────");
+        match place {
+            "beside" => assert!(row_of(&s, "█ Sort the notes   ") < asks, "{s}"),
+            "above" => assert_eq!(row_of(&s, told) + 2, asks, "{s}"),
+            _ => assert!(row_of(&s, "1 working") < head && !s.contains(told), "{s}"),
+        }
+        assert_eq!(s.contains("1 working"), place == "header", "{s}");
+    }
 }
 
 /// TalkBehind.tla: the page of a piece of work leads to the place in the talk it came from, and
