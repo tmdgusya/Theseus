@@ -352,7 +352,7 @@ impl Tui {
                 .runs
                 .first()
                 .and_then(|r| Some(r.said.as_ref()?.is(self.lang).to_owned()));
-            let why = run.or_else(|| p.steps.first().and_then(|e| e.cause()));
+            let why = run.or_else(|| p.steps.first().and_then(|e| e.cause(self.lang)));
             why.map(|w| md::flat(&w))
         };
         match status {
@@ -422,7 +422,7 @@ impl Tui {
             stand,
             glyph,
             word,
-            why: e.cause().filter(|_| failed),
+            why: e.cause(self.lang).filter(|_| failed),
         }
     }
 

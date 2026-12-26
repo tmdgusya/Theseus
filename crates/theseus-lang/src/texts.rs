@@ -2293,6 +2293,8 @@ texts! {
         no_config,
         not_a_table(file),
         cannot_edit(file, why),
+        english,
+        korean,
     }
 
     /// Why a model cannot be called, and how providers stand.

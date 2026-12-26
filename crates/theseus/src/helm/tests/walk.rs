@@ -157,7 +157,19 @@ fn boarded(seed: u64, korean: bool) -> Walker<Outside> {
         let up = "  horizon: epoch\n  relations:\n    - {rel: serves, to: ../world.md}\n";
         let goal = page("Goal", "믿을 수 있는 노트", up);
         write(&d.join("world"), "goals/epoch.md", &goal);
-        git(d, &["commit", "--quiet", "-am", "korean"]);
+        git(d, &["config", "user.name", "지민"]);
+        let said = ["-am", "노트를 시작함"];
+        git(
+            d,
+            &[
+                "commit",
+                "--quiet",
+                "--amend",
+                "--reset-author",
+                said[0],
+                said[1],
+            ],
+        );
     }
     turns(d, "voice.json", play(dice, 40, true));
     turns(d, "crew.json", play(dice, 40, false));

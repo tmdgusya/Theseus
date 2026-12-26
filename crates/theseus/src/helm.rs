@@ -54,8 +54,8 @@ use theseus_tui::{
 };
 
 use crate::budget::Limits;
+use crate::connect::Connector;
 use crate::connect::desk::Desk;
-use crate::connect::{Connector, Trouble};
 
 mod acts;
 

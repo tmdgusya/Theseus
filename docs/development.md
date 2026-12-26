@@ -125,7 +125,7 @@ To add one, name it in its group in `texts.rs`, as `name` or, with what is put i
 - Names stay as they are in every language: views, commands, modes, settings, pages of the World.
 - A particle after something put in depends on how that is read aloud in Korean. `josa.rs` chooses it: `josa::eul(name)` is 을 or 를. Word the sentence so that none is needed where you can.
 
-A new language is a table beside `ko.rs`, a line in `Lang`, and in the table how it is told from what people write (`Tells`).
+A new language is a table beside `ko.rs`, a line in `Lang`, in the table how it is told from what people write (`Tells`), and its name in every table.
 
 The random walk of `crates/theseus-tui/src/walk.rs` presses keys in every language, and changes it on the way. It tells when a hint of the footer is pushed out that English has room for, and one walk in which everything written is Korean tells of each word of English that is left on the screen.
 

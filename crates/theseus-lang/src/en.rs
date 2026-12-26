@@ -2937,6 +2937,8 @@ pub const TEXTS: Texts = Texts {
         no_config: "there is no folder for settings on this system",
         not_a_table: |file| format!("{file}: `bridge` is not a table"),
         cannot_edit: |file, why| format!("{file} cannot be read, so it is not changed: {why}"),
+        english: "English",
+        korean: "Korean",
     },
     connect: Connect {
         no_key: "no key",

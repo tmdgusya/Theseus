@@ -57,6 +57,14 @@ impl Lang {
         self.own_name
     }
 
+    /// What it is called in the language `lang`.
+    pub fn name_in(self, lang: Lang) -> &'static str {
+        match self {
+            Lang::En => lang.speech.english,
+            Lang::Ko => lang.speech.korean,
+        }
+    }
+
     /// The language of the user's locale, as POSIX finds it: the first of these that is set.
     pub fn of_locale(var: impl Fn(&str) -> Option<String>) -> Lang {
         let mut set = ["LC_ALL", "LC_MESSAGES", "LANG"]

@@ -57,7 +57,7 @@ impl Speech {
     pub fn set(&mut self, to: Setting) -> Phrase {
         self.set = to;
         let said = match to {
-            Setting::Always(lang) => Phrase::of(|l| l.speech.set_to(&lang.name())),
+            Setting::Always(to) => Phrase::with(|lang| lang.speech.set_to(&to.name_in(lang))),
             Setting::Auto => Phrase::of(|l| l.speech.follows),
         };
         match self.save() {
@@ -88,7 +88,10 @@ impl Speech {
                 Setting::Always(_) => t.because_set,
                 Setting::Auto => t.because_words,
             };
-            let mut out = vec![format!("{} {why}", t.is(&self.spoken.name())), t.how.into()];
+            let mut out = vec![
+                format!("{} {why}", t.is(&self.spoken.name_in(lang))),
+                t.how.into(),
+            ];
             out.extend(self.file.as_ref().map(|f| t.kept_in(&f.display())));
             out.join("\n")
         })

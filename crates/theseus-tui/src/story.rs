@@ -461,7 +461,7 @@ fn this_step(conn: &Connection, task: TaskId, e: &Exec, lang: Lang) -> End {
         Status::Failed if stopped(conn, task).is_some() && aborted(e) => {
             End::of(ENDED, t.step_cut_short, None)
         }
-        Status::Failed | Status::Diverged => End::of(FAILED, t.step_failed, e.cause()),
+        Status::Failed | Status::Diverged => End::of(FAILED, t.step_failed, e.cause(lang)),
         Status::Parked if reader::waits(conn, e.id) => End::of(GOING, t.step_waits, None),
         Status::Parked => End::of(GOING, t.step_paused, None),
         Status::Running if attended(conn, task, e) => End::of(GOING, t.step_at_work, None),

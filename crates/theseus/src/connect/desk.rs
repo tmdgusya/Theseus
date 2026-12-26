@@ -352,7 +352,6 @@ mod tests {
     use theseus_ai::Keyring;
     use theseus_host::ledger::PlankSet;
 
-    use super::super::Trouble;
     use super::*;
 
     /// A desk on `home` alone. Its Radius gateway, which issues its own tokens, is on this machine.

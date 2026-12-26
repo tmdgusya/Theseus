@@ -107,13 +107,20 @@ pub struct Exec {
     pub last_call: Option<i64>,
 }
 
+/// How the work went, as a crew's `report` says it.
+fn status_of(report: &Value, lang: Lang) -> Option<&str> {
+    let status = report["status"].as_str()?;
+    let known = status.parse::<TaskStatus>();
+    Some(known.map_or(status, |s| s.said(lang)))
+}
+
 impl Exec {
     /// The dispatcher's question whether a Task may start.
     pub(crate) fn is_gate(&self) -> bool {
         self.role == "dispatcher"
     }
     /// Why a failed execution failed, in a few words: the error, or the report's summary.
-    pub fn cause(&self) -> Option<String> {
+    pub fn cause(&self, lang: Lang) -> Option<String> {
         let o = self.outcome.as_ref()?;
         if let Some(e) = o.get("error") {
             let name = e["name"].as_str().unwrap_or("error");
@@ -126,7 +133,7 @@ impl Exec {
         r["summary"]
             .as_str()
             .filter(|s| !s.is_empty())
-            .or_else(|| r["status"].as_str())
+            .or_else(|| status_of(r, lang))
             .map(str::to_owned)
     }
 
@@ -134,7 +141,7 @@ impl Exec {
     pub fn summary(&self, lang: Lang) -> Option<String> {
         let o = self.outcome.as_ref()?;
         if let Some(r) = o.pointer("/completion/report") {
-            let status = r["status"].as_str().unwrap_or("?");
+            let status = status_of(r, lang).unwrap_or("?");
             let summary = r["summary"].as_str().unwrap_or("");
             return Some(lang.why.report(&status, &summary));
         }

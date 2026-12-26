@@ -624,7 +624,7 @@ pub const TEXTS: Texts = Texts {
         write: "쓰기",
         leave_it: "그만두기",
         why: "이유",
-        choose: "선택",
+        choose: "고르기",
         read: "읽기",
         go: "이동",
         back: "뒤로",
@@ -1623,8 +1623,8 @@ pub const TEXTS: Texts = Texts {
         and_files: |names, n| format!("{names} 외 파일 {n}개"),
         read: |files| format!("{files} 읽음"),
         looked: "파일을 살펴봄",
-        changed: |files| format!("{files} 변경"),
-        changed_more: |files, n| format!("{files} 외 {n}개 변경"),
+        changed: |files| format!("바꾼 파일: {files}"),
+        changed_more: |files, n| format!("바꾼 파일: {files} 외 {n}개"),
         knowledge: "프로젝트에 대해 아는 것을 찾아봄",
         proposed: "아는 내용을 바꾸자고 제안함",
         noted: |text| format!("기록함: {text}"),
@@ -3313,6 +3313,8 @@ pub const TEXTS: Texts = Texts {
                 josa::eul(file)
             )
         },
+        english: "영어",
+        korean: "한국어",
     },
     connect: Connect {
         no_key: "키 없음",
