@@ -499,7 +499,15 @@ impl<S: Ship> Walker<S> {
             drawn = self.term.draw(|f| self.tui.render(f));
         }
         self.last = drawn.expect("a test terminal draws").buffer.clone();
-        self.seen.extend(shown(&self.last).lines().map(letters));
+        // what stands beside the talk is no part of its rows
+        let mut talk = self.last.clone();
+        if self.tui.place == Place::Panel {
+            let area = talk.area;
+            let beside = area.positions();
+            let beside = beside.filter(|p| p.x >= column(area).right());
+            beside.for_each(|p| talk[p].reset());
+        }
+        self.seen.extend(shown(&talk).lines().map(letters));
     }
 
     fn small(&self) -> bool {

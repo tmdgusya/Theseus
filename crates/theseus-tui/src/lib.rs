@@ -62,6 +62,7 @@ mod session;
 mod sheet;
 mod signals;
 mod stage;
+mod started;
 mod steps;
 mod story;
 mod svg;

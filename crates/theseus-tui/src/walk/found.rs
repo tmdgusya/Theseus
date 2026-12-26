@@ -83,7 +83,7 @@ fn the_footer_names_arrows_only_where_there_is_another_choice() {
     let (crew, opts) = moored(dice, false);
     let talk = crew.l.open_conversation("Talk", "world.md").unwrap();
     let sort = crew.l.order_task(talk, "Sort", "goals/voyage.md", "crew");
-    // its crew is out, and all there is to pick is to stop it
+    // its crew is out, and all there is to pick is its page
     let sort = sort.unwrap();
     let ledger = &crew.state.borrow().ledger.clone();
     crew.l.create_run(&crew.orders(sort, "crew")).unwrap();
@@ -95,7 +95,7 @@ fn the_footer_names_arrows_only_where_there_is_another_choice() {
     assert_eq!(w.tui.choices().len(), 1, "{}", shown(w.frame()));
     let foot = shown(w.frame());
     assert!(
-        foot.contains("Enter do it") && !foot.contains("←→"),
+        foot.contains("Enter open") && !foot.contains("←→"),
         "{foot}"
     );
 }

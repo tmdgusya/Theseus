@@ -1331,6 +1331,9 @@ impl Tui {
                         ("Enter", "answer · it is final"),
                         ("Esc", "leave it"),
                     ]),
+                    Some(Choice::Open(_)) => {
+                        pairs(&[("←→", "choose"), ("Enter", "open"), ("Esc", "leave it")])
+                    }
                     Some(c) if c.reads() || c == Choice::AllHelp => {
                         pairs(&[("←→", "choose"), ("Enter", "read it"), ("Esc", "leave it")])
                     }

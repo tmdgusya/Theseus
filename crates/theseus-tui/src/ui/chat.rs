@@ -959,6 +959,7 @@ impl Tui {
         self.chat.hidden = picked.is_some_and(|row| row < at || below(at, row))
             || card.is_some_and(|c| self.chat.read.unread(&rows, c).is_some());
         over.into_iter().for_each(|task| self.saw_end(task));
+        self.whole_read();
         let first = top - shown as u16;
         if sky > 0 {
             for y in body.y..first {
@@ -1299,7 +1300,7 @@ impl Tui {
                     self.offer(&mut out, o, w, s);
                     // the sovereign's own words, but for the first goal, told just above
                     let first = self.first_goal.as_ref().and_then(|f| f.g.task);
-                    if first != Some(o.task.0) {
+                    if first != Some(o.task.0) && !self.folds(o) {
                         out[from].knot = span("●", s.base);
                     }
                     out.push(bare(s));
@@ -1414,8 +1415,20 @@ impl Tui {
         card(10, 0, &|out| self.ground_card(out, w, s));
     }
 
-    /// A Task Theseus offered: what it is, what it serves, and where it stands.
+    /// A Task Theseus offered: what it is, what it serves, and where it stands. Once it was
+    /// started it is one line.
     fn offer(&self, out: &mut Vec<Said>, o: &Offer, w: usize, s: Sty) {
+        if self.folds(o) {
+            return out.push(self.started(o, w, s));
+        }
+        self.offered(out, o, w, s);
+        // all of it is to be read before it folds
+        if let Some(last) = out.last_mut().filter(|_| self.whole.contains_key(&o.task)) {
+            last.card = Some((0, o.task.0));
+        }
+    }
+
+    fn offered(&self, out: &mut Vec<Said>, o: &Offer, w: usize, s: Sty) {
         if o.status == TaskStatus::Replaced {
             self.block(out, span("◇", s.dim), &o.title, s.dim, w, s);
             let line = match &o.replaced {

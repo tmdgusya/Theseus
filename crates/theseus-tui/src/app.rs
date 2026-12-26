@@ -169,6 +169,8 @@ pub(crate) enum Choice {
     Continue(TaskId),
     /// Work that is under way.
     Stop(TaskId),
+    /// Its page: a card that is one line has nothing else.
+    Open(TaskId),
     /// Have work that ended undone tried again.
     Again(TaskId),
     /// Say something about work that ended undone.
@@ -225,6 +227,7 @@ impl Choice {
             | Choice::Parts(t)
             | Choice::Continue(t)
             | Choice::Stop(t)
+            | Choice::Open(t)
             | Choice::Again(t)
             | Choice::TalkOver(t)
             | Choice::Changes(t)
@@ -279,7 +282,11 @@ impl Choice {
     pub(crate) fn reads(self) -> bool {
         matches!(
             self,
-            Choice::Changes(_) | Choice::ShowParts(_) | Choice::WhyWork(_) | Choice::WhyCard(_)
+            Choice::Open(_)
+                | Choice::Changes(_)
+                | Choice::ShowParts(_)
+                | Choice::WhyWork(_)
+                | Choice::WhyCard(_)
         )
     }
 }
@@ -588,6 +595,8 @@ pub struct Tui {
     /// Something of that is new since the engine was last heard.
     news: bool,
     pub(crate) seen_ends: BTreeSet<TaskId>,
+    /// The cards of yolo that did not fold yet.
+    pub(crate) whole: crate::started::Whole,
 
     /// When the thread began to run from the ship to the box. `None`: it is there.
     pub(crate) opening: Option<(Instant, Duration)>,
@@ -737,6 +746,7 @@ impl Tui {
             place: Place::default(),
             news: false,
             seen_ends: BTreeSet::new(),
+            whole: Default::default(),
             world_root: opts.world,
             bundle,
             world_error: None,
@@ -1358,10 +1368,11 @@ impl Tui {
                     self.chat = ChatScroll::default();
                 }
             }
-            self.snap = snap;
+            let was = std::mem::replace(&mut self.snap, snap);
             if !self.loaded {
                 self.seen_ends = known(&self.snap);
             }
+            self.tell_whole(self.loaded.then_some(&was.talk));
             self.changed = read.changed;
             self.read_on();
             if let Some(group) = tail {
@@ -1937,8 +1948,13 @@ impl Tui {
             for o in here {
                 if offers.contains(&o.task) && back != Some(o) {
                     start(&mut out, o);
-                } else if o.status == TaskStatus::Active && !parts.contains_key(&o.task) {
-                    out.extend(self.under_way(o.task));
+                } else if o.status == TaskStatus::Active {
+                    match self.folds(o) {
+                        true => out.push(Choice::Open(o.task)),
+                        // its parts have a card of their own
+                        false if parts.contains_key(&o.task) => {}
+                        false => out.extend(self.under_way(o.task)),
+                    }
                 }
             }
             for a in acts {
@@ -2087,7 +2103,7 @@ impl Tui {
             Choice::Change(p, pick) => return self.pick_change(p, pick),
             Choice::Rule(shown, pick) => return self.pick_rule(shown, pick),
             Choice::Changes(t) => return self.show(&format!("/changes {t}")),
-            Choice::ShowParts(t) => return self.open_from_the_talk(t),
+            Choice::ShowParts(t) | Choice::Open(t) => return self.open_from_the_talk(t),
             Choice::WhyWork(t) => return self.show(&format!("/why {t}")),
             Choice::WhyCard(o) => return self.show(&format!("/why {o}")),
             Choice::AllHelp => return self.hear(Ok(self.all_help())),

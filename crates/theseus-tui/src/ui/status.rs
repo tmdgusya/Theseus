@@ -3,8 +3,12 @@
 //! there, and nothing here takes a key: it is read only, and what can be done about it is done in
 //! the talk or on Work.
 
+use theseus_ledger::TaskStatus;
+
+use super::chat::Said;
 use super::*;
 use crate::sea::Standing;
+use crate::talk::Offer;
 use crate::underway::{Ask, Group, How, Over, Work};
 
 /// The room between the talk and the panel, the panel, and what is left free at the edge.
@@ -36,6 +40,14 @@ mod say {
     pub const PARTLY: &str = "done in part";
     pub const BLOCKED: &str = "blocked";
     pub const STOPPED: &str = "stopped";
+
+    pub const WORKING: &str = "working";
+    pub const ASKS: &str = "asks below";
+    pub const RESULT: &str = "its result is below";
+
+    pub fn does(who: &str) -> String {
+        format!("{who} does it")
+    }
 
     pub fn quiet(long: &str) -> String {
         format!("quiet {long}")
@@ -262,6 +274,44 @@ impl Tui {
             .filter(|f| self.mark(*f).is_some())
             .count()
             > 0
+    }
+
+    /// The card of work that was started: its sign on Work, its title, and how it stands. What it
+    /// came to is told where it ended.
+    pub(super) fn started(&self, o: &Offer, w: usize, s: Sty) -> Said {
+        let stopped = self.snap.stopped(o.task);
+        let (sign, how) = match o.status {
+            TaskStatus::Active => match self.stands(o.task) {
+                Standing::Asks => ("▒", say::ASKS.to_owned()),
+                Standing::Works => {
+                    let who = self.away(o.task).map(say::does);
+                    ("█", who.unwrap_or_else(|| say::WORKING.into()))
+                }
+                Standing::Stopping => ("█", say::STOPPING.into()),
+                _ if self.queued(o.task) => ("▒", say::IN_LINE.into()),
+                _ => ("▒", say::SETS_OUT.into()),
+            },
+            TaskStatus::Failed | TaskStatus::Blocked if stopped => ("░", say::STOPPED.into()),
+            TaskStatus::Failed => ("✗", say::RESULT.into()),
+            TaskStatus::Blocked | TaskStatus::Partial => ("▒", say::RESULT.into()),
+            _ => ("░", say::RESULT.into()),
+        };
+        let how = format!(" · {how}");
+        let title = fit_title(&md::flat(&o.title), w.saturating_sub(width(&how)));
+        let picked = self.chat.pick == Some(Choice::Open(o.task));
+        let (st, rest) = match (picked, o.status) {
+            (true, _) => (self.cursor(s), self.cursor(s)),
+            (_, TaskStatus::Active) => (s.base, s.dim),
+            _ => (s.dim, s.dim),
+        };
+        let knot = if o.status == TaskStatus::Active {
+            s.base
+        } else {
+            s.dim
+        };
+        let mut row = Said::new(span(sign, knot), vec![span(title, st), span(how, rest)]);
+        row.picked = picked;
+        row
     }
 
     /// What presses most: the oldest question, else the newest failure and then the newest end
