@@ -27,6 +27,8 @@ use crate::app::{Choice, DeckKey, LogKey, Prompt, Tui, View};
 use crate::attach::spaced;
 use crate::is_command;
 use crate::model::Item;
+use crate::ui::chat::{Spot, column};
+use crate::ui::status::Place;
 use crate::ui::width;
 
 #[cfg(test)]
@@ -318,7 +320,7 @@ pub fn plan(dice: &mut Dice, n: usize, lines: &[&str]) -> Vec<Step> {
         KeyCode::End,
     ];
     // where the layout changes, and what people have
-    const SIZES: [(u16, u16); 16] = [
+    const SIZES: [(u16, u16); 19] = [
         (80, 24),
         (80, 24),
         (120, 40),
@@ -334,6 +336,9 @@ pub fn plan(dice: &mut Dice, n: usize, lines: &[&str]) -> Vec<Step> {
         (100, 12),
         (41, 60),
         (300, 100),
+        (155, 30),
+        (156, 24),
+        (170, 40),
         (1, 1),
     ];
     let mut out = Vec::new();
@@ -537,6 +542,8 @@ struct Before {
     /// ↑ chooses in the first goal, so it brings nothing back.
     chooses: bool,
     cursors: Vec<(&'static str, String)>,
+    /// What whoever scrolled up in the talk has on top.
+    reads: Option<Spot>,
     /// The rows of the card in the talk whose words Enter would take.
     takes: Vec<String>,
 }
@@ -598,7 +605,15 @@ impl<S: Ship> Walker<S> {
             drawn = self.term.draw(|f| self.tui.render(f));
         }
         self.last = drawn.expect("a test terminal draws").buffer.clone();
-        self.seen.extend(shown(&self.last).lines().map(letters));
+        // what stands beside the talk is no part of its rows
+        let mut talk = self.last.clone();
+        if self.tui.place == Place::Panel {
+            let area = talk.area;
+            let beside = area.positions();
+            let beside = beside.filter(|p| p.x >= column(area).right());
+            beside.for_each(|p| talk[p].reset());
+        }
+        self.seen.extend(shown(&talk).lines().map(letters));
     }
 
     fn small(&self) -> bool {
@@ -682,6 +697,7 @@ impl<S: Ship> Walker<S> {
             means: matches!(tui.chat.pick, Some(Choice::Verdict(_, false))),
             chooses: !tui.goal_choices().is_empty(),
             cursors: self.cursors(),
+            reads: self.reads(),
             takes: {
                 let on_screen = |line: &Line| {
                     let mut row = Buffer::empty(Rect::new(0, 0, 400, 1));
@@ -697,6 +713,14 @@ impl<S: Ship> Walker<S> {
                 rows.iter().map(on_screen).collect()
             },
         }
+    }
+
+    /// What stands on top of the talk for whoever scrolled up in it.
+    fn reads(&self) -> Option<Spot> {
+        let chat = &self.tui.chat;
+        let up = self.tui.view == View::Chat && chat.top.is_some();
+        let above = chat.spots.iter().rfind(|(_, row)| *row <= chat.at);
+        above.filter(|_| up).map(|(spot, _)| *spot)
     }
 
     /// Everything the sovereign typed that did not go out yet, and where it is.
@@ -868,10 +892,19 @@ impl<S: Ship> Walker<S> {
         Ok(())
     }
 
-    /// News never moves a cursor onto something else.
+    /// News never moves a cursor onto something else, nor the talk away from what is read there.
     fn steady(&self, step: &Step, before: &Before) -> Check {
         if !matches!(step, Step::Ship(_)) || before.models != self.tui.connect.is_open() {
             return Ok(());
+        }
+        let chat = &self.tui.chat;
+        let there = |spot: &Spot| chat.spots.iter().any(|(s, _)| s == spot);
+        let end = chat.at + chat.height >= chat.rows;
+        if let (Some(was), Some(now)) = (before.reads.filter(there), self.reads())
+            && was != now
+            && !end
+        {
+            return fault("news moved the talk", format!("from {was:?} to {now:?}"));
         }
         let now = self.cursors();
         for (list, was) in &before.cursors {
@@ -928,6 +961,7 @@ impl<S: Ship> Walker<S> {
         self.speaks_one_language()?;
         self.hints_in_sight()?;
         self.body()?;
+        self.told_once()?;
         self.pick_in_sight()?;
         self.drafts_lead_back()?;
         self.counts()
@@ -1208,6 +1242,73 @@ impl<S: Ship> Walker<S> {
         let ink = rows[top + 1..foot].iter().any(|r| !letters(r).is_empty());
         if !ink {
             return fault("a view shows nothing", format!("{:?}", self.tui.view));
+        }
+        Ok(())
+    }
+
+    /// What is under way is told in one place: beside the talk, in the line above the box, or in
+    /// the header. The line has a row of its own and lies over nothing.
+    fn told_once(&self) -> Check {
+        let (tui, buf) = (&self.tui, self.frame());
+        let wide = tui.connect.is_open()
+            || tui.at_home()
+            || tui.cast_off.is_some()
+            || tui.first_goal.as_ref().is_some_and(|f| f.globe.is_some());
+        if wide {
+            return Ok(());
+        }
+        let area = buf.area;
+        let col = column(area);
+        let row = |y: u16, from: u16, to: u16| -> String {
+            let row = (from..to).map(|x| bare(buf[(x, y)].symbol()));
+            row.collect::<String>().trim_end().to_owned()
+        };
+        let head = row(area.y, area.x, area.right());
+        let t = &tui.lang.view;
+        let state = [t.working(&tui.working()), t.wants_you(tui.needs_you())];
+        let state = state.iter().any(|s| letters(&head).ends_with(&letters(s)));
+        let mut beside = (area.y + 1..area.bottom()).map(|y| row(y, col.right(), area.right()));
+        // a narrow window has no margin to spare
+        let beside = area.width >= 60 && beside.any(|r| !r.is_empty());
+        let at = format!("{:?}\n{head}", tui.place);
+        let twice = match tui.place {
+            Place::Panel => state || area.width < 156,
+            Place::Line => state || beside,
+            Place::Header => beside,
+        };
+        if twice {
+            return fault("what is under way is told twice", at);
+        }
+        if tui.place != Place::Line {
+            let told = tui.needs_you() == 0 || beside || state;
+            return match told {
+                true => Ok(()),
+                false => fault("nothing tells what waits", at),
+            };
+        }
+        let corner = |y: &u16| buf[(col.right() - 1, *y)].symbol() == "┓";
+        let Some(top) = (area.y..area.bottom()).rev().find(corner) else {
+            return Ok(());
+        };
+        if !tui.commands().is_empty() {
+            return Ok(()); // the list of commands lies over both
+        }
+        // the question before yolo stands between the line and the box
+        let boxed = area.bottom() - 1 - top;
+        let top = top - tui.before_yolo_height(area, boxed);
+        let signs = ["⚑", "✗", "█", "▒", "░"];
+        let line = row(top - 1, col.x, col.right());
+        if !signs.iter().any(|s| line.starts_with(s)) {
+            return fault("the line is not there", format!("{line:?}"));
+        }
+        let above = row(top - 2, col.x, col.right());
+        let whole =
+            above == "│" || above.contains("↓ ") && letters(&above).ends_with(&letters(t.latest));
+        if tui.view == View::Chat && tui.goal_choices().is_empty() && !whole {
+            return fault(
+                "the line lies over the talk",
+                format!("{above:?}\n{line:?}"),
+            );
         }
         Ok(())
     }

@@ -50,6 +50,8 @@ pub(crate) struct Sea {
     dreaming: bool,
     /// Why work has no crew, where the engine knows.
     refused: BTreeMap<TaskId, Phrase>,
+    /// Work that goes on as soon as there is a place for it.
+    queued: BTreeSet<TaskId>,
 }
 
 /// How a Task that was started and has not ended stands.
@@ -113,6 +115,7 @@ impl Tui {
     pub(crate) fn look_out(&mut self) -> bool {
         let mut sea = self.locks.clone();
         sea.refused = self.bridge.refused();
+        sea.queued = self.bridge.queued();
         sea.dreaming &= self.bridge.dreaming().unwrap_or(true);
         if let Some(DeckKey::Proposal(p)) = self.deck
             && sea.changes.contains(&p) != self.writing(p)
@@ -238,6 +241,29 @@ impl Tui {
     /// Why the engine has no crew for `task`, where it knows.
     pub(crate) fn engine_says(&self, task: TaskId) -> Option<&str> {
         self.sea.refused.get(&task).map(|why| why.is(self.lang))
+    }
+
+    /// `task` goes on as soon as there is a place for it.
+    pub(crate) fn queued(&self, task: TaskId) -> bool {
+        self.sea.queued.contains(&task)
+    }
+
+    /// What goes on beside all work, each with when it began and when it last did something: the
+    /// scripts of their own, and the dreams.
+    pub(crate) fn beside_work(&self) -> Vec<(&'static str, Option<i64>, Option<i64>)> {
+        let running = || self.snap.execs.iter().filter(|e| working(e));
+        let scripts = running().filter(|e| self.sea.scripts.contains(&e.id));
+        let scripts = scripts.map(|e| {
+            (
+                self.lang.work.own_script,
+                e.started,
+                e.last_call.max(e.started),
+            )
+        });
+        let dream = running().find(|e| e.origin != Origin::Waking);
+        let dream = dream.filter(|_| self.sea.dreaming);
+        let dream = dream.map(|e| (self.lang.panel.dream, e.started, e.last_call.max(e.started)));
+        scripts.chain(dream).collect()
     }
 
     /// Work that was cut off and that the conversation on screen does not show by itself.

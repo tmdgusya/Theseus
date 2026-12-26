@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use theseus_lang::{Lang, Phrase, Setting};
 
-use crate::config::{self, Config, LANGUAGES, Unedited, typed};
+use crate::config::{self, Config, LANGUAGES, Unedited};
 use crate::words::Wrong;
 
 #[derive(Default)]
@@ -103,17 +103,7 @@ fn unread(file: &Path, why: &dyn std::fmt::Display) -> Phrase {
 }
 
 fn configured(file: &Path) -> Result<Setting, String> {
-    #[derive(Deserialize)]
-    struct File {
-        bridge: Option<Bridge>,
-    }
-    // what else stands there is read where it is used
-    #[derive(Deserialize)]
-    struct Bridge {
-        language: Option<Named>,
-    }
-    let (file, _) = Config::alone(file).parse("bridge", typed::<File>)?;
-    let named = file.bridge.and_then(|bridge| bridge.language);
+    let named = Config::alone(file).bridge()?.language;
     Ok(named.map_or(Setting::Auto, |Named(set)| set))
 }
 

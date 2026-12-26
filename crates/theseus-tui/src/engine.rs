@@ -75,6 +75,7 @@ pub(crate) struct Round {
     roster: Option<Arc<Roster>>,
     genesis: Option<Genesis>,
     refused: BTreeMap<TaskId, Phrase>,
+    queued: BTreeSet<TaskId>,
     dreaming: Option<bool>,
     fonts: Option<Fonts>,
     language: Option<Setting>,
@@ -106,6 +107,7 @@ impl Round {
             news: b.news(),
             genesis: b.genesis(),
             refused: b.refused(),
+            queued: b.queued(),
             dreaming: b.dreaming(),
             fonts: b.fonts(),
             language: b.language(),
@@ -143,6 +145,7 @@ impl Aside {
         let last = Round {
             genesis: bridge.genesis(),
             refused: bridge.refused(),
+            queued: bridge.queued(),
             dreaming: bridge.dreaming(),
             fonts: bridge.fonts(),
             language: bridge.language(),
@@ -288,6 +291,10 @@ impl Engine {
         self.seen().map_or_else(|a| a.live.mode(), |b| b.mode())
     }
 
+    pub fn panel(&self) -> bool {
+        self.seen().map_or_else(|a| a.live.panel(), |b| b.panel())
+    }
+
     pub fn shield(&self) -> bool {
         self.seen().map_or_else(|a| a.live.shield(), |b| b.shield())
     }
@@ -323,6 +330,11 @@ impl Engine {
     pub fn refused(&self) -> BTreeMap<TaskId, Phrase> {
         self.seen()
             .map_or_else(|a| a.last.refused.clone(), |b| b.refused())
+    }
+
+    pub fn queued(&self) -> BTreeSet<TaskId> {
+        self.seen()
+            .map_or_else(|a| a.last.queued.clone(), |b| b.queued())
     }
 
     pub fn dreaming(&self) -> Option<bool> {

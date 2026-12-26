@@ -15,10 +15,10 @@ use theseus_genesis::{Event, Genesis, STARTER, Store};
 use theseus_lang::{Lang, Phrase, Setting};
 use theseus_ledger::{
     ActOption, Attempt, Brief, Budgets, CallKey, Cap, Decider, EntryId, EntryKind, ExecutionId,
-    Grade, Hold, Inscription, Ledger, MessageId, Mode, NewChange, NewExecution, NewLogEntry,
-    NewProposal, NewRun, NewSpend, NewTask, OfferId, Orders, Origin, PetitionId, PlankSet,
-    ProposalAuthor, ProposalId, Ref, RunId, Spender, Status, TaskId, TaskStatus, Tells, Tokens,
-    VERDICTS, Verdict, Word,
+    Grade, Hold, Inscription, Ledger, MessageId, Mode, ModeChangeId, NewChange, NewExecution,
+    NewLogEntry, NewModeChange, NewProposal, NewRun, NewSpend, NewTask, OfferId, Orders, Origin,
+    PetitionId, PlankSet, ProposalAuthor, ProposalId, Ref, RunId, Spender, Status, TaskId,
+    TaskStatus, Tells, Tokens, VERDICTS, Verdict, Word,
 };
 
 use super::{Call, Dice, Ship, Step, Walker, of_both, press, seeds, steps, told};
@@ -28,6 +28,9 @@ use crate::{
     Alias, Bridge, Command, Eyes, Fonts, Heard, Hidden, Job, Model, Provider, Question, Reply,
     Roster, Speaking, TuiOptions, WithPictures, roster::Blocked,
 };
+
+/// The bridge that answers, as the ledger names it.
+const BRIDGE: &str = "this bridge";
 
 /// What people type that leads somewhere, and what looks as if it did.
 const LINES: [&str; 48] = [
@@ -101,6 +104,7 @@ pub(super) struct State {
     no_crew: BTreeMap<TaskId, Phrase>,
     genesis: bool,
     language: Setting,
+    no_panel: bool,
 }
 
 /// The buttons that have work done once more.
@@ -295,8 +299,12 @@ impl Bridge for Engine {
     fn choose(&mut self, offer: OfferId, option: Option<usize>) -> Reply {
         let l = self.ledger()?;
         let card = l.act_offer(offer).map_err(fail)?;
-        let word = match option {
-            Some(n) => card.options[n].button.clone(),
+        let word = match option.map(|n| &card.options[n]) {
+            Some(o) => {
+                // two buttons with one word on them say what they do
+                let same = card.options.iter().filter(|x| x.button == o.button);
+                [&o.button, &o.says][usize::from(same.count() > 1)].clone()
+            }
             None => Phrase::of(|l| l.card.not_now),
         };
         self.decided(format!("{offer} {option:?}"), &[word]);
@@ -495,6 +503,10 @@ impl Bridge for Engine {
         self.0.borrow().dreaming
     }
 
+    fn panel(&self) -> bool {
+        !self.0.borrow().no_panel
+    }
+
     fn at_sea(&self) -> usize {
         self.0.borrow().at_sea
     }
@@ -629,6 +641,8 @@ pub(super) struct Crew {
     pub l: Ledger,
     pub world: PathBuf,
     holds: BTreeMap<TaskId, Hold>,
+    /// The standing order of yolo.
+    order: ModeChangeId,
     seq: u32,
     _dir: TempDir,
 }
@@ -727,7 +741,9 @@ impl Crew {
         let waits = self.l.waiting_message(talk).ok()??;
         let run = self.orders(talk, "theseus");
         let run = self.l.create_reply(waits.id, &run, &Attempt::default());
-        Some((waits.id, run.ok()?))
+        let run = run.ok()?;
+        let _ = self.l.record_answerer(run, Some(BRIDGE));
+        Some((waits.id, run))
     }
 
     pub fn said(&self, run: RunId, text: &str) {
@@ -830,6 +846,13 @@ impl Crew {
                 };
                 self.l.append_session(run, &[(EntryKind::End, stop)]).ok()?;
                 self.state.borrow_mut().speaking = None;
+                // yolo starts what the answer offered
+                if dice.one_in(3) {
+                    let covered = self.l.covered_offers(self.order).ok()?;
+                    for task in covered {
+                        let _ = self.l.start_by_order(task, self.order);
+                    }
+                }
             }
         }
         Some(())
@@ -1087,7 +1110,7 @@ impl Crew {
     /// What the engine says by itself.
     fn engine(&mut self, dice: &mut Dice) {
         let mut state = self.state.borrow_mut();
-        match dice.below(13) {
+        match dice.below(14) {
             0 | 1 => {
                 state.speaking = Some(Speaking {
                     text: dice.text(),
@@ -1134,6 +1157,7 @@ impl Crew {
                 }
             }
             10 => state.refuses = dice.one_in(3),
+            12 => state.no_panel = dice.one_in(2),
             11 => state.dreaming = *dice.pick(&[None, Some(true), Some(false)]),
             _ => {
                 let Some(job) = state.job else { return };
@@ -1318,8 +1342,17 @@ pub(super) fn moored(dice: &mut Dice, blank: bool) -> (Crew, TuiOptions) {
     opts.motion = false;
     // it looks when it is told to
     opts.poll = std::time::Duration::from_secs(3600);
+    let yolo = NewModeChange {
+        session: None,
+        was: None,
+        mode: Mode::Yolo,
+        how: "Shift+Tab".into(),
+        at: "2026-12-25T10:30:00.000Z".into(),
+    };
+    let order = l.record_mode_in(Some(BRIDGE), &yolo);
     let crew = Crew {
         state,
+        order: order.expect("a standing order"),
         l,
         world,
         holds: BTreeMap::new(),

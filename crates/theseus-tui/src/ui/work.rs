@@ -316,7 +316,7 @@ impl Tui {
     }
 
     /// The nearest goal that `serves` leads to; the purpose of the whole project is none.
-    fn goal_above(&self, serves: &str) -> Option<String> {
+    pub(crate) fn goal_above(&self, serves: &str) -> Option<String> {
         let goal = |id: &str| (self.bundle.read(id)).is_some_and(|c| c.is_type("Goal"));
         if goal(serves) {
             return Some(serves.to_owned());

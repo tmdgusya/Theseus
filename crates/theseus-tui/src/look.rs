@@ -4,7 +4,7 @@
 //!
 //! [`Tui`]: crate::Tui
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -12,15 +12,13 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant, SystemTime};
 
 use theseus_canon::{Bundle, Head, History};
-use theseus_lang::Phrase;
-use theseus_ledger::TaskId;
 
 use crate::app::Fresh;
 use crate::changed::Changed;
 use crate::reader::{Health, Reader, Snapshot};
 use crate::rules::Weighed;
 use crate::sea::Sea;
-use crate::session;
+use crate::session::{self, Doing};
 use crate::woke::{Woke, worker};
 
 /// How often to ask whether there is something new. Asking costs next to nothing.
@@ -42,6 +40,9 @@ pub(crate) struct Look {
     pub wrote: bool,
     /// The ledger, when it changed, and what is new in it.
     pub ledger: Option<Read>,
+    /// What each piece of work is at, when that changed. A call that begins may change nothing
+    /// else here: [`Snapshot`] knows of calls by the second, and of their number.
+    pub doing: Option<Doing>,
     /// How the rules stand, when the World or the ledger changed.
     pub rules: Option<Weighed>,
     pub sea: Sea,
@@ -57,7 +58,6 @@ pub(crate) struct Read {
     pub snap: Arc<Snapshot>,
     pub fresh: Vec<Fresh>,
     pub changed: Changed,
-    pub doing: BTreeMap<TaskId, (Phrase, i64)>,
 }
 
 /// Looks, and remembers what it saw.
@@ -70,6 +70,7 @@ pub(crate) struct Eyes {
     reader: Reader,
     snap: Arc<Snapshot>,
     changed: Changed,
+    doing: Doing,
 }
 
 impl Eyes {
@@ -83,6 +84,7 @@ impl Eyes {
             reader: Reader::new(ledger),
             snap: Arc::default(),
             changed: Changed::default(),
+            doing: Doing::new(),
         }
     }
 
@@ -103,6 +105,7 @@ impl Eyes {
         let wrote = polled.is_some();
         let weigh = world.is_some() || wrote;
         let ledger = self.read(polled);
+        let doing = wrote.then(|| self.goes_on()).flatten();
         let rules = (self.reader.conn().filter(|_| weigh))
             .and_then(|conn| Weighed::read(conn, &self.bundle));
         let path = self.reader.path();
@@ -111,6 +114,7 @@ impl Eyes {
             health: self.reader.health.clone(),
             wrote,
             ledger,
+            doing,
             rules,
             sea: Sea::look(path, &self.snap),
             head: self.history.head(),
@@ -123,16 +127,23 @@ impl Eyes {
         let snap = polled.filter(|snap| *snap != *self.snap)?;
         let fresh = arrivals(&self.snap, &snap);
         self.snap = Arc::new(snap);
-        let mut doing = BTreeMap::new();
         if let Some(conn) = self.reader.conn() {
             self.changed.read(conn, &self.snap.talk);
-            doing = session::doing(conn, &self.snap);
         }
         Some(Read {
             snap: self.snap.clone(),
             fresh,
             changed: self.changed.clone(),
-            doing,
+        })
+    }
+
+    /// What each piece of work is at, if that is something else than when it was last looked at.
+    fn goes_on(&mut self) -> Option<Doing> {
+        let conn = self.reader.conn();
+        let doing = conn.map_or_else(Doing::new, |conn| session::doing(conn, &self.snap));
+        (doing != self.doing).then(|| {
+            self.doing.clone_from(&doing);
+            doing
         })
     }
 }

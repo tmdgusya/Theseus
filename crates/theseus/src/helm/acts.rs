@@ -109,6 +109,9 @@ impl Context {
             Said::Autonomy(Some(mode)) if self.orders.autonomy.mode() == *mode => {
                 Some(Phrase::of(|l| l.crews.so_already))
             }
+            Said::Panel(Some(shown)) if self.orders.panel.is_shown() == *shown => {
+                Some(Phrase::of(|l| l.crews.so_already))
+            }
             // one that is on and cannot be had is worth another try
             Said::Shield(Some(on)) => {
                 let shield = Shield::ours();

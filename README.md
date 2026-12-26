@@ -35,7 +35,7 @@ Somebody has a box of their grandmother's recipe cards. They open `theseus` in t
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/images/work-light.png">
-  <img src="docs/images/work-dark.png" alt="Under the agreed card, the work is under way, one step done, with a way to stop it.">
+  <img src="docs/images/work-dark.png" alt="Under the agreed card, the work is one line that says it is working. A line above the box says what it is doing now, and for how long.">
 </picture>
 
 <picture>

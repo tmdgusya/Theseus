@@ -1292,6 +1292,13 @@ pub const TEXTS: Texts = Texts {
                           안에서 돌아요.",
         shield_show_says: "크루가 제 파일을 건드리지 못하게 막고 있는지, 무엇이 열려 있는지 \
                            보여 드려요",
+        panel_hide_button: "패널 숨기기",
+        panel_hide_says: "대화 옆에서 진행 중인 일을 보여 주는 패널을 숨겨요",
+        panel_hide_note: "대신 입력창 위에 한 줄로 줄여 보여 드려요. Theseus를 닫으실 때까지 \
+                          이대로예요.",
+        panel_show_button: "패널 보기",
+        panel_show_says: "창이 충분히 넓으면 진행 중인 일을 다시 대화 옆에 보여 드려요",
+        panel_show_note: "Theseus를 닫으실 때까지 이대로예요.",
     },
     talk: Talk {
         picture_waits: |blind| {
@@ -2204,6 +2211,9 @@ pub const TEXTS: Texts = Texts {
         shield: "크루가 제 파일을 건드리지 못하게 막고 있는지 보기",
         shield_on: "크루의 명령이 제 기록과 설정, 로그인 정보를 건드리지 못하게 막기",
         shield_off: "크루의 명령을 더 막지 않기",
+        panel: "진행 중인 일이 대화 옆에 나오는지 보기",
+        panel_off: "패널 숨기기. 입력창 위에 한 줄로 줄여 보여 줘요",
+        panel_on: "창이 충분히 넓으면 패널 다시 보기",
     },
     app: App {
         theme: |name| format!("테마 {name} · Ctrl+T를 누르면 다음 테마"),
@@ -3855,5 +3865,39 @@ pub const TEXTS: Texts = Texts {
         told_some: |up, of| format!("명령 {of}개 중 {up}개를 보호막 안에서 실행"),
         told_off: |told, n| format!("{told}, {n}개는 꺼진 상태로 실행"),
         told_without: |told, n, why| format!("{told}, {n}개는 켰지만 보호막 없이 실행: {why}"),
+    },
+    panel: Panel {
+        shown: "창 너비가 156칸 이상이면 진행 중인 일을 대화 옆에 보여 드려요. 더 좁으면 입력창 \
+                위에 한 줄로 줄여 보여 드려요.",
+        hidden: "패널을 숨겼어요. 작업이 진행되는 동안 입력창 위에 한 줄로 줄여 보여 드려요. \
+                 /panel on으로 다시 볼 수 있어요.",
+        is_shown: "보이는",
+        is_hidden: "숨긴",
+        what: |now| {
+            format!(
+                "패널은 지금 {now} 상태예요. 확인할 일, 진행 중인 작업, 최근에 끝난 \
+                       작업을 대화 옆에 보여 드리는 자리예요. 창 너비가 156칸은 되어야 하고, 더 \
+                       좁거나 숨겨 두셨을 때는 입력창 위에 한 줄로 줄여 보여 드려요."
+            )
+        },
+        hides: "/panel off로 숨기면 Theseus를 닫으실 때까지 숨겨져 있어요.",
+        shows: "/panel on으로 켜면 Theseus를 닫으실 때까지 보여요.",
+        never: "항상 패널 없이 시작하려면 ~/.config/theseus/config.toml의 `[bridge]` 아래에 \
+                `panel = false`를 적어 주세요.",
+        heading: |n| format!("확인할 일 {n}개"),
+        answer: "답하기",
+        read: "읽기",
+        change: "World 변경",
+        other: "그 밖의 작업",
+        thinking: "생각하는 중",
+        its_turn: "순서를 기다리는 중",
+        asks: "아래에서 질문이 기다려요",
+        result: "결과는 아래에 있어요",
+        dream: "끝난 작업 돌아보기",
+        moment: "1분 미만",
+        quiet: |long| format!("{long}째 조용함"),
+        more: |n| format!("{n}개 더"),
+        failed: |n| format!("{n}개 실패"),
+        waits: |n| format!("{n}개 대기 중"),
     },
 };

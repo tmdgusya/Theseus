@@ -50,7 +50,7 @@ impl Tui {
     }
 
     /// What the box calls the change it is about.
-    pub(super) fn change_name(&self, id: ProposalId) -> String {
+    pub(crate) fn change_name(&self, id: ProposalId) -> String {
         self.proposal(id)
             .map_or_else(|| id.to_string(), |p| self.proposal_title(p))
     }

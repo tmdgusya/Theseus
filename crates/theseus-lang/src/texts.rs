@@ -1059,6 +1059,12 @@ texts! {
         shield_off_says,
         shield_off_note,
         shield_show_says,
+        panel_hide_button,
+        panel_hide_says,
+        panel_hide_note,
+        panel_show_button,
+        panel_show_says,
+        panel_show_note,
     }
 
     /// What is said around an answer.
@@ -1739,6 +1745,9 @@ texts! {
         shield,
         shield_on,
         shield_off,
+        panel,
+        panel_off,
+        panel_on,
     }
 
     /// Notices about keys, quitting and what cannot be shown.
@@ -2661,5 +2670,32 @@ texts! {
         told_some(up: usize, of: usize),
         told_off(told, n: usize),
         told_without(told, n: usize, why),
+    }
+
+    /// What is under way, beside the talk or in the line above the box. The panel has 30 columns.
+    panel: Panel {
+        shown,
+        hidden,
+        is_shown,
+        is_hidden,
+        what(now),
+        hides,
+        shows,
+        never,
+        heading(n),
+        answer,
+        read,
+        change,
+        other,
+        thinking,
+        its_turn,
+        asks,
+        result,
+        dream,
+        moment,
+        quiet(long),
+        more(n),
+        failed(n),
+        waits(n),
     }
 }

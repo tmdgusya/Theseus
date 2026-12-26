@@ -52,7 +52,7 @@ impl Tui {
     }
 
     /// How many rows it takes above a box of `bh` rows; none while nothing is asked.
-    pub(super) fn before_yolo_height(&self, area: Rect, bh: u16) -> u16 {
+    pub(crate) fn before_yolo_height(&self, area: Rect, bh: u16) -> u16 {
         let Some(a) = &self.before_yolo.asking else {
             return 0;
         };

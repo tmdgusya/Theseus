@@ -16,7 +16,7 @@ use serde::Deserialize;
 use theseus_host::ledger::{self, Autonomy, Ledger, Mode, ModeChangeId, NewModeChange, TaskId};
 use theseus_lang::{Phrase, Texts};
 
-use crate::config::{Config, MODES, typed};
+use crate::config::{Config, MODES};
 use crate::lock;
 use crate::words::Wrong;
 
@@ -226,19 +226,10 @@ fn means(l: &Texts, mode: Mode) -> &'static str {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Bridge {
-    autonomy: Option<Named>,
-    /// Read where it is used ([`crate::speech`]); here it only has to be a name that is known.
-    #[serde(rename = "language")]
-    _language: Option<crate::speech::Named>,
-}
-
 /// A mode by its name.
 #[derive(Deserialize)]
 #[serde(try_from = "String")]
-struct Named(Mode);
+pub struct Named(Mode);
 
 impl TryFrom<String> for Named {
     type Error = String;
@@ -249,15 +240,9 @@ impl TryFrom<String> for Named {
     }
 }
 
-/// `[bridge] autonomy` of the configuration file at `path`, which need not exist. Its other tables
-/// are other readers'.
+/// `[bridge] autonomy` of the configuration file at `path`, which need not exist.
 fn configured(path: &Path) -> Result<Option<Mode>, String> {
-    #[derive(Deserialize)]
-    struct File {
-        bridge: Option<Bridge>,
-    }
-    let (file, _) = Config::alone(path).parse("bridge", typed::<File>)?;
-    let named = file.bridge.and_then(|bridge| bridge.autonomy);
+    let named = Config::alone(path).bridge()?.autonomy;
     Ok(named.map(|Named(mode)| mode))
 }
 

@@ -325,7 +325,8 @@ def session(stage, look, args):
         stage.picture(f"{name}-{look}", rest)
 
     begin(stage, GOAL, ANSWERS, shot=shot)
-    stage.see("1 step done")
+    stage.see("· working")
+    stage.see("Waiting a moment")
     shot("work")
     stage.key("F2", "Enter")
     stage.see("Esc back")

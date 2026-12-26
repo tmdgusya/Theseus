@@ -21,6 +21,7 @@ pub(crate) mod read;
 mod rules;
 mod session;
 mod sheet;
+pub(crate) mod status;
 mod work;
 
 use std::collections::BTreeSet;
@@ -43,6 +44,7 @@ use crate::reader::{self, Cite, Exec, Health, Signer, Task, Watch};
 use crate::record;
 use crate::when;
 use crate::why::{self, Mark};
+use status::Place;
 
 /// How it looks, and in which language it speaks.
 #[derive(Clone, Copy)]
@@ -425,11 +427,27 @@ fn why_rows(lines: &[why::Line], lead: &str, max: usize, s: Sty) -> Vec<Line<'st
 
 impl Tui {
     pub fn render(&mut self, f: &mut Frame) {
+        if self.lay_out(f) {
+            // what the line told of was seen in this very frame: it leaves its row to the talk now,
+            // and not with the next key
+            f.buffer_mut().reset();
+            self.lay_out(f);
+        }
+    }
+
+    /// Lays out one frame. Whether what is under way has to be told in another place now.
+    fn lay_out(&mut self, f: &mut Frame) -> bool {
         // before the frame counts as drawn: what is new since the last one is in no row of it
-        if !self.only_glides() {
+        let glides = self.only_glides();
+        if !glides {
             self.chat.kept = None;
+            // so far it may have some: the frame is of this beat
+            self.oars_shown.set(true);
         }
         self.drawn();
+        if !glides {
+            self.oars_shown.set(false);
+        }
         self.shown.borrow_mut().clear();
         let area = f.area();
         let ink = self.ink();
@@ -453,7 +471,9 @@ impl Tui {
                 fit(self.lang.view.too_small, usize::from(area.width)),
                 s.dim,
             );
-            return;
+            self.place = Place::Header;
+            self.beats();
+            return false;
         }
         // what is above the footer, and one row for it: a long notice pushes the rest up
         let whole = area;
@@ -462,6 +482,7 @@ impl Tui {
             height: area.height - (low - 1),
             ..area
         };
+        self.place = self.tells(area);
         // the keys pick in the question before yolo now, and only its button looks so
         let s = match self.before_yolo.asking {
             Some(_) => Sty {
@@ -478,6 +499,7 @@ impl Tui {
         } else {
             let bh = self.box_height(area);
             let top = self.top(buf, area, s);
+            let line = u16::from(self.place == Place::Line);
             // the column of the header and the box; a narrow terminal has no margin to spare
             let column = match area.width < 60 {
                 true => area,
@@ -489,7 +511,7 @@ impl Tui {
             let bh = bh + asked;
             let body = Rect {
                 y: top,
-                height: free - asked,
+                height: free - asked - line,
                 ..column
             };
             match self.view {
@@ -501,7 +523,7 @@ impl Tui {
                 View::Deck => self.deck_view(buf, body, s),
                 View::Log => self.log_view(buf, body, s),
             }
-            if self.view == View::Chat {
+            let cursor = if self.view == View::Chat {
                 let body = Rect {
                     x: area.x,
                     width: area.width,
@@ -510,32 +532,54 @@ impl Tui {
                 self.conversation(buf, body, bh, s)
             } else {
                 let under = Rect {
-                    y: body.y + body.height,
+                    y: body.y + body.height + line,
                     height: bh,
                     ..chat::column(area)
                 };
                 self.talk_box(buf, under, false, s)
+            };
+            // over whatever of the talk or the list of commands has the whole width
+            let col = chat::column(area);
+            match self.place {
+                Place::Panel => self.panel(buf, area, top, s),
+                Place::Line if self.commands().is_empty() => {
+                    let told = self.told_in_short(usize::from(col.width), true, s);
+                    let row = Rect {
+                        y: body.y + body.height,
+                        height: 1,
+                        ..col
+                    };
+                    put(buf, row, 0, &told.unwrap_or_default());
+                }
+                _ => {}
             }
+            cursor
         };
         // last: what its keys do hangs on what was just laid out
         self.footer(buf, whole, s);
         undisguise(buf);
         mark_covered(buf);
+        self.beats();
         f.set_cursor_position(cursor);
+        self.place != self.tells(area)
     }
 
     /// What stands on top of every screen but the opening one: the header and a rule. Returns the
     /// row under them.
     fn top(&mut self, buf: &mut Buffer, area: Rect, s: Sty) -> u16 {
-        let short = area.height < TALL || self.snap.today.is_none();
         let header = Rect {
-            height: if short { 2 } else { 3 },
+            height: if self.is_short(area) { 2 } else { 3 },
             ..chat::column(area)
         };
         self.header(buf, header, s);
         let under = area.y + header.height;
         rule(buf, chat::column(area), under, s.dim);
         under + 1
+    }
+
+    /// The header leaves out what was spent today.
+    fn is_short(&self, area: Rect) -> bool {
+        area.height < TALL || self.snap.today.is_none()
     }
 
     /// The look of the button or citation under the cursor: reversed while the keys move it,
@@ -591,34 +635,32 @@ impl Tui {
         (!out.is_empty()).then(|| Line::from(out))
     }
 
-    /// The project, what is being worked on (or what is wrong with the records), what works and
-    /// what needs you; the views; today's spend, where there is room. The oars move only while a
-    /// crew rows.
+    /// The project, or what is wrong with the records; the views; today's spend, where there is
+    /// room. Where nothing else on the screen tells of what is under way, also what is being worked
+    /// on, how many work and what needs you. The oars move only while a crew rows.
     fn header(&mut self, buf: &mut Buffer, area: Rect, s: Sty) {
         let w = usize::from(area.width);
+        let here = self.place == Place::Header;
         let mut state = Vec::new();
         let working = self.working();
-        if working > 0 {
+        if here && working > 0 {
             state.push(span(
                 format!("{} {}", self.oars(), self.lang.view.working(&working)),
                 s.dim,
             ));
         }
         let open = self.needs_you();
-        if open > 0 {
-            let asked = self.snap.open_petitions().map(|p| Fresh::Petition(p.id));
-            let proposed = self.snap.proposals.iter().map(|p| Fresh::Proposal(p.id));
-            let new = asked.chain(proposed).any(|f| self.mark(f).is_some());
+        if here && open > 0 {
             if working > 0 {
                 state.push(span("   ", s.base));
             }
             state.push(span(
                 format!("⚑ {}", self.lang.view.wants_you(open)),
-                if new { s.flash } else { s.red },
+                if self.asks_anew() { s.flash } else { s.red },
             ));
         }
         let spent = area.height < 3 && self.snap.today.as_ref().is_some_and(over);
-        if spent && state.is_empty() {
+        if spent && (!here || state.is_empty()) {
             state.push(span(self.lang.view.out, s.red));
         }
         let state = Line::from(state);
@@ -629,7 +671,8 @@ impl Tui {
         if let Some(wrong) = self.trouble(s) {
             top.push(span("   ", s.base));
             top.extend(wrong.spans);
-        } else if room >= 12
+        } else if here
+            && room >= 12
             && let Some(work) = self.in_hand(s, room)
         {
             top.push(span(" · ", s.dim));
@@ -1367,7 +1410,8 @@ impl Tui {
                 if self.chat.pick.is_none() && !self.choices().is_empty() {
                     out.extend(pairs(&[("←→", self.lang.keys.choose)]));
                 }
-                if self.snap.open_petitions().next().is_some() {
+                // beside the talk it is named already
+                if self.place == Place::Header && self.snap.open_petitions().next().is_some() {
                     out.extend(pairs(&[(View::Deck.key(), self.lang.keys.answer_flag)]));
                 }
                 if self.chat.pick.is_none() {

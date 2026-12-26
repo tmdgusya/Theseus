@@ -1295,6 +1295,14 @@ pub const TEXTS: Texts = Texts {
         shield_off_note: "It is so for all your projects. What runs now goes on behind it until \
                           it is done.",
         shield_show_says: "Whether crews are kept from what is mine, and what stays open",
+        panel_hide_button: "Hide it",
+        panel_hide_says: "Hide the panel beside the talk that shows what is under way",
+        panel_hide_note: "A line above the box tells it in short instead. This lasts until you \
+                          close Theseus.",
+        panel_show_button: "Show it",
+        panel_show_says: "Show what is under way beside the talk again, where the window is \
+                          wide enough",
+        panel_show_note: "This lasts until you close Theseus.",
     },
     talk: Talk {
         picture_waits: |blind| {
@@ -2073,6 +2081,9 @@ pub const TEXTS: Texts = Texts {
         shield: "Show whether crews are kept from what is Theseus's own",
         shield_on: "Keep crews' commands from its records, settings and sign-ins",
         shield_off: "Let crews' commands change all that you can",
+        panel: "Show whether what is under way stands beside the talk",
+        panel_off: "Hide it: a line above the box tells it in short",
+        panel_on: "Show it again, where the window is wide enough",
     },
     app: App {
         theme: |name| format!("theme {name} · Ctrl+T for the next"),
@@ -3460,5 +3471,40 @@ pub const TEXTS: Texts = Texts {
         told_some: |up, of| format!("up for {up} of {}", many(of, "command", "commands")),
         told_off: |told, n| format!("{told}, off for {n}"),
         told_without: |told, n, why| format!("{told}, on without effect for {n}: {why}"),
+    },
+    panel: Panel {
+        shown: "What is under way stands beside the talk where the window is 156 columns wide \
+                or more. Where it is narrower, a line above the box tells it in short.",
+        hidden: "The panel is hidden. While work is under way, a line above the box tells it in \
+                 short. /panel on brings the panel back.",
+        is_shown: "shown",
+        is_hidden: "hidden",
+        what: |now| {
+            format!(
+                "The panel is {now}: what waits for you, what is being worked on and what \
+                       ended last, beside the talk. It needs a window of 156 columns; \
+                       elsewhere, and while it is hidden, a line above the box tells it in \
+                       short."
+            )
+        },
+        hides: "/panel off hides it, until you close Theseus.",
+        shows: "/panel on shows it, until you close Theseus.",
+        never: "To open without it every time, put `panel = false` under `[bridge]` in \
+                ~/.config/theseus/config.toml.",
+        heading: |n| format!("Waiting for you {n}"),
+        answer: "answer",
+        read: "read it",
+        change: "a change to the World",
+        other: "Other work",
+        thinking: "Thinking",
+        its_turn: "waits its turn",
+        asks: "asks below",
+        result: "its result is below",
+        dream: "Looking back over finished work",
+        moment: "<1 min",
+        quiet: |long| format!("quiet {long}"),
+        more: |n| format!("{n} more"),
+        failed: |n| format!("{n} failed"),
+        waits: |n| format!("{n} waiting"),
     },
 };

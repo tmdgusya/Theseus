@@ -7,6 +7,7 @@ use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use theseus_ai::toml_flaw;
 use theseus_host::ledger::files;
@@ -16,12 +17,26 @@ use toml_edit::{DocumentMut, Item};
 
 use crate::words::Wrong;
 
+use crate::autonomy::Named;
+
 #[derive(Debug, Clone)]
 pub struct Config {
     /// The ship's own file. It need not exist.
     pub path: PathBuf,
     /// The user's defaults, for every key the ship's own file leaves out.
     pub user: Option<PathBuf>,
+}
+
+/// How the bridge opens: `[bridge]`.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bridge {
+    pub autonomy: Option<Named>,
+    /// Whether what is under way stands beside the talk.
+    pub panel: Option<bool>,
+    /// It counts in the user's own file alone ([`crate::speech`]); elsewhere it only has to be a
+    /// name that is known.
+    pub language: Option<crate::speech::Named>,
 }
 
 /// The user's own file, whatever ship this is.
@@ -68,6 +83,16 @@ impl Config {
             true => Found::NoFile(self.path.clone()),
         };
         Ok((all, found))
+    }
+
+    /// `[bridge]`. The other tables are other readers'.
+    pub fn bridge(&self) -> Result<Bridge, String> {
+        #[derive(Deserialize)]
+        struct File {
+            bridge: Option<Bridge>,
+        }
+        let (file, _) = self.parse("bridge", typed::<File>)?;
+        Ok(file.bridge.unwrap_or_default())
     }
 
     /// What `read` makes of both files, which it gets as one text, and where `table` was found.
@@ -135,7 +160,7 @@ pub const LANGUAGES: &str = "takes auto, en or ko";
 /// in a message. (`[dreaming]` has its own.)
 const SETTINGS: &[&str] = &[
     "budget", "daily", "task", "run", "tokens", "cost", "turns", "bridge", "autonomy", "language",
-    "dreaming", "crew", "shield", MODES, LANGUAGES,
+    "panel", "dreaming", "crew", "shield", MODES, LANGUAGES,
 ];
 
 /// `text` as TOML; a mistake comes with its line.

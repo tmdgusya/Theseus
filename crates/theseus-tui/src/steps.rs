@@ -74,14 +74,18 @@ struct Call {
     late: bool,
 }
 
-fn calls(conn: &Connection, id: ExecutionId) -> rusqlite::Result<Vec<Call>> {
+/// The calls of `id`, of which SQL that ends the question may leave some out.
+fn calls(conn: &Connection, id: ExecutionId, end: &str) -> rusqlite::Result<Vec<Call>> {
     collect(
         conn,
-        "SELECT seq, fn, args_hash, state = 'done', CAST(strftime('%s', at) AS INTEGER),
-           json_extract(result, '$.err.name'), coalesce(json_extract(result, '$.err.message'), ''),
-           CASE fn WHEN 'sh' THEN json_extract(result, '$.ok.code') END,
-           coalesce(CASE fn WHEN 'sh' THEN json_extract(result, '$.ok.timedOut') END, 0)
-         FROM journal WHERE execution_id = ?1 ORDER BY seq",
+        &format!(
+            "SELECT seq, fn, args_hash, state = 'done', CAST(strftime('%s', at) AS INTEGER),
+               json_extract(result, '$.err.name'),
+               coalesce(json_extract(result, '$.err.message'), ''),
+               CASE fn WHEN 'sh' THEN json_extract(result, '$.ok.code') END,
+               coalesce(CASE fn WHEN 'sh' THEN json_extract(result, '$.ok.timedOut') END, 0)
+             FROM journal WHERE execution_id = ?1 ORDER BY {end}"
+        ),
         [id.0],
         |r| {
             let error: Option<String> = r.get(5)?;
@@ -302,7 +306,7 @@ fn code_of(
 /// The step `id`, as far as the ledger has it.
 pub(crate) fn read(conn: &Connection, id: ExecutionId) -> rusqlite::Result<Step> {
     let (code, status, outcome) = code_of(conn, id)?;
-    let calls = calls(conn, id)?;
+    let calls = calls(conn, id, "seq")?;
     let words = Words::of(conn, id, &code)?;
     let writes = |c: &Call| matches!(c.name.as_str(), "fs.write" | "fs.edit");
     let (mut paths, mut changed) = (HashMap::new(), HashMap::new());
@@ -375,6 +379,17 @@ pub(crate) fn read(conn: &Connection, id: ExecutionId) -> rusqlite::Result<Step>
                 == 0
         }),
     })
+}
+
+/// What the step `id`, which runs, is at now, and since when. It is asked again after every
+/// commit, so it looks at the last call and no other.
+pub(crate) fn now(conn: &Connection, id: ExecutionId) -> rusqlite::Result<Option<(Phrase, i64)>> {
+    let last = calls(conn, id, "seq DESC LIMIT 1")?;
+    let Some(call) = last.first().filter(|c| !c.done) else {
+        return Ok(None);
+    };
+    let (code, ..) = code_of(conn, id)?;
+    Ok(Some((doing(call, &Words::of(conn, id, &code)?), call.at)))
 }
 
 /// What a call that has not come back is at.
@@ -524,7 +539,7 @@ pub(crate) fn details(conn: &Connection, step: &Step) -> rusqlite::Result<Vec<De
     .into_iter()
     .collect();
     let mut out = Vec::new();
-    for c in calls(conn, step.id)?.iter().filter(|c| c.done) {
+    for c in calls(conn, step.id, "seq")?.iter().filter(|c| c.done) {
         if c.name == "fs.read" && c.error.is_none() {
             let name = words.asked(c).map(|w| line(&w));
             out.push(Detail::Did(Phrase::of(|l| match &name {
