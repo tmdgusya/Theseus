@@ -175,8 +175,8 @@ impl Work {
             (_, Some(doing)) => doing,
             (Standing::Works, _) => say::THINKING,
             (Standing::Stopping, _) => say::STOPPING,
-            (Standing::Left, _) => say::CUT_OFF,
             _ if self.queued => say::IN_LINE,
+            (Standing::Left, _) => say::CUT_OFF,
             _ => say::SETS_OUT,
         }
     }
@@ -556,16 +556,24 @@ impl Tui {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::collections::BTreeSet;
+    use std::rc::Rc;
+
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use serde_json::json;
-    use theseus_ledger::{CallKey, Grade, Mode, TaskStatus, content_hash};
+    use theseus_ledger::{CallKey, Grade, Mode, TaskId, TaskStatus, content_hash};
 
     use super::*;
     use crate::underway::tests::Ship;
 
-    /// An engine that shows no panel.
-    struct Plain;
+    /// An engine that shows a panel or not, with work that waits for a crew to be free.
+    #[derive(Clone, Default)]
+    struct Plain {
+        shows: bool,
+        queued: Rc<RefCell<BTreeSet<TaskId>>>,
+    }
 
     impl crate::Bridge for Plain {
         fn submit(&mut self, _: &str) -> crate::Reply {
@@ -581,7 +589,10 @@ mod tests {
             None
         }
         fn panel(&self) -> bool {
-            false
+            self.shows
+        }
+        fn queued(&self) -> BTreeSet<TaskId> {
+            self.queued.borrow().clone()
         }
     }
 
@@ -692,7 +703,7 @@ mod tests {
     fn the_talk_stays_where_it_is_with_a_panel_and_without() {
         let s = busy();
         let mut with = s.bridge();
-        let mut without = s.bridge_of(Plain);
+        let mut without = s.bridge_of(Plain::default());
         for (w, h) in [(156, 24), (160, 40), (201, 45)] {
             let (a, b) = (drawn(&mut with, w, h), drawn(&mut without, w, h));
             let (from, to) = ((w - 88) / 2, (w - 88) / 2 + 88);
@@ -925,7 +936,7 @@ mod tests {
     #[test]
     fn a_hidden_panel_leaves_its_place_to_the_line_at_any_width() {
         let s = busy();
-        let mut tui = s.bridge_of(Plain);
+        let mut tui = s.bridge_of(Plain::default());
         assert!(line(&mut tui, 200, 40).0.starts_with("⚑  Do we cover"));
         assert_eq!(tui.place, Place::Line);
     }
@@ -991,5 +1002,64 @@ mod tests {
         tui.refresh();
         let beside = panel(&mut tui, 156, 40);
         assert!(beside[0].starts_with("✗ A book of rec"), "{beside:?}");
+    }
+
+    /// Work that was cut off and goes on by itself, once a crew is free, asks nobody for anything.
+    #[test]
+    fn work_taken_up_again_waits_its_turn_until_a_crew_is_free() {
+        let s = Ship::new();
+        s.l.say(s.talk, "Write the book", None).unwrap();
+        let soup = s.offered("Write the soup chapter");
+        s.begins(soup);
+        let engine = Plain {
+            shows: true,
+            ..Plain::default()
+        };
+        engine.queued.borrow_mut().insert(soup);
+        let mut tui = s.bridge_of(engine.clone());
+        // by then it counts as cut off
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        tui.refresh();
+        let there = |tui: &mut Tui| part(&drawn(tui, 156, 30), 0, 156).join("\n");
+        let told = [
+            "A book of recipes",
+            "▒ Write the soup chapter",
+            "  waits its turn",
+        ];
+        assert_eq!(panel(&mut tui, 156, 30), told);
+        let all = there(&mut tui);
+        assert!(
+            all.contains("▒  Write the soup chapter · waits its turn"),
+            "{all}"
+        );
+        assert!(!all.contains("Continue"), "{all}");
+
+        engine.queued.borrow_mut().clear();
+        tui.refresh();
+        assert_eq!(panel(&mut tui, 156, 30)[2], "  cut off");
+        let all = there(&mut tui);
+        assert!(all.contains("│  nobody works on it now"), "{all}");
+        assert!(all.contains("│   Continue "), "{all}");
+    }
+
+    #[test]
+    fn a_long_silence_and_another_day_are_told_as_such() {
+        let mut tui = busy().bridge();
+        let ago = |minutes: i64| Some(app::now() - 60 * minutes - 5);
+        let works = tui.underway.goals.iter_mut().flat_map(|g| &mut g.works);
+        let work = works.filter(|w| w.goes()).last().unwrap();
+        (work.since, work.last) = (ago(75), ago(12));
+        for over in &mut tui.underway.ended {
+            over.at = "2026-12-24T12:00:00.000Z".into();
+        }
+        let told = panel(&mut tui, 156, 40);
+        let rows = [
+            "✗ Print it       failed Dec 24",
+            "█ Give every rec… quiet 12 min",
+            "░ Polish the opening    Dec 24",
+        ];
+        for row in rows {
+            assert!(told.iter().any(|r| r == row), "{row}: {told:#?}");
+        }
     }
 }

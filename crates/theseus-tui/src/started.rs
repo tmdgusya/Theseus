@@ -1,6 +1,7 @@
 //! The card of work that was started is one line in the talk: the sign Work has for it, its title,
 //! and how it stands. Enter opens its page, where the rest is. Nothing else folds: an offer, work
 //! that was cut off and work with parts to start stay whole, for somebody has to decide there.
+//! What may be told to a crew at work is an offer too, with a card of its own.
 //!
 //! What yolo started was agreed to by nobody. Its card stays whole until all of it was on the
 //! screen, and then until something new comes into the talk: nothing folds under the eyes of
@@ -40,7 +41,12 @@ impl Tui {
     pub(crate) fn folds(&self, o: &Offer) -> bool {
         let calm = match o.status {
             TaskStatus::Proposed | TaskStatus::Replaced => false,
-            TaskStatus::Active => !matches!(self.stands(o.task), Standing::Parts | Standing::Left),
+            TaskStatus::Active => match self.stands(o.task) {
+                Standing::Parts => false,
+                // it goes on by itself once a crew is free
+                Standing::Left => self.queued(o.task),
+                _ => true,
+            },
             _ => true,
         };
         calm && !self.whole.contains_key(&o.task)
