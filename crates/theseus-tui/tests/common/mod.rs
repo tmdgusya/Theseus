@@ -149,6 +149,8 @@ fn log(
 pub fn build(dir: &Path) -> Fixture {
     let world = dir.join("world");
     copy_dir(&real_world(), &world);
+    // rules hold for work on Theseus itself, and each has a card that would stand in the tests
+    let _ = fs::remove_dir_all(world.join("always"));
     fs::create_dir_all(world.join("goals")).unwrap();
     fs::write(world.join("goals/epoch-maintenance.md"), EPOCH).unwrap();
     fs::write(world.join("goals/voyage-hygiene.md"), VOYAGE).unwrap();

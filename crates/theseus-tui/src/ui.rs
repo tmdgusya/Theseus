@@ -1412,6 +1412,13 @@ impl Tui {
                         ("Enter", self.lang.keys.answer_final),
                         ("Esc", self.lang.keys.leave_it),
                     ]),
+                    Some(Choice::Open(t)) if self.work_beside() && self.chat.shows == Some(t) => {
+                        pairs(&[
+                            ("←→", self.lang.keys.choose),
+                            ("Enter", self.lang.keys.its_page),
+                            ("Esc", self.lang.keys.the_list),
+                        ])
+                    }
                     Some(Choice::Open(_)) => pairs(&[
                         ("←→", self.lang.keys.choose),
                         ("Enter", self.lang.keys.open),

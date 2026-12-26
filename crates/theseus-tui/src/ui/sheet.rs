@@ -490,6 +490,8 @@ impl Tui {
                 ));
                 if let Cite::Task(task) = cite {
                     rows.push(Line::default());
+                    let who = self.away(*task).map(|who| self.lang.card.who_does(&who));
+                    rows.extend(who.map(|who| Line::from(span(fit(&who, w), s.dim))));
                     rows.extend(self.ran_for(*task, w, s));
                 }
                 (head, plain(rows))
