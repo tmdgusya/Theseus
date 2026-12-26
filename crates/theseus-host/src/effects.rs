@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use theseus_canon::{Bundle, Canon, Change, Concept, Status, ThreadEnd, Why};
 use theseus_ledger::{
     Brief, EntryId, Ledger, NewChange, NewLogEntry, NewProposal, NewTask, Orders, Origin,
-    ProposalAuthor, Quoted, Ref, Task, TaskId, TaskStatus,
+    ProposalAuthor, Quoted, Ref, Task, TaskId, TaskStatus, files,
 };
 use theseus_script::ScriptError;
 
@@ -59,11 +59,12 @@ fn write_recorded(path: &str, text: &str, call: &Call<'_>) -> Result<(), ScriptE
     let name = target
         .file_name()
         .ok_or_else(|| type_error(format!("{path} is not a file path")))?;
+    files::apart(target).map_err(|e| io_error(path, e))?;
     let meta = std::fs::metadata(target);
     let size = meta.as_ref().map_or(0, |m| m.len());
     // nothing is read of a pipe or a device, nor all of a file too big to be kept
     let small = size <= folder::TEXT || size == text.len() as u64;
-    let was = (small && meta.as_ref().is_ok_and(|m| m.is_file())).then(|| std::fs::read(target));
+    let was = (small && meta.as_ref().is_ok_and(|m| m.is_file())).then(|| files::read(target));
     let was = was.and_then(Result::ok);
     let change = NewChange {
         path: &folder::called(&home(call), Path::new(path)),
@@ -81,7 +82,7 @@ fn write_recorded(path: &str, text: &str, call: &Call<'_>) -> Result<(), ScriptE
         call.execution.id.0,
         call.seq
     ));
-    std::fs::write(&tmp, text).map_err(|e| io_error(path, e))?;
+    files::write(&tmp, text).map_err(|e| io_error(path, e))?;
     std::fs::rename(&tmp, target).map_err(|e| io_error(path, e))
 }
 
@@ -93,7 +94,7 @@ fn home(call: &Call<'_>) -> PathBuf {
 
 pub fn fs_read(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
     let path = str_arg(args, 0, "fs.read(path)")?;
-    std::fs::read_to_string(at(call, path))
+    files::read_to_string(at(call, path))
         .map(Value::String)
         .map_err(|e| io_error(path, e))
 }
@@ -111,7 +112,7 @@ pub fn fs_edit(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
         .get(1)
         .and_then(Value::as_array)
         .ok_or_else(|| type_error("fs.edit(_, edits) must be an array"))?;
-    let mut text = std::fs::read_to_string(at(call, path)).map_err(|e| io_error(path, e))?;
+    let mut text = files::read_to_string(at(call, path)).map_err(|e| io_error(path, e))?;
     for (i, edit) in edits.iter().enumerate() {
         let old = edit
             .get("old")

@@ -197,8 +197,9 @@ impl Ledger {
         let (Some(it), Some(db)) = (name(path), name(own)) else {
             return false;
         };
-        let beside = ["", "-wal", "-shm", "-journal"];
-        beside.iter().any(|end| it.strip_prefix(&db) == Some(end))
+        crate::files::BESIDE
+            .iter()
+            .any(|end| it.strip_prefix(&db) == Some(end))
             && path.with_file_name(&db).canonicalize().ok() == own.canonicalize().ok()
     }
 

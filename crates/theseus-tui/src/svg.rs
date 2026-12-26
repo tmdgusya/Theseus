@@ -15,6 +15,7 @@ use image::RgbaImage;
 use resvg::tiny_skia::{Pixmap, Transform};
 use resvg::usvg::fontdb::{Database, Family, Query};
 use resvg::usvg::{FontdbResolver, ImageHrefResolver, Options, Resolvers, Tree};
+use theseus_ledger::files;
 
 /// The argument that makes this program draw, followed by the width and height in pixels.
 pub(crate) const WORD: &str = "draw-svg";
@@ -34,7 +35,7 @@ const MEMORY: u64 = 2 << 30;
 /// what shape it has takes the room there is. `None`: it is no drawing.
 pub(crate) fn size(path: &Path) -> Option<((u32, u32), bool)> {
     let mut head = Vec::new();
-    let file = std::fs::File::open(path).ok()?;
+    let file = files::open(path).ok()?;
     file.take(HEAD).read_to_end(&mut head).ok()?;
     size_in(&head)
 }
@@ -145,7 +146,7 @@ pub(crate) fn draw(path: &Path, size: (u32, u32)) -> Result<RgbaImage, String> {
     if std::fs::metadata(path).map_err(|e| e.to_string())?.len() > BYTES {
         return Err("too large to draw".into());
     }
-    draw_text(std::fs::read(path).map_err(|e| e.to_string())?, size)
+    draw_text(files::read(path).map_err(|e| e.to_string())?, size)
 }
 
 /// The same of a drawing's text.

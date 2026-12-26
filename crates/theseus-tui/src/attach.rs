@@ -19,7 +19,9 @@ use std::thread;
 use std::time::Duration;
 
 use ratatui::crossterm::event::KeyCode;
-use theseus_ledger::{MessageId, NewAttachment, Original, Ref, content_hash, image_tag, is_own};
+use theseus_ledger::{
+    MessageId, NewAttachment, Original, Ref, content_hash, files, image_tag, is_own,
+};
 use theseus_pictures::{BYTES_PER_REQUEST, FILE, PER_REQUEST, Ready, is_picture};
 
 use crate::Reply;
@@ -208,7 +210,7 @@ fn named(word: &str) -> Option<(&str, PathBuf)> {
 
 fn begins_as_picture(path: &Path) -> bool {
     let mut start = Vec::new();
-    std::fs::File::open(path)
+    files::open(path)
         .and_then(|f| f.take(64 << 10).read_to_end(&mut start))
         .is_ok_and(|_| can_be_sent(&start))
 }
@@ -235,7 +237,7 @@ fn make_ready(bytes: &[u8]) -> Result<Ready, String> {
 fn read(path: &Path) -> Result<(PathBuf, Vec<u8>), String> {
     let path = path.canonicalize().map_err(|e| e.to_string())?;
     let mut bytes = Vec::new();
-    std::fs::File::open(&path)
+    files::open(&path)
         .and_then(|f| f.take(FILE + 1).read_to_end(&mut bytes))
         .map_err(|e| e.to_string())?;
     Ok((path, bytes))
@@ -946,6 +948,25 @@ mod tests {
         ] {
             assert_eq!(dropped(&text), None, "{text}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn no_picture_is_read_out_of_the_ledger() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, png) = (dir.path().join("l.db"), dir.path().join("shot.png"));
+        std::fs::write(&db, PNG).unwrap();
+        std::os::unix::fs::symlink(&db, &png).unwrap();
+        let sees = || {
+            (
+                named(&png.display().to_string()).is_some(),
+                read(&png).is_ok(),
+            )
+        };
+        assert_eq!(sees(), (true, true));
+        files::opened(&db);
+        assert_eq!(sees(), (false, false));
+        assert!(read(&png).unwrap_err().contains("belongs to the ledger"));
     }
 
     #[test]
