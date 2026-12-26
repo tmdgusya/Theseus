@@ -1020,7 +1020,8 @@ impl<S: Ship> Walker<S> {
         Ok(())
     }
 
-    /// What is under way is told in one place: beside the talk, or in the header.
+    /// What is under way is told in one place: beside the talk, in the line above the box, or in
+    /// the header. The line has a row of its own and lies over nothing.
     fn told_once(&self) -> Check {
         let (tui, buf) = (&self.tui, self.frame());
         let wide = tui.connect.is_open()
@@ -1032,28 +1033,50 @@ impl<S: Ship> Walker<S> {
         }
         let area = buf.area;
         let col = column(area);
-        let row = |y: u16, from: u16| -> String {
-            (from..area.right())
-                .map(|x| bare(buf[(x, y)].symbol()))
-                .collect()
+        let row = |y: u16, from: u16, to: u16| -> String {
+            let row = (from..to).map(|x| bare(buf[(x, y)].symbol()));
+            row.collect::<String>().trim_end().to_owned()
         };
-        let head = row(area.y, area.x);
+        let head = row(area.y, area.x, area.right());
         let state = ["working", "needs you", "need you"];
-        let state = state.iter().any(|s| head.trim_end().ends_with(s));
-        let mut beside = (area.y + 1..area.bottom()).map(|y| row(y, col.right()));
+        let state = state.iter().any(|s| head.ends_with(s));
+        let mut beside = (area.y + 1..area.bottom()).map(|y| row(y, col.right(), area.right()));
         // a narrow window has no margin to spare
-        let beside = area.width >= 60 && beside.any(|r| !r.trim().is_empty());
-        let panel = tui.place == Place::Panel;
-        if panel && state || beside && (!panel || col.right() + 34 > area.right()) {
-            return fault(
-                "what is under way is told twice",
-                format!("{:?}", tui.place),
-            );
+        let beside = area.width >= 60 && beside.any(|r| !r.is_empty());
+        let at = format!("{:?}\n{head}", tui.place);
+        let twice = match tui.place {
+            Place::Panel => state || area.width < 156,
+            Place::Line => state || beside,
+            Place::Header => beside,
+        };
+        if twice {
+            return fault("what is under way is told twice", at);
         }
-        if tui.needs_you() > 0 && !beside && !state {
+        if tui.place != Place::Line {
+            let told = tui.needs_you() == 0 || beside || state;
+            return match told {
+                true => Ok(()),
+                false => fault("nothing tells what waits", at),
+            };
+        }
+        let corner = |y: &u16| buf[(col.right() - 1, *y)].symbol() == "┓";
+        let Some(top) = (area.y..area.bottom()).rev().find(corner) else {
+            return Ok(());
+        };
+        if !tui.commands().is_empty() {
+            return Ok(()); // the list of commands lies over both
+        }
+        let signs = ["⚑", "✗", "█", "▒", "░"];
+        let line = row(top - 1, col.x, col.right());
+        if !signs.iter().any(|s| line.starts_with(s)) {
+            return fault("the line is not there", format!("{line:?}"));
+        }
+        let above = row(top - 2, col.x, col.right());
+        let whole = above == "│" || above.contains("↓ ") && above.ends_with("latest");
+        if tui.view == View::Chat && tui.goal_choices().is_empty() && !whole {
             return fault(
-                "nothing tells what is under way",
-                format!("{:?}", tui.place),
+                "the line lies over the talk",
+                format!("{above:?}\n{line:?}"),
             );
         }
         Ok(())

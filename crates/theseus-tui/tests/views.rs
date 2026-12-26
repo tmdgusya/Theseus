@@ -1266,7 +1266,7 @@ fn an_example_can_be_sent_and_the_opening_screen_gives_way() {
 #[test]
 fn it_opens_on_the_question_that_waits() {
     let s = opened(120, 40).screen();
-    assert!(s.contains("⚑ 1 needs you"), "{s}");
+    assert!(s.contains("F3 answer"), "{s}");
     assert!(s.contains("⚑  The pricing experiment conflicts"), "{s}");
     assert!(
         s.contains(" Go ahead ") && s.contains("Talk to Theseus"),
@@ -1409,6 +1409,11 @@ fn a_stray_enter_on_a_petition_answers_nothing() {
 #[test]
 fn the_header_carries_state_not_brand() {
     let mut h = harness(120, 40);
+    // beside the talk it is told in the line above the box, and only there
+    let talk = h.screen();
+    let first = talk.lines().next().unwrap();
+    assert_eq!(first.trim(), "Theseus");
+    h.go(View::Deck);
     let buf = h.draw();
     let s = text(&buf);
     let header: String = s.lines().take(3).collect::<Vec<_>>().join("\n");
@@ -3400,6 +3405,8 @@ fn the_parts_of_work_are_shown_by_name_with_what_each_waits_for() {
     for n in 4..=20 {
         assert!(told.contains(&format!("Letter {n}")), "{n}:\n{s}");
     }
+    h.press(KeyCode::PageUp);
+    let s = h.screen();
     assert!(s.contains("was split up, and 23 parts wait for you"), "{s}");
 }
 
@@ -3941,7 +3948,7 @@ fn work_shows_as_under_way_only_while_somebody_does_it() {
     let hold = Hold::take(&h.fx.ledger, &task).unwrap().unwrap();
     h.tui.refresh();
     let s = h.screen();
-    assert!(s.contains("1 working"), "{s}");
+    assert!(s.contains("█  Sort the notes · Thinking"), "{s}");
     assert!(s.contains("at work · first step ▒"), "{s}");
     assert!(s.contains("Stop it"), "{s}");
     // a step counts once its script has ended
@@ -4853,7 +4860,7 @@ fn with_proposals(w: u16, ht: u16) -> Harness {
 fn a_proposed_change_is_read_on_the_deck_and_enter_alone_decides_nothing() {
     let mut h = with_proposals(140, 40);
     let s = h.screen();
-    assert!(s.contains("⚑ 2 need you"), "home:\n{s}");
+    assert!(s.contains("2 need you   F3 read it"), "home:\n{s}");
     h.keys("/proposals");
     h.press(KeyCode::Enter);
     assert_eq!(h.tui.view(), View::Deck);
@@ -5016,7 +5023,8 @@ fn a_change_that_is_being_written_says_so_and_waits_for_nobody() {
     let hold = Hold::take(&h.fx.ledger, &one).unwrap().unwrap();
     h.tui.refresh();
     let s = h.screen();
-    assert!(s.contains("⚑ 1 needs you"), "{s}");
+    assert!(s.contains("F3 read it"), "{s}");
+    assert!(!s.contains("need you"), "one of the two waits:\n{s}");
     h.keys("/proposals proposal/1");
     h.press(KeyCode::Enter);
     let s = h.screen();
@@ -5126,7 +5134,9 @@ fn the_change_that_was_talked_over_is_the_one_on_the_card() {
     talk.end(run, serde_json::json!({ "reason": "stop" }));
     h.tui.refresh();
     let s = h.screen();
-    assert!(!s.contains("⚑  Change “Halve"), "{s}");
+    let line = s.lines().position(|l| l.contains("F3 read it")).unwrap();
+    let cards = s.lines().take(line).collect::<Vec<_>>().join("\n");
+    assert!(!cards.contains("⚑  Change “Halve"), "{s}");
     assert!(s.contains("1 more change waits"), "{s}");
     h.press(KeyCode::Right);
     h.press(KeyCode::Enter);

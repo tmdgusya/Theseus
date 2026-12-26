@@ -1,6 +1,7 @@
 //! What is under way, told beside the talk: in the margin right of it where the window is wide
-//! enough. The talk keeps its column whatever stands there, and nothing here takes a key: it is
-//! read only, and what can be done about it is done in the talk or on Work.
+//! enough, else in one line between the talk and the box. The talk keeps its column whatever stands
+//! there, and nothing here takes a key: it is read only, and what can be done about it is done in
+//! the talk or on Work.
 
 use super::*;
 use crate::sea::Standing;
@@ -12,12 +13,18 @@ const PANEL: u16 = 30;
 const SPARE: u16 = 1;
 /// From this width on the panel has room. The talk stands in the middle, so the left is as wide.
 const WIDE: u16 = chat::COLUMN + 2 * (GAP + PANEL + SPARE);
+/// Fewer rows than this between the header and the box, and the line leaves them to the talk.
+const ROWS: u16 = 6;
+/// The room between the parts of the line, and the least that is worth to say of a title there.
+const APART: usize = 3;
+const SOME: usize = 14;
 
 /// Every word that is said here, in one place. How wide each is, is always measured.
 mod say {
     pub const WAITING: &str = "Waiting for you";
     pub const ANSWER: &str = "answer";
     pub const READ: &str = "read it";
+    pub const DONE: &str = "done";
     pub const CHANGE: &str = "a change to the World";
     pub const OTHER: &str = "Other work";
     pub const THINKING: &str = "Thinking";
@@ -37,6 +44,18 @@ mod say {
     pub fn more(n: usize) -> String {
         format!("{n} more")
     }
+
+    pub fn failed(n: usize) -> String {
+        format!("{n} failed")
+    }
+
+    pub fn working(n: usize) -> String {
+        format!("{n} working")
+    }
+
+    pub fn waiting(n: usize) -> String {
+        format!("{n} waiting")
+    }
 }
 
 /// Where what is under way is told: in one place on every screen.
@@ -44,9 +63,32 @@ mod say {
 pub(crate) enum Place {
     /// Right of the talk.
     Panel,
+    /// In a line above the box, which has a row of its own.
+    Line,
     /// In the header: how many work and how many wait.
     #[default]
     Header,
+}
+
+/// What the line tells of first: a sign, what it is, more about it, and what is said of it to the
+/// last.
+struct Lead {
+    kind: Kind,
+    sign: &'static str,
+    what: String,
+    about: String,
+    last: String,
+}
+
+/// What the line counts.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Asks,
+    Failed,
+    Works,
+    Waits,
+    /// It ended otherwise, and is not counted.
+    Over,
 }
 
 /// Rows of the panel that stand or fall together.
@@ -189,7 +231,8 @@ impl Ask {
 }
 
 impl Tui {
-    /// Where what is under way is told on a screen like `area`. Nothing else decides it.
+    /// Where what is under way is told on a screen like `area`. Nothing else decides it. The line
+    /// is there while work is open, or its end was not seen; not on Work, which tells it all.
     pub(super) fn tells(&self, area: Rect) -> Place {
         // the ship sails off over the whole width, and the globe draws its streams from there
         let sails = self.cast_off.is_some_and(|at| at.elapsed() < app::CAST_OFF);
@@ -197,8 +240,14 @@ impl Tui {
         if self.connect.is_open() || self.at_home() || sails || globe {
             return Place::Header;
         }
-        match self.bridge.panel() && area.width >= WIDE {
-            true => Place::Panel,
+        if self.bridge.panel() && area.width >= WIDE {
+            return Place::Panel;
+        }
+        // the header, its rule and the footer
+        let rest = 2 + u16::from(!self.is_short(area)) + 1 + 1;
+        let free = area.height.saturating_sub(rest + self.box_height(area));
+        match self.view != View::Deck && free >= ROWS && self.underway.is_open() {
+            true => Place::Line,
             false => Place::Header,
         }
     }
@@ -213,6 +262,141 @@ impl Tui {
             .filter(|f| self.mark(*f).is_some())
             .count()
             > 0
+    }
+
+    /// What presses most: the oldest question, else the newest failure and then the newest end
+    /// that were not seen, else the work begun last.
+    fn lead(&self) -> Option<Lead> {
+        let now = &self.underway;
+        if let Some(ask) = now.asks.first() {
+            let about = if ask.change {
+                Some(say::CHANGE)
+            } else {
+                ask.title.as_deref()
+            };
+            return Some(Lead {
+                kind: Kind::Asks,
+                sign: "⚑",
+                what: ask.what.clone(),
+                about: about.map_or_else(String::new, |a| format!(" · {a}")),
+                last: String::new(),
+            });
+        }
+        let news = now.ended.iter().find(|o| o.news);
+        if let Some(over) = now.failures().next().or(news) {
+            let (sign, how) = over.shown();
+            let last = match over.how {
+                How::Done => say::DONE.to_owned(),
+                _ => format!("{how} {}", work::stamp(&over.at)),
+            };
+            return Some(Lead {
+                kind: match over.how {
+                    How::Failed => Kind::Failed,
+                    _ => Kind::Over,
+                },
+                sign,
+                what: over.title.clone(),
+                about: String::new(),
+                last: format!(" · {last}"),
+            });
+        }
+        let work = now.newest()?;
+        let time = Some(work.time()).filter(|t| !t.is_empty());
+        Some(Lead {
+            kind: if work.goes() {
+                Kind::Works
+            } else {
+                Kind::Waits
+            },
+            sign: work.sign(),
+            what: work.title.clone(),
+            about: format!(" · {}", work.at()),
+            last: time.map_or_else(String::new, |t| format!(" · {t}")),
+        })
+    }
+
+    /// The line, `w` columns wide: what presses most, how many there are of each kind where that
+    /// is more than it says itself, and the key where something waits. In a narrow window what
+    /// waits its turn is left out first, then who works, then what else is said of the first is cut
+    /// and left out; that itself is cut last, and what failed and the key stay. `keyed`: with the
+    /// key.
+    pub(super) fn told_in_short(&self, w: usize, keyed: bool, s: Sty) -> Option<Line<'static>> {
+        let now = &self.underway;
+        let lead = self.lead()?;
+        let working = now.works().filter(|w| w.goes()).count();
+        // one that is told of already is not counted as well
+        let counts = [
+            (Kind::Asks, now.asks.len()),
+            (Kind::Failed, now.failures().count()),
+            (Kind::Works, working),
+            (Kind::Waits, now.works().count() - working),
+        ];
+        let counts = counts.into_iter();
+        let counts = counts.filter(|(kind, n)| *n > usize::from(*kind == lead.kind));
+        let counts: Vec<(Kind, Span)> = counts
+            .map(|(kind, n)| match kind {
+                Kind::Asks => (kind, span(format!("{n} {}", needs(n)), s.red)),
+                Kind::Failed => (kind, span(say::failed(n), s.red)),
+                Kind::Works => (kind, span(say::working(n), s.dim)),
+                Kind::Waits | Kind::Over => (kind, span(say::waiting(n), s.dim)),
+            })
+            .collect();
+        let right = |without: &[Kind]| {
+            let all = counts.iter().filter(|(kind, _)| !without.contains(kind));
+            let mut out: Vec<Span> = Vec::new();
+            for (_, count) in all {
+                if !out.is_empty() {
+                    out.push(span(" · ", s.dim));
+                }
+                out.push(count.clone());
+            }
+            if let Some(ask) = now.asks.first().filter(|_| keyed) {
+                if !out.is_empty() {
+                    out.push(span(" ".repeat(APART), s.base));
+                }
+                let does = if ask.change { say::READ } else { say::ANSWER };
+                out.push(span(View::Deck.key(), s.bold));
+                out.push(span(format!(" {does}"), s.dim));
+            }
+            out
+        };
+        let st = match lead.kind {
+            Kind::Asks | Kind::Failed => s.red,
+            _ => s.base,
+        };
+        // the text stands under that of the talk
+        let left = |what: String, about: &str| {
+            vec![
+                span(cell(lead.sign, 3), st),
+                span(what, st),
+                span(about.to_owned(), s.dim),
+                span(lead.last.clone(), s.dim),
+            ]
+        };
+        let wide = |spans: &[Span]| -> usize { spans.iter().map(|sp| width(&sp.content)).sum() };
+        let gap = |right: &[Span]| if right.is_empty() { 0 } else { APART };
+        let calm = [Kind::Waits, Kind::Works];
+        let rights = (0..=calm.len()).map(|n| right(&calm[..n]));
+        let room = |right: &[Span]| w.saturating_sub(gap(right) + wide(right));
+        let whole = wide(&left(lead.what.clone(), &lead.about));
+        let mut rights = rights.skip_while(|right| whole > room(right));
+        if let Some(right) = rights.next() {
+            return Some(ends(left(lead.what.clone(), &lead.about), right, w));
+        }
+        let right = right(&calm);
+        // of what is said of the first some words, or nothing
+        let bare = wide(&left(lead.what.clone(), ""));
+        let about = room(&right).saturating_sub(bare);
+        let about = if about < SOME {
+            String::new()
+        } else {
+            fit(&lead.about, about)
+        };
+        let what = fit(
+            &lead.what,
+            room(&right).saturating_sub(bare - width(&lead.what)),
+        );
+        Some(ends(left(what, &about), right, w))
     }
 
     /// The panel, in the margin of `area` from the row `top` on. It is drawn over whatever else has
@@ -433,8 +617,12 @@ mod tests {
                 .join("\n ")
         };
         assert_eq!(plain(header(&mut tui, 156, 30)), still);
-        let narrow = header(&mut tui, 155, 30);
-        assert!(narrow.contains("1 working   ⚑ 1 needs you"), "{narrow}");
+        assert_eq!(
+            panel(&mut tui, 155, 40).len(),
+            1,
+            "one column less, and it is not there"
+        );
+        assert_eq!(tui.place, Place::Line);
         for view in [View::Deck, View::Log, View::World] {
             tui.go(view);
             assert!(panel(&mut tui, 156, 40).contains(&whole[7].to_owned()));
@@ -449,13 +637,17 @@ mod tests {
         for (w, h) in [(156, 24), (160, 40), (201, 45)] {
             let (a, b) = (drawn(&mut with, w, h), drawn(&mut without, w, h));
             let (from, to) = ((w - 88) / 2, (w - 88) / 2 + 88);
-            let under = |buf| part(buf, 0, to)[3..].join("\n");
-            assert_eq!(under(&a), under(&b), "{w}x{h}");
+            let talk = |buf| {
+                let rows = part(buf, 0, to);
+                let of = |what| rows.iter().position(|r| r.contains(what)).unwrap();
+                rows[of("───") + 1..of("━━━")].to_vec()
+            };
+            // the line has one row of it
+            let (wide, short) = (talk(&a), talk(&b));
+            assert_eq!(wide[1..], short[..short.len() - 1], "{w}x{h}");
             assert!(part(&b, to, w).iter().all(String::is_empty), "{w}x{h}");
             assert!(part(&a, 0, from).iter().all(String::is_empty), "{w}x{h}");
         }
-        let said = header(&mut without, 160, 40);
-        assert!(said.contains("⚑ 1 needs you"), "{said}");
     }
 
     #[test]
@@ -539,5 +731,184 @@ mod tests {
         );
         let wide = |r: &String| width(&r.replace("  ", " ")) <= 60;
         assert!(told.iter().all(wide));
+    }
+
+    /// The row above the box, and the one above that.
+    fn line(tui: &mut Tui, w: u16, h: u16) -> (String, String) {
+        let rows = part(&drawn(tui, w, h), 0, w);
+        let top = rows.iter().rposition(|r| r.contains("Talk to Theseus"));
+        let top = top.unwrap();
+        (
+            rows[top - 1].trim().to_owned(),
+            rows[top - 2].trim().to_owned(),
+        )
+    }
+
+    #[test]
+    fn where_the_panel_has_no_room_a_line_above_the_box_tells_it_in_short() {
+        let s = busy();
+        let mut tui = s.bridge();
+        let asks = "⚑  Do we cover fresh pasta too, or only the dried kind?";
+        let told = [
+            (155, format!("{asks}   1 failed   F3 answer")),
+            // the title of what asks goes, and what failed and the key stay
+            (84, format!("{asks}   1 failed   F3 answer")),
+            (
+                60,
+                "⚑  Do we cover fresh pasta too, …   1 failed   F3 answer".to_owned(),
+            ),
+            (40, "⚑  Do we cov…   1 failed   F3 answer".to_owned()),
+        ];
+        for (w, whole) in told {
+            let (line, above) = line(&mut tui, w, 40);
+            let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert_eq!(words(&line), words(&whole), "{w}");
+            // it has a row of its own: the talk ends above it as it does above the box
+            assert_eq!(above, "│", "{w}");
+            let head = header(&mut tui, w, 40);
+            assert!(
+                !head.contains("needs you") && !head.contains("working"),
+                "{head}"
+            );
+        }
+    }
+
+    #[test]
+    fn of_a_title_in_the_line_stands_what_has_room() {
+        let s = Ship::new();
+        s.l.say(s.talk, "Write the book", None).unwrap();
+        let long = "처음 해 보는 사람도 따라 할 수 있는 파스타 장 쓰기";
+        let asks = s.task(long, "book", None);
+        s.asks(s.begins(asks), "Fresh pasta too?");
+        let mut tui = s.bridge();
+        let mut at = |w| {
+            let row = drawn(&mut tui, w, 30);
+            let row = part(&row, 0, w)
+                .into_iter()
+                .find(|r| r.contains("F3 answer"))
+                .unwrap();
+            row.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .replace(" ", "")
+        };
+        let whole = format!("⚑Freshpastatoo?·{}F3answer", long.replace(' ', ""));
+        assert_eq!(at(100), whole);
+        assert!(
+            at(64).contains("·처음해보는사람도") && at(64).contains("…F3answer"),
+            "{}",
+            at(64)
+        );
+    }
+
+    #[test]
+    fn the_line_drops_what_waits_first_and_then_who_works() {
+        let mut s = Ship::new();
+        s.l.say(s.talk, "Write the book", None).unwrap();
+        for title in [
+            "Write the soup chapter",
+            "Write the bread and pastry chapter",
+        ] {
+            let work = s.task(title, "book", None);
+            s.begins(work);
+            s.holds(work);
+        }
+        s.task("Mend the links", "links", None);
+        let mut tui = s.bridge();
+        let mut at = |w| line(&mut tui, w, 30).0;
+        let lead = "█  Write the bread and pastry chapter · Thinking · <1 min";
+        let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert_eq!(
+            words(&at(100)),
+            format!("{} 2 working · 1 waiting", words(lead))
+        );
+        assert_eq!(words(&at(80)), format!("{} 2 working", words(lead)));
+        assert_eq!(words(&at(64)), words(lead));
+        assert_eq!(at(52), "█  Write the bread and pastry chapter · <1 min");
+        assert_eq!(at(40), "█  Write the bread and pas… · <1 min");
+    }
+
+    #[test]
+    fn a_line_stays_until_an_end_was_seen_and_gives_its_row_back_in_that_frame() {
+        let s = Ship::new();
+        s.l.say(s.talk, "Write the book", None).unwrap();
+        pause();
+        let work = s.offered("Write the soup chapter");
+        let run = s.begins(work);
+        let mut tui = s.bridge();
+        assert!(
+            line(&mut tui, 100, 30)
+                .0
+                .starts_with("▒  Write the soup chapter")
+        );
+        // it ends while they look at something else
+        tui.go(View::World);
+        s.ends(run, work, TaskStatus::Done);
+        tui.refresh();
+        assert_eq!(
+            line(&mut tui, 100, 30).0,
+            "░  Write the soup chapter · done"
+        );
+        // Work tells it all by itself
+        tui.go(View::Deck);
+        assert!(!line(&mut tui, 100, 30).0.contains("soup"));
+        tui.go(View::Chat);
+        assert_eq!(line(&mut tui, 100, 30).0, "│");
+        assert_eq!(tui.place, Place::Header);
+        let first = drawn(&mut tui, 100, 30);
+        assert_eq!(
+            first,
+            drawn(&mut tui, 100, 30),
+            "that is the frame that stays"
+        );
+    }
+
+    #[test]
+    fn a_hidden_panel_leaves_its_place_to_the_line_at_any_width() {
+        let s = busy();
+        let mut tui = s.bridge_of(Plain);
+        assert!(line(&mut tui, 200, 40).0.starts_with("⚑  Do we cover"));
+        assert_eq!(tui.place, Place::Line);
+    }
+
+    #[test]
+    fn a_new_talk_says_what_is_under_way_beside_it() {
+        let mut s = Ship::new();
+        let work = s.task("Write the soup chapter", "book", None);
+        s.begins(work);
+        s.holds(work);
+        let mut tui = s.bridge();
+        assert!(tui.at_home());
+        let home = part(&drawn(&mut tui, 100, 30), 0, 100).join("\n");
+        let told = "█  Write the soup chapter · Thinking · <1 min";
+        assert!(home.contains(told), "{home}");
+    }
+
+    #[test]
+    fn a_long_question_leaves_the_card_its_rows_on_a_small_screen() {
+        let s = Ship::new();
+        s.l.say(s.talk, "Write the book", None).unwrap();
+        let asks = s.task("Write the pasta chapter", "book", None);
+        let what = "The notes on fresh pasta say two eggs for each 200 g, the ones on dried pasta \
+            say none, and one page says both. Which of them is the chapter to go by, and what is \
+            to become of the page that says both?";
+        s.asks(s.begins(asks), what);
+        let mut tui = s.bridge();
+        let rows = part(&drawn(&mut tui, 80, 24), 0, 80);
+        let whole = rows
+            .join(" ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            whole.contains("the page that says both? │ “Write the pasta chapter” waits"),
+            "{rows:#?}"
+        );
+        assert!(whole.contains("Yes No Something else…"), "{rows:#?}");
+        let (line, _) = line(&mut tui, 80, 24);
+        assert!(
+            line.starts_with("⚑  The notes on fresh pasta say") && line.ends_with("…   F3 answer"),
+            "{line}"
+        );
     }
 }

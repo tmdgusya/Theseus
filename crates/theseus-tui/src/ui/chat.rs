@@ -716,6 +716,11 @@ impl Tui {
             out.extend(lines(&unreadable(why), s.red));
             out.extend(lines(MEND, s.dim));
         }
+        // nothing else says it here
+        out.extend(
+            self.told_in_short(w, false, s)
+                .filter(|_| self.underway.is_open()),
+        );
         if let Some(t) = &self.ground.now {
             out.extend(lines(&format!("✗ {}.", t.what()), s.red));
             out.extend(lines(t.safe(), s.base));
@@ -784,6 +789,8 @@ impl Tui {
         let col = column(area);
         let low = body.y + body.height;
         let mut top = low;
+        // what is under way has the row between the talk and the box
+        let line = u16::from(self.place == Place::Line);
         let gone = self.cast_off.map_or(1.0, |at| eased(at, CAST_OFF));
         if gone < 1.0 {
             let from = f64::from(self.chat.home_box);
@@ -931,11 +938,11 @@ impl Tui {
         self.talk_box(
             buf,
             Rect {
-                y: top,
+                y: top + line,
                 height: bh,
                 ..col
             },
-            shown > 0,
+            shown > 0 && line == 0,
             s,
         )
     }

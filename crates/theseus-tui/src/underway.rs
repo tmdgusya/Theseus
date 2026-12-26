@@ -98,6 +98,23 @@ impl Work {
 }
 
 impl Underway {
+    pub fn works(&self) -> impl Iterator<Item = &Work> {
+        self.goals.iter().flat_map(|g| &g.works)
+    }
+
+    /// Work is open, or it ended and that was not seen yet.
+    pub fn is_open(&self) -> bool {
+        !self.asks.is_empty()
+            || self.works().any(|w| w.task.is_some())
+            || self.ended.iter().any(|o| o.news)
+    }
+
+    /// The work begun last: of what somebody is on, else of what waits.
+    pub fn newest(&self) -> Option<&Work> {
+        let all = self.works().filter(|w| w.task.is_some());
+        all.max_by_key(|w| (w.goes(), w.since, w.task))
+    }
+
     /// Those that failed and were not seen yet, the newest first.
     pub fn failures(&self) -> impl Iterator<Item = &Over> {
         let failed = |o: &&Over| o.news && o.how == How::Failed;
