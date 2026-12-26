@@ -418,6 +418,8 @@ const FRAME: Duration = Duration::from_millis(100);
 pub(crate) const OARS_REST: &str = "│││";
 /// How long the oars stay in one place.
 const BEAT: Duration = Duration::from_millis(250);
+/// How long the light over the names of work stays in one place.
+const GLINT: Duration = Duration::from_millis(100);
 /// How often to ask after what does not say that it is done.
 const BUSY: Duration = Duration::from_millis(20);
 /// A running execution with no journal write for this long has gone quiet.
@@ -562,9 +564,11 @@ pub struct Tui {
     /// The shield as it was last looked at: it can be turned from elsewhere.
     shielded: bool,
     /// What the clock had moved in the last frame ([`Tui::steps`]).
-    drawn_steps: (u128, u128, i64),
+    drawn_steps: (u128, u128, i64, u128),
     /// The last frame has oars in it.
     pub(crate) oars_shown: Cell<bool>,
+    /// The last frame has the name of work in it that light goes over.
+    pub(crate) glint_shown: Cell<bool>,
     /// A readable ledger has been seen: what changes after that is news.
     loaded: bool,
     pub(crate) fresh: BTreeMap<Fresh, Instant>,
@@ -751,6 +755,7 @@ impl Tui {
             shielded: false,
             drawn_steps: Default::default(),
             oars_shown: Cell::new(false),
+            glint_shown: Cell::new(false),
             loaded: false,
             fresh: BTreeMap::new(),
             shown: RefCell::default(),
@@ -897,6 +902,15 @@ impl Tui {
         ["╲╲╲", "│││", "╱╱╱", "│││"][beat as usize]
     }
 
+    /// How many steps the light over the names of work has gone. One clock for all of them, so that
+    /// the same name in two places is lit in the same place. `None`: nothing moves.
+    pub(crate) fn glint_step(&self) -> Option<usize> {
+        self.motion.then(|| {
+            self.glint_shown.set(true);
+            (self.started.elapsed().as_millis() / GLINT.as_millis()) as usize
+        })
+    }
+
     /// The opening screen: nothing has been said yet, and nothing waits for an answer.
     pub(crate) fn at_home(&self) -> bool {
         self.view == View::Chat
@@ -1025,16 +1039,24 @@ impl Tui {
         self.oars_shown.get() && self.motion && (self.rowing() || self.speaking.is_some())
     }
 
-    /// The frame is drawn: whether oars are in it is known only now.
+    /// The frame is drawn: whether oars and lit names are in it is known only now.
     pub(crate) fn beats(&mut self) {
         if !self.beating() {
             self.drawn_steps.0 = 0;
         }
+        if !self.glinting() {
+            self.drawn_steps.3 = 0;
+        }
     }
 
-    /// What of the screen the clock moves in steps: the oars, the marks of what came, and the
-    /// minutes that work under way has taken.
-    fn steps(&self) -> (u128, u128, i64) {
+    /// Light goes over the name of work on the screen.
+    fn glinting(&self) -> bool {
+        self.glint_shown.get() && self.motion
+    }
+
+    /// What of the screen the clock moves in steps: the oars, the marks of what came, the minutes
+    /// that work under way has taken, and the light over its names.
+    fn steps(&self) -> (u128, u128, i64, u128) {
         let oars = match self.beating() {
             true => self.started.elapsed().as_millis() / BEAT.as_millis(),
             false => 0,
@@ -1052,7 +1074,11 @@ impl Tui {
             true => now() / 60,
             false => 0,
         };
-        (oars, marks, minute)
+        let glint = match self.glinting() {
+            true => self.started.elapsed().as_millis() / GLINT.as_millis(),
+            false => 0,
+        };
+        (oars, marks, minute, glint)
     }
 
     /// Whether the screen needs drawing: something changed, something moves, or the clock moved
@@ -1125,6 +1151,9 @@ impl Tui {
         if self.motion {
             if self.beating() {
                 step(self.started, BEAT);
+            }
+            if self.glinting() {
+                step(self.started, GLINT);
             }
             self.fresh.values().for_each(|at| step(*at, MARK));
         }

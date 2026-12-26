@@ -152,6 +152,8 @@ pub(crate) struct Said {
     begins: bool,
     /// The first and the last row that say how this work ended.
     pub over: Option<TaskId>,
+    /// Somebody is on the work it names: light goes over the name, which is this wide in full.
+    pub glints: Option<usize>,
     /// It is the first row of this.
     pub spot: Option<Spot>,
     /// The picture it is a row of, which of them it is, and the column the picture begins at.
@@ -264,6 +266,7 @@ impl Said {
             apart: Vec::new(),
             begins: false,
             over: None,
+            glints: None,
             spot: None,
             picture: None,
         }
@@ -963,7 +966,13 @@ impl Tui {
                 width: col.width.saturating_sub(4),
                 height: 1,
             };
-            put(buf, line, 0, &said.line());
+            let mut words = said.line();
+            if let Some(whole) = said.glints {
+                // only here, so that a name out of sight costs no frames
+                let name = words.spans[1].clone();
+                words.spans.splice(1..2, self.glint(&name, 0, whole));
+            }
+            put(buf, line, 0, &words);
             for (from, cols, to) in said.links() {
                 lead_to(buf, (line.x + from, y), *cols, to);
             }
