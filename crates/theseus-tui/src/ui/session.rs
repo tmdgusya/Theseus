@@ -111,10 +111,11 @@ impl Tui {
         let picked = choices.iter().position(|(c, _)| session.pick == Some(*c));
         let picked = picked.and_then(|i| rows.iter().position(|row| row.contains(&i)));
         let high = usize::from(col.height);
-        let buttons = in_sight(rows.len(), high.saturating_sub(SAYS), picked);
+        let on_talk = session.from.is_some() && session.pick == Some(Choice::Talk(task));
+        let kept = SAYS + usize::from(on_talk);
+        let buttons = in_sight(rows.len(), high.saturating_sub(kept), picked);
         let foot = buttons.len() as u16;
         let mut head = self.session_head(&session, usize::from(col.width), s);
-        let on_talk = session.from.is_some() && session.pick == Some(Choice::Talk(task));
         let most = high.saturating_sub(buttons.len() + SAYS);
         cut_head(&mut head, most, on_talk);
         for (i, line) in head.iter().enumerate() {

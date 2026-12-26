@@ -400,6 +400,20 @@ fn what_a_pick_takes_can_be_read_on_a_page_of_few_rows() {
                 walk(&mut walker, "press Right");
             }
             let of = |w: &Walker<Crew>| format!("{h} rows, asks {asks}\n{}", shown(w.frame()));
+            // the way back to the talk stands in the head, and is there while the keys are on it
+            let on_it = |w: &Walker<Crew>| shown(w.frame()).contains("Enter open it");
+            let there = (0..12)
+                .take_while(|_| !on_it(&walker) && walk(&mut walker, "press Right").is_empty());
+            let there = there.count();
+            assert!(on_it(&walker), "{}", of(&walker));
+            assert!(
+                shown(walker.frame()).contains("▸ From the talk"),
+                "{}",
+                of(&walker)
+            );
+            for _ in 0..there {
+                walk(&mut walker, "press Left");
+            }
             let before = walker.heard.len();
             for n in 0.. {
                 assert!(n < 200, "Enter leads nowhere: {}", of(&walker));
