@@ -139,10 +139,16 @@ fn raise(shield: &Shield, tools: &Tools) -> Result<(), Why> {
 
 /// Why this system lets bwrap make no shield, by what it said and how the system is set.
 fn barred(said: &str) -> Why {
-    let set = |name: &str| {
+    let ids = std::fs::read_to_string("/proc/self/uid_map").unwrap_or_default();
+    let inside = ids.split_whitespace().next_back() != Some("4294967295");
+    barred_by(said, inside, |name| {
         let value = std::fs::read_to_string(Path::new("/proc/sys").join(name));
-        value.ok().and_then(|v| v.trim().parse::<u64>().ok())
-    };
+        value.ok().and_then(|v| v.trim().parse().ok())
+    })
+}
+
+/// `inside`: this runs in a space of users that somebody made.
+fn barred_by(said: &str, inside: bool, set: impl Fn(&str) -> Option<u64>) -> Why {
     let turned_off = |what: &str| Why {
         reason: "This system does not let programs make the private spaces that bwrap needs."
             .into(),
@@ -150,20 +156,19 @@ fn barred(said: &str) -> Why {
             "This lets every program make them, until the next start of the system: `sudo sysctl -w {what}`."
         )),
     };
-    if set("kernel/apparmor_restrict_unprivileged_userns") == Some(1) {
-        return turned_off("kernel.apparmor_restrict_unprivileged_userns=0");
-    }
-    if set("kernel/unprivileged_userns_clone") == Some(0) {
-        return turned_off("kernel.unprivileged_userns_clone=1");
-    }
-    let ids = std::fs::read_to_string("/proc/self/uid_map").unwrap_or_default();
-    let inside = ids.split_whitespace().next_back() != Some("4294967295");
+    // before the rest, which is the whole system's and can be seen from inside too
     if inside && set("user/max_user_namespaces") == Some(0) {
         return Why {
             reason: "I run behind a shield already, and inside of one no other can be raised."
                 .into(),
             help: None,
         };
+    }
+    if set("kernel/apparmor_restrict_unprivileged_userns") == Some(1) {
+        return turned_off("kernel.apparmor_restrict_unprivileged_userns=0");
+    }
+    if set("kernel/unprivileged_userns_clone") == Some(0) {
+        return turned_off("kernel.unprivileged_userns_clone=1");
     }
     if set("user/max_user_namespaces") == Some(0) {
         return turned_off("user.max_user_namespaces=15000");
@@ -324,6 +329,26 @@ fn fits(pattern: &str, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn it_tells_what_bars_the_shield() {
+        let apparmor = ("kernel/apparmor_restrict_unprivileged_userns", 1);
+        let clone = ("kernel/unprivileged_userns_clone", 0);
+        let none = ("user/max_user_namespaces", 0);
+        for (inside, set, says) in [
+            (false, vec![apparmor], "restrict_unprivileged_userns=0"),
+            (false, vec![clone], "unprivileged_userns_clone=1"),
+            (false, vec![none], "max_user_namespaces=15000"),
+            (true, vec![none], "behind a shield already"),
+            (true, vec![apparmor, none], "behind a shield already"),
+            (true, vec![apparmor], "restrict_unprivileged_userns=0"),
+            (false, vec![], "cannot make one here: no."),
+        ] {
+            let value = |name: &str| set.iter().find(|s| s.0 == name).map(|s| s.1);
+            let why = barred_by("so\nno.\n", inside, value).to_string();
+            assert!(why.contains(says), "{inside} {set:?}: {why}");
+        }
+    }
 
     /// The script, run where nothing is kept, and told that all of it is.
     #[test]

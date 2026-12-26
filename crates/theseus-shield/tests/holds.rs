@@ -3,7 +3,7 @@
 #![cfg(target_os = "linux")]
 
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use theseus_shield::{Run, Shield, State};
@@ -310,7 +310,12 @@ fn work_goes_on_as_before() {
     assert_eq!(sh(&run, &dir, "kill -9 $$").0, None, "it died of a signal");
     assert_eq!(said("echo out; echo err >&2"), "out\nerr");
     assert_eq!(said("cat"), "", "nothing comes in");
-    assert_eq!(said("ls /proc/self/fd | tr '\\n' ' '"), "0 1 2 3");
+    // what is open in it is what a command without the shield finds open, which may be more than the
+    // first three: whoever started this may have left something
+    let open = "ls /proc/self/fd | tr '\\n' ' '";
+    let plain = Command::new("sh").args(["-c", open]).output().unwrap();
+    let plain = String::from_utf8(plain.stdout).unwrap();
+    assert_eq!(said(open), plain.trim_end());
     assert_eq!(
         said("id -u"),
         format!("{}", rustix::process::getuid().as_raw())
