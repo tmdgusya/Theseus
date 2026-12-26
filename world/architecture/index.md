@@ -12,3 +12,4 @@
 - [logbook.md](logbook.md) — Logbook: the ship's day in plain human words, not one line embellished
 - [fantasy-tasks.md](fantasy-tasks.md) — Fantasy tasks and lineage: dreams drop anchor in reality and never become knowledge
 - [self-improvement.md](self-improvement.md) — Self-improvement: rigging, hull, keel, procedure library, evaluation sets
+- [memory.md](memory.md) — Memory

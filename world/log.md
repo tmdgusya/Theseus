@@ -2,6 +2,8 @@
 
 ## 2026-12-26
 
+- Creation: [Memory](architecture/memory.md) — 지난 대화를 찾아 근거와 함께 답하는 기억 구조의 설계 문서예요. 상태 그림, 저장하는 것, 함수 두 개의 약속, 고장과 복구, 한국어 검색 비교, 그리고 약속마다 검사와 증명 결과를 담았어요. 기능은 아직 만들지 않았어요.
+
 - Creation: [Memory is proved, not only model-checked](decisions/2026-12-26-memory-is-proved.md) — 기억은 틀려도 티가 나지 않고 끝없이 늘어나서, 작은 크기만 검사하는 방식으로는 부족해요. 예전에 비용 때문에 쓰지 않기로 한 증명을 이 부분에만 더하는 이유를 적었어요. 다른 부분은 지금처럼 검사만 해요.
 
 - Creation: [시각적 완성도가 정말 중요해 항상 기억해둬](always/rule-1.md) — The sovereign holds work to this from now on, by their pick on offer/1.; verified by human:owner
