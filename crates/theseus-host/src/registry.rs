@@ -26,6 +26,7 @@ pub struct Call<'a> {
     pub stopped: &'a dyn Fn() -> bool,
     /// The folder relative paths are in, when it is not this process's own.
     pub dir: Option<&'a Path>,
+    pub(crate) shield: &'a theseus_shield::Shield,
     pub(crate) background: &'a effects::Background,
     /// What the model is told beside the result.
     pub(crate) note: Cell<Option<String>>,

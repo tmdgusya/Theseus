@@ -366,7 +366,7 @@ fn name_model(text: &str, aliases: &[String], model: &str) -> Result<String, Str
 
 /// Puts `text` in `file`'s place at once. A new file is for the user alone, since it may come to
 /// hold keys; one that exists keeps its mode, and a link to it stays a link.
-fn replace(file: &Path, text: &str) -> std::io::Result<()> {
+pub(crate) fn replace(file: &Path, text: &str) -> std::io::Result<()> {
     let (file, permissions) = match std::fs::canonicalize(file) {
         Ok(real) => {
             let permissions = std::fs::metadata(&real)?.permissions();

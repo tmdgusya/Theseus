@@ -9,6 +9,7 @@ use std::path::Path;
 use std::process::Command;
 
 use theseus_host::ledger::{Ledger, Origin};
+use theseus_host::shield::Shield;
 use theseus_host::{Completion, Engine, Launch, RunOutcome};
 
 /// Not a test of its own: the other process, as `theseus why` would be one. It looks into the
@@ -47,9 +48,10 @@ fn launch(code: String) -> Launch {
     }
 }
 
-/// Runs `code` where `rules`, if any, is a link to the ledger. `DIR` is the folder. What the script
-/// was told, and what another process sees afterwards of the two executions there are.
-fn after(code: &str, rules: Option<&str>) -> (String, String) {
+/// Runs `code` where `rules`, if any, is a link to the ledger, with the shield on or off. `DIR` is
+/// the folder. What the script was told, and what another process sees afterwards of the two
+/// executions there are.
+fn after(code: &str, rules: Option<&str>, shield: bool) -> (String, String) {
     let dir = tempfile::tempdir().unwrap();
     let at = |p: &str| dir.path().join(p);
     std::env::set_current_dir(dir.path()).unwrap();
@@ -58,6 +60,7 @@ fn after(code: &str, rules: Option<&str>) -> (String, String) {
     }
     let db = at(".theseus/l.db");
     let mut engine = Engine::new(Ledger::open(&db).unwrap());
+    engine.keep_behind(Shield::with_settings(shield, vec![at("config")]));
     symlink(&db, at("link")).unwrap();
     symlink(at(".theseus"), at("folder")).unwrap();
     std::fs::hard_link(&db, at("a/hard")).unwrap();
@@ -83,6 +86,14 @@ fn after(code: &str, rules: Option<&str>) -> (String, String) {
 #[test]
 fn no_call_costs_the_ledger_its_locks() {
     let mut harmed = Vec::new();
+    for shield in [false, true] {
+        harmed.extend(harm(shield));
+    }
+    assert!(harmed.is_empty(), "{}", harmed.join("\n"));
+}
+
+fn harm(shield: bool) -> Vec<String> {
+    let mut harmed = Vec::new();
     for way in [
         "DIR/.theseus/l.db",
         "DIR/.theseus/l.db-wal",
@@ -98,14 +109,21 @@ fn no_call_costs_the_ledger_its_locks() {
             format!("await fs.edit('{way}', [{{ old: 'x', new: 'y' }}])"),
             format!("await fs.write('{way}', 'x')"),
         ] {
-            let (said, seen) = after(&code, None);
+            let (said, seen) = after(&code, None, shield);
             if seen != "2 ok" {
                 harmed.push(format!("{code}: another process sees {seen}"));
             }
-            if !said.contains("theseus --db") {
+            let refused =
+                said.contains("theseus --db") || shield && said.contains("the shield keeps");
+            if !refused {
                 harmed.push(format!("{code}: said {said:?}"));
             }
         }
+    }
+    // a way that leads through the ledger as if it were a folder
+    let (said, seen) = after("await fs.write('.theseus/l.db/x', 'x')", None, shield);
+    if said.is_empty() || seen != "2 ok" {
+        harmed.push(format!("through the ledger: {said}, {seen}"));
     }
     // files nobody names: what git is told to leave out, read for a list and for a command's look
     for rules in [
@@ -116,11 +134,11 @@ fn no_call_costs_the_ledger_its_locks() {
         "a/.git/info/exclude",
     ] {
         for code in ["await fs.list('a/*')", "await sh('touch a/new')"] {
-            let (said, seen) = after(code, Some(rules));
+            let (said, seen) = after(code, Some(rules), shield);
             if (said.as_str(), seen.as_str()) != ("", "2 ok") {
                 harmed.push(format!("{code} with {rules}: {said}, {seen}"));
             }
         }
     }
-    assert!(harmed.is_empty(), "{}", harmed.join("\n"));
+    harmed
 }

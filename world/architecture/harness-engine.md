@@ -290,7 +290,7 @@ code(TS) ─▶ type stripping (oxc) ─▶ QuickJS context (fresh)
 
 - **Runtime**: `rquickjs`. A new Runtime per execution. Memory limit, stack limit, and a time limit via interrupts.
   If more isolation is needed, swap in `hyperlight-js` (QuickJS inside a micro-VM) behind the `ScriptRuntime` trait.
-- **YOLO**: the sandbox is not a permission barrier. It is only the execution medium. Capabilities come in through the host API, and the host API runs with the user's permissions.
+- **YOLO**: the sandbox is not a permission barrier. It is only the execution medium. Capabilities come in through the host API, and the host API runs with the user's permissions. With [the shield](../decisions/2026-12-26-shield-for-crews.md) on, which is the user's choice and off by default, `sh` and the file calls keep them everywhere but over Theseus's own things.
 - **Determinism shim**: `Date.now`, `new Date()`, `Math.random`, and `crypto.getRandomValues` are replaced with host calls that go through the journal.
   The only timer is the `sleep()` host call. There is no `fetch`, `require`, or `process`. So the same script with the same journal produces the same execution.
 - **State between executions**: interpreter state is discarded when an execution ends. Values that must carry over go in `memo`. All state lives in the Ledger.

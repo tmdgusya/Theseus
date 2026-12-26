@@ -17,6 +17,15 @@ pub struct Config {
     pub user: Option<PathBuf>,
 }
 
+/// The user's own file, whatever ship this is.
+pub fn users_own() -> Option<PathBuf> {
+    let dir = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
+    dir.map(|d| d.join("theseus/config.toml"))
+}
+
 impl Config {
     pub fn alone(path: impl Into<PathBuf>) -> Config {
         Config {
@@ -27,13 +36,9 @@ impl Config {
 
     /// `path` over the user's defaults.
     pub fn over_defaults(path: impl Into<PathBuf>) -> Config {
-        let dir = std::env::var_os("XDG_CONFIG_HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
         Config {
             path: path.into(),
-            user: dir.map(|d| d.join("theseus/config.toml")),
+            user: users_own(),
         }
     }
 
@@ -98,7 +103,7 @@ pub const MODES: &str = "takes ask, pilot, auto or yolo";
 /// in a message. (`[dreaming]` has its own.)
 const SETTINGS: &[&str] = &[
     "budget", "daily", "task", "run", "tokens", "cost", "turns", "bridge", "autonomy", "dreaming",
-    MODES,
+    "crew", "shield", MODES,
 ];
 
 /// `text` as TOML; a mistake comes with its line.

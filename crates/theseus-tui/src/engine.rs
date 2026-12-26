@@ -284,6 +284,10 @@ impl Engine {
         self.seen().map_or_else(|a| a.live.mode(), |b| b.mode())
     }
 
+    pub fn shield(&self) -> bool {
+        self.seen().map_or_else(|a| a.live.shield(), |b| b.shield())
+    }
+
     pub fn at_sea(&self) -> usize {
         self.seen().map_or_else(|a| a.live.at_sea(), |b| b.at_sea())
     }

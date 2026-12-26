@@ -7,6 +7,7 @@ What the [README](../README.md) leaves out: models, spending limits, the bridge 
 - [Models](#models)
 - [Spending limits](#spending-limits)
 - [The bridge](#the-bridge)
+- [The shield](#the-shield)
 - [Dreaming](#dreaming)
 - [Commands](#commands)
 
@@ -113,6 +114,51 @@ The bridge is the screen that `theseus` opens. Just type. Theseus answers, looks
 - **Back to the shell for a moment.** `Ctrl+Z`, or `kill -TSTP` from elsewhere, stops Theseus, and with it all work under way; `fg` in the same shell goes on. `Ctrl+C` quits.
 - **What moves** is drawn as often as your terminal shows it, up to 240 times a second, less over ssh, in tmux and on battery. The opening screen slows down after a minute without a key. `--no-motion` keeps the screen still.
 - **Colours.** `Ctrl+T` goes through the five palettes; `--palette` opens in one: `aegean` (the usual one), `labyrinth`, `minotaur`, `ariadne` (light) or `athena`.
+
+## The shield
+
+What work runs has your rights, so it can change what you can, Theseus's own records too: which work you picked, your rules, the mode the next session opens in. The shield takes that away and leaves the rest as it is. It is off until you turn it on.
+
+- **Turn it on** by saying so ("shield the crews") and picking it on the card, with `/shield on`, or in `~/.config/theseus/config.toml`:
+
+  ```toml
+  [crew]
+  shield = true
+  ```
+
+- **Turn it off** in the same ways: "take the shield down", `/shield off`, or `shield = false`. Only your own file counts. The same line in a project's file does nothing, and work behind the shield can change neither.
+- It holds in every window and project of yours, for each command that begins after the change. What is running goes on as it began.
+- While it is up, `shield` stands on the box beside the mode. `/shield` tells how it stands, what it keeps, and what is open all the same. `/why task/N` tells how many of the commands of some work ran behind it.
+- **What it keeps.** Commands can read the records (`theseus why` and `theseus log` work), and can change neither them nor the settings nor the `theseus` program. They cannot read your sign-ins. They cannot reach your service manager, your terminals or your desktop's sockets to have something run for them, and nothing they start outlives the run. The file calls of work are refused the same things.
+- **What it needs.** Linux and `bwrap`, from the package `bubblewrap`, and that you do not run Theseus as root. Theseus tries it by using it. If that fails, it says so once with what to do, and work goes on without: then `shield` is not on the box. On macOS and other systems only the file calls are kept from Theseus's own things; commands are not.
+- **On Ubuntu** 24.04 and 26.04 programs may not make the private spaces that `bwrap` needs. Only you can allow it, and Theseus names the command that does so until the next start of the system. To allow it for good, and to `bwrap` alone, give it a profile:
+
+  ```sh
+  # only where Ubuntu has a profile for bwrap already, as 26.04 does
+  sudo ln -s /etc/apparmor.d/bwrap-userns-restrict /etc/apparmor.d/disable/
+  sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict
+
+  sudo tee /etc/apparmor.d/bwrap <<'END'
+  abi <abi/4.0>,
+  profile bwrap /usr/bin/bwrap flags=(unconfined) {
+    userns,
+  }
+  END
+  sudo apparmor_parser -r /etc/apparmor.d/bwrap
+  ```
+
+  Any program can then get such a space by way of `bwrap`, which is what Ubuntu holds back. Ubuntu 22.04 needs none of this.
+
+**What does not work behind it:** `sudo` and other programs that change who you are; a sandbox inside the shield, such as the one Chrome makes for itself (`--no-sandbox` turns that off) or `bwrap`; what asks your session for something, such as `systemctl --user`, the keyring (and `gh`, where its token is kept there) and notifications. Signing commits with a gpg passphrase asks in vain; the ssh agent works. Files that belong to root look as if they were nobody's.
+
+**What it does not stop.** It is there for accidents and direct attempts, and is no wall against a program made to break out:
+
+- What you start later runs outside. A command can still write `~/.bashrc`, a program in your path, or something that starts when you sign in.
+- A commit can hold a forged `.theseus/ledger.sqlite`, and your own `git merge` or `git checkout` would write it over yours. If a branch touches `.theseus/`, do not take it.
+- Some doors lead out: Docker, `ssh` to your own computer, and programs that take orders over a local port or from the X server.
+- The records of your other projects are open, as all other files are. So are keys in environment variables.
+
+[The design](../world/decisions/2026-12-26-shield-for-crews.md) has the whole list.
 
 ## Dreaming
 

@@ -67,6 +67,7 @@ struct Recorder {
     first: Rc<RefCell<Option<PathBuf>>>,
     speaking: Rc<RefCell<Option<Speaking>>>,
     mode: Rc<Cell<Option<Mode>>>,
+    shield: Rc<Cell<bool>>,
     /// The words of the card that offers yolo, as the engine has them.
     yolo: Rc<RefCell<Option<ActOption>>>,
     /// A command that makes no sense now, and why.
@@ -268,6 +269,9 @@ impl Bridge for Recorder {
     }
     fn mode(&self) -> Option<Mode> {
         self.mode.get()
+    }
+    fn shield(&self) -> bool {
+        self.shield.get()
     }
     fn set_mode(&mut self, mode: Mode, how: &str) -> Reply {
         self.mode.set(Some(mode));
@@ -3882,6 +3886,22 @@ fn the_mode_is_always_beside_the_box_and_shift_tab_goes_round() {
     h.press(KeyCode::Enter);
     let s = h.screen();
     assert!(s.contains("yolo by Shift+Tab · /autonomy explains"), "{s}");
+}
+
+/// The shield is named beside the mode while it is up, and nothing speaks of it while it is not.
+#[test]
+fn the_shield_is_beside_the_mode_while_it_is_up() {
+    for (w, ht) in [(40, 12), (80, 24), (120, 40)] {
+        let mut h = opened(w, ht);
+        h.sent.mode.set(Some(Mode::Pilot));
+        assert!(!h.screen().contains("shield"));
+        for up in [true, false] {
+            h.sent.shield.set(up);
+            h.tui.refresh_if_due();
+            let s = h.screen();
+            assert_eq!(s.contains("┗━ pilot · shield "), up, "{w}×{ht}:\n{s}");
+        }
+    }
 }
 
 /// The words of the engine's own card.

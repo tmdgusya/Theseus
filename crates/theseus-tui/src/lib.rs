@@ -257,6 +257,11 @@ pub trait Bridge {
     fn mode(&self) -> Option<Mode> {
         None
     }
+    /// Whether the commands of crews are kept from what is Theseus's own, shown beside the mode while
+    /// it is so. Asked for every frame, like the mode.
+    fn shield(&self) -> bool {
+        false
+    }
     /// The sovereign sets the mode; `how` says what they did, for the record. Ok: what it means,
     /// in a line.
     fn set_mode(&mut self, _mode: Mode, _how: &str) -> Reply {
@@ -353,6 +358,9 @@ pub trait Live: Send + Sync {
     fn speaking(&self) -> Option<Speaking>;
     fn hush(&self) -> bool;
     fn mode(&self) -> Option<Mode>;
+    fn shield(&self) -> bool {
+        false
+    }
     fn at_sea(&self) -> usize;
 }
 
