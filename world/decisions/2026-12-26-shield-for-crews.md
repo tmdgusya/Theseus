@@ -1,7 +1,7 @@
 ---
 type: Decision
 title: A shield around what is Theseus's own
-description: Commands of a crew keep the user's rights everywhere except over Theseus's own records, settings and keys. Proposed, not built.
+description: Commands of a crew keep the user's rights everywhere except over Theseus's own records, settings and keys. Built as an option that is off until the user turns it on.
 status: draft
 tags: [execution, permissions, sandbox, yolo]
 generated: {by: "claude-code/opus-5.6", at: "2026-12-26T01:30:00Z"}
@@ -23,7 +23,7 @@ theseus:
 
 # A shield around what is Theseus's own
 
-This is a proposal. Nothing of it is built. [The execution environment is YOLO](2026-12-19-yolo-execution.md) and [Article 6](../philosophy/charter.md) say "no sandbox", so building it needs the user's yes to a change of both.
+The user decided on 2026-12-26: build it, leave it **off**, and decide about the default after trying it. So [the execution environment is YOLO](2026-12-19-yolo-execution.md) and [Article 6](../philosophy/charter.md) stand unchanged: without the user's own choice there is no sandbox.
 
 ## What it is for
 
@@ -31,8 +31,8 @@ Two things are often called a sandbox. They are separate choices.
 
 | | Protects | Costs the work |
 |---|---|---|
-| **Shield** (proposed) | Theseus's Ledger, settings, sign-ins and program from the crews | Nothing we found but `sudo` and the user's session services |
-| **Fence** (not proposed) | The rest of the computer from the crews | Caches, toolchains, installs, network |
+| **Shield** | Theseus's Ledger, settings, sign-ins and program from the crews | Nothing we found but `sudo` and the user's session services |
+| **Fence** (left out) | The rest of the computer from the crews | Caches, toolchains, installs, network |
 
 With the shield, YOLO stays: no question, no approval, and files, builds, network and pushes as before. What changes is that "only the user decides" is true against a command too, not only against accidents.
 
@@ -58,9 +58,9 @@ With the shield, YOLO stays: no question, no approval, and files, builds, networ
 4. **One list.** What is protected is named in one place, and all three use it.
 5. **macOS.** `sandbox-exec` can express "everything but these paths". It is marked deprecated, and nothing here was tried on a Mac.
 
-**Where it cannot be had.** Some systems have no `bwrap`, or forbid the user namespaces it needs, as some Ubuntu releases do. Theseus tries it once when it opens, by running it. If that fails, work goes on without a shield, the bridge says so once with the way to get it, and each run records whether it was shielded.
+**Where it cannot be had.** This matters only once the user turned it on. Some systems have no `bwrap`, or forbid the user namespaces it needs, as some Ubuntu releases do. Theseus tries it by running it, when it opens or when the shield is turned on. If that fails, work goes on without a shield, the bridge says so once with the way to get it, and each run records whether it was shielded.
 
-**Choosing.** `[crew] shield = true | false` in the user's own configuration, or by saying so and picking. A project's file cannot turn it off.
+**Choosing.** Off by default. `[crew] shield = true` in the user's own configuration turns it on, or saying so and picking. A project's file can neither turn it on nor off.
 
 ## What was tried
 
@@ -88,12 +88,10 @@ So it stops accidents and direct attempts, and makes a forged pick hard. It is n
 
 1. The list of protected paths and the check in `fs.write` and `fs.edit`. This works on every system.
 2. `bwrap` for `sh` and for Theseus's own `git`, the trial at the start, and the record per run.
-3. The setting, by configuration and by talking; the words of Article 6, the YOLO decision and the README.
+3. The setting, by configuration and by talking, and the README.
 4. The table above as tests that run real commands, and a build of Theseus itself under the shield.
 5. macOS, once somebody can try it on one.
 
-## To decide
+## Still to decide
 
-1. **Shall the shield be built?** Recommended: yes.
-2. **On by default?** Recommended: yes, since the work loses almost nothing, and one line turns it off.
-3. **The fence.** Recommended: leave it out.
+Whether it is on by default. The user decides after trying it; that would change Article 6 and the YOLO decision. The fence stays out.
