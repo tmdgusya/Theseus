@@ -60,8 +60,8 @@ pub struct Role {
     /// The host functions bound for the role, [`UNIVERSAL`] included.
     #[serde(serialize_with = "grant_names")]
     pub grant: Grant,
-    /// Model requests a run of this role may make.
-    pub turns: u32,
+    /// The most model requests a run of this role may make, if a World doc says so.
+    pub turns: Option<u32>,
     /// Title words that send an unassigned Task to this role.
     pub keywords: Vec<String>,
     /// Its runs must use a provider other than the runs whose work it reviews (charter
@@ -228,7 +228,7 @@ impl Role {
                     .grant
                     .ok_or_else(|| missing("`theseus.role.grant`"))?,
             )?,
-            turns: fields.turns.unwrap_or(30),
+            turns: fields.turns,
             keywords: fields.keywords.unwrap_or_default(),
             independent: fields.independent.unwrap_or(false),
             source: vec![source.to_owned()],
@@ -256,8 +256,8 @@ impl Role {
         if let Some(g) = fields.grant {
             self.grant = grant(source, g)?;
         }
-        if let Some(turns) = fields.turns {
-            self.turns = turns;
+        if fields.turns.is_some() {
+            self.turns = fields.turns;
         }
         if let Some(keywords) = fields.keywords {
             self.keywords = keywords;

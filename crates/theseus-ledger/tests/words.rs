@@ -124,6 +124,7 @@ fn attempt(retry_of: Option<RunId>) -> Attempt {
     Attempt {
         chain: vec!["deep".into(); 9],
         retry_of,
+        goes_on: None,
     }
 }
 

@@ -35,6 +35,7 @@ pub fn briefing(
     let decisions = Decisions::read(ledger.reading()).map_err(fail)?;
     let parts = [
         work(task),
+        taken_up(ledger, task)?,
         agreed(ledger, task)?,
         since(words),
         world.map_or_else(String::new, |w| rules(&Rules::of(&decisions, w))),
@@ -54,6 +55,27 @@ in your report. Read more with thread.task() and canon.*, and end with report.";
 
 fn work(task: &Task) -> String {
     format!("Your Task is {} \"{}\".\n", task.id, task.title)
+}
+
+/// The work that a limit ended and this goes on with; its transcript stands before the briefing.
+fn taken_up(ledger: &Ledger, task: &Task) -> Result<String, Failure> {
+    let of = match goes_on(ledger, task)? {
+        true => ledger.tries(task.id).map_err(fail)?,
+        false => None,
+    };
+    Ok(of.map_or_else(String::new, |of| {
+        format!(
+            "It goes on with the work of {of}: all that stands before this message. A limit ended \
+             that, not you. What was done is done and in place, so do not start over: go on from \
+             there.\n"
+        )
+    }))
+}
+
+/// Whether the first run of `task` went on from the transcript of the work it tries again.
+fn goes_on(ledger: &Ledger, task: &Task) -> Result<bool, Failure> {
+    let runs = ledger.runs_of(task.id).map_err(fail)?;
+    Ok(runs.first().is_some_and(|r| r.branch_from.is_some()))
 }
 
 /// Briefing.tla `AgreedIsTold` and `PlanIsTold`: whole, and whose words are whose.
@@ -258,7 +280,11 @@ fn thread(task: &Task, world: Option<&Bundle>) -> String {
 /// The work it is part of, the try before it, and what the Tasks it waited for reported.
 fn earlier(ledger: &Ledger, task: &Task) -> Result<String, Failure> {
     let mut out = String::new();
-    let tried = ledger.tries(task.id).map_err(fail)?;
+    // what it goes on with stands before all of this
+    let tried = match goes_on(ledger, task)? {
+        true => None,
+        false => ledger.tries(task.id).map_err(fail)?,
+    };
     let reports = task.after.len() + usize::from(tried.is_some());
     let each = EARLIER / reports.max(1);
     if let Some(parent) = task.parent {

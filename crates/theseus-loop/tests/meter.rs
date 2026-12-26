@@ -166,6 +166,7 @@ async fn a_spent_budget_ends_the_loop_before_the_model_is_asked_again() {
     let end = StopReason::Budget {
         turns: 3,
         spend: Some(json!({ "limit": 250, "spent": 300 })),
+        set_by: None,
     };
     assert_eq!(out.exit, Exit::Ended(end.clone()));
     // Three requests went out; the fourth turn never did.

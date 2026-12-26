@@ -8,6 +8,7 @@ use serde_json::Value;
 use theseus_dream::{Allowance, DreamConfig};
 use theseus_host::ledger::{
     Budgets, Cap, Ledger, Overrun, Remaining, Spend, SpendGroup, SpendOf, SpendRow, Spender,
+    out_of_turns,
 };
 
 use crate::config::{Config, typed};
@@ -97,8 +98,20 @@ fn caps(b: &Budgets) -> String {
         "daily {} · task {} · run {}",
         cap(&b.daily),
         cap(&b.task),
-        cap(&b.run)
+        run_cap(b)
     )
+}
+
+/// What a run may take: tokens and money, and turns where that is limited.
+fn run_cap(b: &Budgets) -> String {
+    let Some(n) = b.turns else {
+        return cap(&b.run);
+    };
+    let turns = format!("{n} turn{}", if n == 1 { "" } else { "s" });
+    match b.run == Cap::default() {
+        true => turns,
+        false => format!("{} or {turns}", cap(&b.run)),
+    }
 }
 
 /// `theseus budget`: the budgets in force, then a day's spend against them (today's dreams
@@ -178,20 +191,16 @@ pub fn today(ledger: Option<&Ledger>, limits: &Limits) -> Result<String, String>
     if let Some(l) = ledger {
         let a = Allowance::today(l, &limits.dream).map_err(|e| e.to_string())?;
         if a.spent.requests > 0 {
-            out.push(format!(
-                "  of it dreams: {} of the {} tokens they may use",
-                grouped(a.spent.tokens.total()),
-                grouped(a.tokens)
-            ));
+            out.push(format!("  of it dreams: {}", dreamt(&a)));
         }
     }
     out.extend([String::new(), "Limits".to_owned()]);
     for (of, c) in [
-        ("a day", &budgets.daily),
-        ("a task", &budgets.task),
-        ("a run", &budgets.run),
+        ("a day", cap(&budgets.daily)),
+        ("a task", cap(&budgets.task)),
+        ("a run", run_cap(&budgets)),
     ] {
-        out.push(format!("  {of}: {}", cap(c)));
+        out.push(format!("  {of}: {c}"));
     }
     out.push(String::new());
     out.push(format!(
@@ -230,16 +239,42 @@ fn brief(s: &Spend) -> String {
     }
 }
 
-/// The day's dreams against their share of the day's budget (`dreaming.budget_share`).
+/// What the day's dreams used, and of how much where that is limited, in a few words.
+pub fn dreamt(a: &Allowance) -> String {
+    let used = grouped(a.spent.tokens.total());
+    match (a.tokens, a.cost) {
+        (Some(most), None) => format!("{used} of the {} tokens they may use", grouped(most)),
+        (None, None) => format!("{used} tokens"),
+        (most, Some(cost)) => {
+            let most = most.map_or_else(String::new, |t| format!("{} tokens or ", grouped(t)));
+            format!(
+                "{used} tokens, ${:.2}, of the {most}${cost:.2} they may use",
+                a.spent.cost
+            )
+        }
+    }
+}
+
+/// `spent` of `cap` tokens, or of no limit.
+pub fn within(spent: u64, cap: Option<u64>) -> String {
+    match cap {
+        Some(cap) => format!("{} of {} tokens", grouped(spent), grouped(cap)),
+        None => format!("{} tokens", grouped(spent)),
+    }
+}
+
+/// The day's dreams against their share of the day's budget (`dreaming.budget_share`), if a limit
+/// gives them one.
 pub fn dreams(a: &Allowance, share: f64) -> String {
-    let mut line = format!(
-        "dreams spent {} of {} tokens ({:.0}% of the daily budget)",
-        grouped(a.spent.tokens.total()),
-        grouped(a.tokens),
-        share * 100.0
-    );
+    let mut line = format!("dreams spent {}", within(a.spent.tokens.total(), a.tokens));
+    if a.tokens.is_some() {
+        line.push_str(&format!(" ({:.0}% of the daily budget)", share * 100.0));
+    }
     if let Some(cap) = a.cost {
         line.push_str(&format!(", ${:.4} of ${cap:.4}", a.spent.cost));
+    }
+    if a.unlimited() {
+        line.push_str("; no limit is set");
     }
     if let Some(over) = &a.overrun {
         line.push_str(&format!("; {over}, so no dream spends more today"));
@@ -290,10 +325,11 @@ pub fn requests(rows: &[SpendRow]) -> String {
         .join(" · ")
 }
 
-/// Why a run stopped for budget: the spend budget the meter reported, or its turns.
-pub fn stopped(turns: u64, spend: Option<&Value>) -> String {
+/// Why a run stopped at a limit: the spend budget the meter reported, or the limit on its turns,
+/// which `set_by` set.
+pub fn stopped(turns: u64, spend: Option<&Value>, set_by: Option<&str>) -> String {
     match spend {
-        None => format!("the turn budget ran out after {turns} turns"),
+        None => out_of_turns(turns, set_by),
         Some(v) => match serde_json::from_value::<Overrun>(v.clone()) {
             Ok(over) => format!("{over}, after {turns} turns"),
             Err(_) => format!("a spend budget ran out after {turns} turns: {v}"),
@@ -303,7 +339,7 @@ pub fn stopped(turns: u64, spend: Option<&Value>) -> String {
 
 fn cap(c: &Cap) -> String {
     match (c.tokens, c.cost) {
-        (None, None) => "none".into(),
+        (None, None) => "no limit".into(),
         (Some(t), None) => format!("{} tokens", grouped(t)),
         (None, Some(m)) => format!("${m:.2}"),
         (Some(t), Some(m)) => format!("{} tokens or ${m:.2}", grouped(t)),

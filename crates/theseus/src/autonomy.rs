@@ -171,7 +171,8 @@ impl Standing {
              answers a question that waits for you (a Petition), approves a change to your \
              principles (the Philosophy) or to my own core rules (the keel), or lifts a spending \
              limit.\n\n\
-             Shift+Tab goes to the next mode, and /autonomy yolo to the one you name. It lasts \
+             Shift+Tab goes to the next mode, and asks before yolo; /autonomy yolo goes to the \
+             one you name. It lasts \
              until you close Theseus. To start in one every time, put `autonomy = \"yolo\"` under \
              `[bridge]` in ~/.config/theseus/config.toml. The same line in a project's own \
              .theseus/config.toml can only make me ask more, never less.",

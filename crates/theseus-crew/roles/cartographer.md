@@ -7,7 +7,6 @@ theseus:
     model: deep
     fallback: [fast]
     grant: [canon.read, canon.search, canon.related, canon.why, canon.propose, thread.propose, memo.get, memo.set]
-    turns: 30
     keywords: [ontology, kind, kinds, concept, concepts, contradiction, duplicate, map]
 ---
 

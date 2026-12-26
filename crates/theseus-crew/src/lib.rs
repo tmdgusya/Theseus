@@ -140,7 +140,8 @@ pub struct Setup {
     pub db: PathBuf,
     /// Model catalog TOML; `None`: `~/.config/theseus/models.toml`.
     pub catalog: Option<PathBuf>,
-    /// Model requests a run may make; `None`: the role's own budget.
+    /// The most model requests a run may make, from `--max-turns`; it goes before what the World
+    /// and the configuration say. `None`: those hold, and without them there is no limit.
     pub max_turns: Option<u32>,
     /// Planks the caller stamps on every run and execution (the binary's sha).
     pub planks: PlankSet,

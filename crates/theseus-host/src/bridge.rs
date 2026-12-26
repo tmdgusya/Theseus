@@ -799,7 +799,7 @@ pub static ACTIONS: &[Action] = &[
         line: "/again {}",
         button: "Try again",
         says: "Try {} once more",
-        note: "It starts over. What was done before stays.",
+        note: "It starts over, or goes on from where a limit ended it. What was done before stays.",
         look: false,
     },
     Action {
@@ -1112,6 +1112,12 @@ impl Action {
             keeps: with.and_then(|a| a.keeps.clone()),
         }
     }
+}
+
+/// What the card says that offers `name`, an action that takes nothing along.
+pub fn card(name: &str) -> Option<ActOption> {
+    let action = ACTIONS.iter().find(|a| a.name == name)?;
+    action.wants.is_none().then(|| action.option(None))
 }
 
 /// What is done to one piece of work: never a choice between two of them, so each is on a card of

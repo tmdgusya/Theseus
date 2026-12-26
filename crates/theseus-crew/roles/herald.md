@@ -7,7 +7,6 @@ theseus:
     model: fast
     fallback: [deep]
     grant: [canon.read, canon.search, canon.related, canon.why]
-    turns: 15
     keywords: [report, summarize, summary, announce, tell, brief]
 ---
 

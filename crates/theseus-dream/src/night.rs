@@ -147,7 +147,12 @@ impl Night {
 
     /// The dream in progress, or a new one: its run is found (a run left open by a crash) or
     /// created, its window fixed, and the whole kept before any phase runs.
-    pub fn open(&self, canon: &Canon, now: DateTime<Utc>, cap: u64) -> Result<Current, DreamError> {
+    pub fn open(
+        &self,
+        canon: &Canon,
+        now: DateTime<Utc>,
+        cap: Option<u64>,
+    ) -> Result<Current, DreamError> {
         if let Some(current) = self.store.current()? {
             return Ok(current);
         }
@@ -165,8 +170,9 @@ impl Night {
         };
         let window_to = stamp(now);
         if self.ledger.session(run)?.is_empty() {
+            let within = cap.map_or_else(String::new, |cap| format!(" within {cap} tokens,"));
             let brief = Message::user(format!(
-                "Dream of {window_to}: digest waking experience that ended by then, within {cap} tokens, and end with the morning report."
+                "Dream of {window_to}: digest waking experience that ended by then,{within} and end with the morning report."
             ));
             self.ledger
                 .append_session(run, &[(EntryKind::Message, json!(brief))])?;
@@ -240,7 +246,8 @@ impl Night {
         }
     }
 
-    /// Runs `phase` with the budget the sleep has left, or reads what it cost if it already ran.
+    /// Runs `phase` with what the sleep has left of its budget, if it has one, or reads what it
+    /// cost if it already ran.
     pub async fn run_phase(
         &self,
         canon: &Canon,
@@ -273,7 +280,7 @@ impl Night {
             &execution,
             self.mind.as_ref(),
             preempt,
-            current.cap - current.spent,
+            current.cap.map(|cap| cap.saturating_sub(current.spent)),
         );
         if phase == Phase::Replay {
             let waiting = self.view.to_digest(&current.window_to, current.run)?.len();
@@ -349,7 +356,7 @@ impl Night {
             &execution,
             self.mind.as_ref(),
             &never,
-            0,
+            Some(0),
         );
         // An applier that fails leaves its execution running: the next Apply runs it again, and
         // what it journaled the first time is not done twice.
@@ -388,7 +395,7 @@ impl Night {
             &execution,
             self.mind.as_ref(),
             &never,
-            0,
+            Some(0),
         );
         let finished = self.finished_phases(current)?;
         let mut cut = current.cut.clone();
@@ -424,16 +431,21 @@ impl Night {
         let me = Ref::Exec(execution.id);
         let mut all = vec![me];
         all.extend(record.phases.iter().map(|p| Ref::Exec(p.execution)));
-        let percent = record.spent as f64 * 100.0 / record.cap.max(1) as f64;
+        let spent = match record.cap {
+            Some(cap) => {
+                let percent = record.spent as f64 * 100.0 / cap.max(1) as f64;
+                let spent = record.spent;
+                format!("spent {spent} of {cap} tokens ({percent:.1}% of the sleep's budget)")
+            }
+            None => format!("spent {} tokens; no limit is set", record.spent),
+        };
         cx.log(
             "summary",
             "event",
             &format!(
-                "Last night's dream ({}–{} UTC): spent {} of {} tokens ({percent:.1}% of the sleep's budget).",
+                "Last night's dream ({}–{} UTC): {spent}.",
                 hhmm(&record.fell_asleep_at),
                 hhmm(&record.woke_at),
-                record.spent,
-                record.cap
             ),
             &all,
         )?;

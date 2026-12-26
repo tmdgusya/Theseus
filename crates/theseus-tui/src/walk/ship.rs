@@ -29,6 +29,9 @@ use crate::{
 };
 
 /// What people type that leads somewhere, and what looks as if it did.
+/// The buttons that have work done once more.
+const AGAIN: [&str; 3] = ["Try again", "Start it again", "Continue"];
+
 const LINES: [&str; 44] = [
     "/",
     "/h",
@@ -169,7 +172,7 @@ impl Bridge for Engine {
                 Ok(String::new())
             }
             ("/again", Some(t)) => {
-                self.decided(line.into(), &["Try again", "Start it again"]);
+                self.decided(line.into(), &AGAIN);
                 l.try_again(t, false).map_err(fail)?;
                 Ok(String::new())
             }
@@ -243,7 +246,7 @@ impl Bridge for Engine {
     }
 
     fn again(&mut self, work: TaskId, plans: bool) -> Reply {
-        self.decided(format!("/again {work}"), &["Try again", "Start it again"]);
+        self.decided(format!("/again {work}"), &AGAIN);
         self.ledger()?.try_again(work, plans).map_err(fail)?;
         Ok(String::new())
     }
@@ -363,7 +366,10 @@ impl Bridge for Engine {
         self.0.borrow().mode
     }
 
-    fn set_mode(&mut self, mode: Mode, _how: &str) -> Reply {
+    fn set_mode(&mut self, mode: Mode, how: &str) -> Reply {
+        if mode == Mode::Yolo && how == "Shift+Tab" {
+            self.decided("yolo".into(), &["Switch to yolo"]);
+        }
         self.0.borrow_mut().mode = Some(mode);
         Ok(format!("{mode}: that is how it goes on from now"))
     }

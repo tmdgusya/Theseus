@@ -120,7 +120,7 @@ fn a_world_doc_overrides_what_it_sets_and_can_add_a_role() {
     );
     let cook = crew.role("cook").unwrap();
     assert_eq!(cook.title, "Cook");
-    assert_eq!(cook.turns, 30);
+    assert_eq!(cook.turns, None, "no limit unless its page sets one");
     let mut expected = vec!["fs.read"];
     expected.extend(UNIVERSAL);
     let mut got = cook.grant.functions();

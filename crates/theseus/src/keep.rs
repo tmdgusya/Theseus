@@ -299,8 +299,9 @@ pub fn start(ship: &Ship, helm: Helm) -> Result<Kept, String> {
             let tell = |said: Reply| lock(&heard).push(said);
             let ran = runtime.block_on(keeper.run_with(|stepped| match stepped {
                 Stepped::Woke(r) => tell(Ok(format!(
-                    "I looked back over the finished work. What I learned is in the logbook. ({}, {} of {} tokens)",
-                    r.run, r.spent, r.cap
+                    "I looked back over the finished work. What I learned is in the logbook. ({}, {})",
+                    r.run,
+                    crate::budget::within(r.spent, r.cap)
                 ))),
                 Stepped::Yielded(phase) => tell(Ok(format!(
                     "I stopped looking back over finished work, at {phase}. I go on from there the next time you are away."
@@ -509,11 +510,23 @@ pub fn told(ship: &Ship) -> Result<String, String> {
         });
     }
     let a = Allowance::today(&ledger, &config).map_err(e)?;
-    let mut spent = format!(
-        "It has used {} of the {} tokens it may use today",
-        crate::budget::grouped(a.spent.tokens.total()),
-        crate::budget::grouped(a.tokens)
-    );
+    let used = crate::budget::grouped(a.spent.tokens.total());
+    let mut spent = match a.tokens {
+        Some(most) => format!(
+            "It has used {used} of the {} tokens it may use today",
+            crate::budget::grouped(most)
+        ),
+        None => format!("It has used {used} tokens today"),
+    };
+    if let Some(most) = a.cost {
+        spent.push_str(&format!(
+            " and cost ${:.2} of the ${most:.2} it may",
+            a.spent.cost
+        ));
+    }
+    if a.unlimited() {
+        spent.push_str(", and no limit is set");
+    }
     if a.exhausted() {
         spent.push_str(", so it spends nothing more today");
     }
@@ -589,8 +602,11 @@ pub fn status(ledger: Ledger, db: &Path, config: &Config) -> Result<String, Stri
             "applied"
         };
         out.push(format!(
-            "last      {} woke at {} · spent {} of {} tokens · {:?} · {applied}",
-            last.run, last.woke_at, last.spent, last.cap, last.outcome
+            "last      {} woke at {} · spent {} · {:?} · {applied}",
+            last.run,
+            last.woke_at,
+            crate::budget::within(last.spent, last.cap),
+            last.outcome
         ));
     }
     Ok(out.join("\n") + "\n")

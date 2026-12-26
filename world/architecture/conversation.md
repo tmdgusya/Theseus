@@ -37,7 +37,7 @@ The user talks with Theseus in plain words. Theseus answers, looks things up, an
 
 ## How much Theseus does by itself
 
-The bridge has four modes. The name of the one in force is always beside the box, in a colour of its own. `Shift+Tab` goes to the next, `/autonomy <mode>` to the one named, and `/autonomy` says what each does.
+The bridge has four modes. The name of the one in force is always beside the box, in a colour of its own. `Shift+Tab` goes to the next and [asks before `yolo`](#the-question-before-yolo), `/autonomy <mode>` goes to the one named, and `/autonomy` says what each does.
 
 | Mode | Level | Work offered in the talk | [Parts](#parts-of-started-work) of started work | Other ready Tasks | Colour |
 |---|---|---|---|---|---|
@@ -47,7 +47,7 @@ The bridge has four modes. The name of the one in force is always beside the box
 | `yolo` | L2 | starts by itself | start by themselves | go out by themselves | magenta, the whole box |
 
 - **A mode is the sovereign's act.** Only a key or a command on the bridge changes it. The next decision is made under it, also when crews are at sea. Theseus may offer a change on a card, and only the user's pick makes it. The card for `yolo` says what goes unasked, what does not, and how to leave.
-- **Yolo is a standing order.** It covers what is offered while it is in force. Earlier offers, and those put off, keep waiting. So does an offer that brings back work the user stopped: one in answer to a message about that work, also a word its crew did not hear any more, one with its title, and one that takes the place of such an offer (`StoppedNeedsAPick`). Leaving yolo ends the order at once; work already started goes on. `/stop all` leaves yolo for `pilot`, or the next work Theseus offers would start. Ready Tasks go out once yolo has stood for two seconds, so passing it with `Shift+Tab` sends nobody. At most `--max` crews are out at once, those for offers and for ready Tasks together; the rest wait undecided and stay so if yolo is left.
+- **Yolo is a standing order.** It covers what is offered while it is in force. Earlier offers, and those put off, keep waiting. So does an offer that brings back work the user stopped: one in answer to a message about that work, also a word its crew did not hear any more, one with its title, and one that takes the place of such an offer (`StoppedNeedsAPick`). Leaving yolo ends the order at once; work already started goes on. `/stop all` leaves yolo for `pilot`, or the next work Theseus offers would start. Ready Tasks go out once yolo has stood for two seconds, so whoever takes it back at once has sent nobody. At most `--max` crews are out at once, those for offers and for ready Tasks together; the rest wait undecided and stay so if yolo is left.
 - **Yolo starts Tasks and nothing else.** It picks nothing on a card of `bridge.offer`, answers no Petition, agrees to no first goal, approves no change to the Philosophy or the keel, and lifts no budget. How the hull changes is a separate setting, `/improve`.
 - **A mode lasts for one session.** The bridge opens as `--autonomy` says, else as `autonomy` under `[bridge]` in the user's own `~/.config/theseus/config.toml` says, else in `pilot`. So yolo comes back only where the user asked for that.
 - **A project may ask for less, never for more.** The same key in the project's `.theseus/config.toml` counts only when it makes Theseus ask more than the user's level does. A crew can write that file, and a cloned repository can bring one. A higher mode there is ignored, and the bridge says so once when it opens, with the file and how to choose the mode oneself. A file named with `--config`, and the one beside a ledger named with `--db`, count as the project's. `theseus dispatch` and `theseus watch` do not read the key: their level is their `--autonomy` option.
@@ -57,6 +57,17 @@ The bridge has four modes. The name of the one in force is always beside the box
 The `Guarded` tool policy is not tied to `ask`. It asks about every edit and every command, builds and tests included, a script can call its own command idempotent and pass, and `theseus resume` would take the same run up without it. `ask` therefore gates which work goes out, not each step a crew takes.
 
 [`spec/StandingOrder.tla`](../../spec/StandingOrder.tla) checks the modes with `EveryStartCovered` and `ModeOnlyBySovereign`, and [`spec/DispatchLevels.tla`](../../spec/DispatchLevels.tla) a level that changes under way.
+
+### The question before yolo
+
+`Shift+Tab` goes round the modes at once, but yolo starts work by itself. So there the key only asks. Above the box, on every view, stands what the card for `yolo` says: what goes unasked, what does not, and how to leave.
+
+- **Only a pick enters yolo**: "Switch to yolo", lit with an arrow, then `Enter`. An `Enter` counts only once the question could be read, and a second one sends nothing out of the box.
+- **It is asked every time**, not only the first. `Shift+Tab` again goes on to `ask`, so the way round never ends there. `Esc` and "Not now" leave the mode as it was.
+- **What is in the box stays.** Whoever types goes on with that, and the question goes away. A "yes" typed into the empty box is an answer to it, though: the question is back with its button lit, and `Enter` picks it.
+- **Who names yolo is not asked again**: `/autonomy yolo`, `--autonomy yolo`, the user's own configuration, or the card Theseus offers when they ask for it in the talk.
+
+[`spec/BeforeYolo.tla`](../../spec/BeforeYolo.tla) checks this with `NoKeyEntersYolo`, `OnlyByAPick`, `NeverStuck` and `DraftStays`.
 
 ## Which words come back
 
@@ -145,6 +156,7 @@ A crew may split its work into parts. What was picked covers them only as far as
 - **The mode still counts.** In `ask` the card promises nothing, and a promise made before rests until the mode is another. In `yolo` parts start under the standing order, and no card asks.
 - **A pick holds until everything is stopped.** After `/stop all` the parts that had not started are on their card again, those that a pick or the promise covered with the others ([Crew Swarm](crew-swarm.md)).
 - **What is offered can start** ([`spec/DispatchAgain.tla`](../../spec/DispatchAgain.tla)). A part may wait for one that was stopped, failed or was held. Its card then says "Start again from “Ask ten readers”" and names both, and one pick starts the first again and the other after it. While something is still being stopped there is no button. `/start` with the part alone is refused before anything changes, and the reason names the line that works.
+- **Work that a limit ended goes on.** The user set that limit, so the result names it and where it is set. The button under it is "Continue" and not "Try again": the crew goes on from its last step, with the whole transcript, and is told that a limit ended the work and not they. Older work that ended at the turn limit every role had once goes on the same way.
 - **A plan tried again keeps its promise.** "Try again" under a plan says "it plans the work, and starts what it plans" where the mode lets it, and the pick covers just that. `/again` typed as a line has shown nothing, so its parts wait, and the answer says so.
 - **Every start has a source.** `part_picks` keeps what was picked: the promise, or each part by name. A dispatch names its pick, the Ledger refuses one that the pick does not cover, and `/why task/N` shows it. A pick is written before anything acts on it, so after a crash the picked parts go out when the bridge opens, and no others.
 
@@ -191,7 +203,7 @@ A picture goes with a message as a tag in its text, `[Image 1: error.png]`.
 
 | | Say something | Start an offer | Start its parts | Put it off | Stop an answer | Stop work | Go on with work cut off | Try again | Begin again | Go back |
 |---|---|---|---|---|---|---|---|---|---|---|
-| Bridge | a plain line | `←→` and `Enter`, or `/start` | by themselves where the card said so, else the same on their card, or `/start task/3 task/4` | the same, or `/later` | `Esc` or `/stop` | Stop it, or `/stop task/N`, `/stop all` | by itself; if it could not, Continue or `/resume` | Try again, or `/again task/N` | `/new` | `/back` |
+| Bridge | a plain line | `←→` and `Enter`, or `/start` | by themselves where the card said so, else the same on their card, or `/start task/3 task/4` | the same, or `/later` | `Esc` or `/stop` | Stop it, or `/stop task/N`, `/stop all` | by itself; if it could not, Continue or `/resume`; after a limit, Continue or `/again task/N` | Try again, or `/again task/N` | `/new` | `/back` |
 | Command line | `theseus say` | `theseus start task/N` | `theseus dispatch` | | `Ctrl+C` | `theseus stop task/N` | `theseus resume` | | `theseus say --new` | |
 
 `/task <goal>` on the bridge still sets a goal without talking first.

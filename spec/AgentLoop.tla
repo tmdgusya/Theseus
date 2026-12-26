@@ -15,19 +15,33 @@
 (*  - steering/follow-up messages are never lost (consumed or returned),   *)
 (*    and the loop does not end with an answer or a report while one waits *)
 (*    that it can still act on. Who hears which: Words.tla                 *)
-(*  - within the budget (turn count) the loop always ends                  *)
-(*  - a spend budget (tokens, money; shared with every other run) can run  *)
-(*    out at any request step, and the loop ends there without asking      *)
+(*  - the loop goes on until the model finishes, the user stops it or the  *)
+(*    provider fails. Nothing else ends it but a limit that the user set:  *)
+(*     - on its turns (`limit`). With one it always ends, also when the    *)
+(*       model never would                                                 *)
+(*     - on spending (tokens, money; shared with every other run). That    *)
+(*       can run out at any request step, and the loop ends there without  *)
+(*       asking                                                            *)
+(*  - a loop may go on from the transcript of one that such a limit ended  *)
+(*    (`trunk`). It counts its own turns only                              *)
+(*                                                                         *)
+(* Without a limit nothing in the loop makes it end, and the spec does not *)
+(* pretend so: that a model finishes some day (Steps) is assumed of the    *)
+(* environment, and Terminates holds without a limit only by that.         *)
 (*                                                                         *)
 (* Action names match Rust event names 1:1 (basis of trace validation).    *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets
 
-CONSTANTS MaxTurns,   \* budget: max LLM requests
+CONSTANTS NoLimit,    \* the user set no limit on turns
+          Limits,     \* the limits to check with, NoLimit among them
+          Steps,      \* environment: with no limit, a model finishes after at most as many answers
           MaxCalls,   \* max tool calls in one assistant message
           MaxSteers   \* steering messages the user can inject
 
-VARIABLES phase,       \* "idle" | "requesting" | "executing" | "done"
+VARIABLES limit,       \* the most LLM requests this loop may make, or NoLimit
+          trunk,       \* how many entries of the transcript another loop wrote
+          phase,       \* "idle" | "requesting" | "executing" | "done"
           transcript,  \* append-only message sequence
           base, k,     \* tool call id range of the current batch: base .. base+k-1
           running,     \* tool call ids running
@@ -36,17 +50,25 @@ VARIABLES phase,       \* "idle" | "requesting" | "executing" | "done"
           steersUsed,  \* steering messages injected so far
           consumed,    \* steering messages that entered the transcript
           returned,    \* messages returned to the caller when the loop ends
-          turns,       \* LLM requests so far
+          turns,       \* LLM requests of this loop so far
           aborted,     \* abort signal
           nextId,      \* next tool call id
-          stopReason,  \* "none" | "stop" | "concluded" | "budget" | "error" | "aborted"
+          stopReason,  \* "none" | "stop" | "concluded" | "turns" | "spend" | "error" | "aborted"
           cut          \* the end keeps the words of an answer that never finished
 
-vars == <<phase, transcript, base, k, running, finished, steerQ, steersUsed,
+set == <<limit, trunk>>
+vars == <<limit, trunk, phase, transcript, base, k, running, finished, steerQ, steersUsed,
           consumed, returned, turns, aborted, nextId, stopReason, cut>>
 
 Msg(kind, id, calls) == [kind |-> kind, id |-> id, calls |-> calls]
 SteerMsg == Msg("steer", 0, {})
+
+\* What a loop that a limit ended left behind, for one that goes on from there
+Earlier == <<Msg("user", 0, {}), Msg("assistant", 0, {1}), Msg("result", 1, {})>>
+
+OutOfTurns == limit # NoLimit /\ turns = limit
+\* The model may answer with calls once more. Under a limit it may do so for ever
+GoesOn == limit # NoLimit \/ turns < Steps
 
 Pending == IF phase = "executing" THEN base..(base + k - 1) ELSE {}
 Results == [j \in 1..k |-> Msg("result", base + j - 1, {})]
@@ -60,18 +82,20 @@ Finish(reason) ==
 
 ---------------------------------------------------------------------------
 Init ==
+    /\ limit \in Limits
     /\ phase = "idle"
-    /\ transcript = <<>>
+    /\ transcript \in {<<>>, Earlier}
+    /\ trunk = Len(transcript)
     /\ base = 1 /\ k = 0
     /\ running = {} /\ finished = {}
     /\ steerQ = 0 /\ steersUsed = 0 /\ consumed = 0 /\ returned = 0
     /\ turns = 0
     /\ aborted = FALSE
-    /\ nextId = 1
+    /\ nextId = IF trunk = 0 THEN 1 ELSE 2
     /\ stopReason = "none"
     /\ cut = FALSE
 
-\* AgentStart: start the loop with the user prompt
+\* AgentStart: start the loop with the user prompt, after what it goes on from
 AgentStart ==
     /\ phase = "idle"
     /\ phase' = "requesting"
@@ -81,7 +105,7 @@ AgentStart ==
 
 \* MessageEnd(assistant) + n tool calls
 RespondWithTools(n) ==
-    /\ phase = "requesting" /\ ~aborted /\ turns < MaxTurns
+    /\ phase = "requesting" /\ ~aborted /\ ~OutOfTurns /\ GoesOn
     /\ transcript' = Append(transcript, Msg("assistant", 0, nextId..(nextId + n - 1)))
     /\ turns' = turns + 1
     /\ phase' = "executing"
@@ -91,7 +115,7 @@ RespondWithTools(n) ==
 
 \* MessageEnd(assistant), no tool calls, no follow-up waiting -> AgentEnd
 RespondFinal ==
-    /\ phase = "requesting" /\ ~aborted /\ turns < MaxTurns
+    /\ phase = "requesting" /\ ~aborted /\ ~OutOfTurns
     /\ steerQ = 0
     /\ transcript' = Append(transcript, Msg("assistant", 0, {}))
     /\ turns' = turns + 1
@@ -103,7 +127,7 @@ Take == steerQ' = 0 /\ consumed' = consumed + steerQ
 
 \* Before the model is asked, the loop takes in what waits. More may come while the model answers
 Hear ==
-    /\ phase = "requesting" /\ ~aborted /\ turns < MaxTurns
+    /\ phase = "requesting" /\ ~aborted /\ ~OutOfTurns
     /\ steerQ > 0
     /\ transcript' = Append(transcript, SteerMsg)
     /\ Take
@@ -112,7 +136,7 @@ Hear ==
 
 \* MessageEnd(assistant), no tool calls, follow-up waiting -> next turn
 RespondFinalFollowUp ==
-    /\ phase = "requesting" /\ ~aborted /\ turns < MaxTurns
+    /\ phase = "requesting" /\ ~aborted /\ ~OutOfTurns
     /\ steerQ > 0
     /\ transcript' = Append(Append(transcript, Msg("assistant", 0, {})), SteerMsg)
     /\ turns' = turns + 1
@@ -129,10 +153,10 @@ ProviderError ==
     /\ UNCHANGED <<transcript, base, k, running, finished, steersUsed, consumed,
                    turns, aborted, nextId>>
 
-\* The turn budget ran out
-BudgetExhausted ==
-    /\ phase = "requesting" /\ ~aborted /\ turns = MaxTurns
-    /\ Finish("budget")
+\* The loop took all the turns that the user allows
+TurnsExhausted ==
+    /\ phase = "requesting" /\ ~aborted /\ OutOfTurns
+    /\ Finish("turns")
     /\ UNCHANGED <<transcript, base, k, running, finished, steersUsed, consumed,
                    turns, aborted, nextId, cut>>
 
@@ -141,7 +165,7 @@ BudgetExhausted ==
 \* at the request step, and the loop ends there instead of asking the model
 SpendExhausted ==
     /\ phase = "requesting" /\ ~aborted
-    /\ Finish("budget")
+    /\ Finish("spend")
     /\ UNCHANGED <<transcript, base, k, running, finished, steersUsed, consumed,
                    turns, aborted, nextId, cut>>
 
@@ -181,11 +205,11 @@ Ends ==
     /\ transcript' = transcript \o Results
     /\ Finish("concluded")
     /\ UNCHANGED <<base, running, steersUsed, consumed, turns, aborted, nextId, cut>>
-Conclude == Concludes /\ (steerQ = 0 \/ turns = MaxTurns) /\ Ends
+Conclude == Concludes /\ (steerQ = 0 \/ OutOfTurns) /\ Ends
 
 \* A message waits and there is a turn left to act on it: the loop hears it instead of ending
 ConcludeFollowUp ==
-    /\ Concludes /\ steerQ > 0 /\ turns < MaxTurns
+    /\ Concludes /\ steerQ > 0 /\ ~OutOfTurns
     /\ transcript' = Append(transcript \o Results, SteerMsg)
     /\ Take
     /\ phase' = "requesting"
@@ -224,7 +248,7 @@ System ==
     \/ AgentStart
     \/ \E n \in 1..MaxCalls : RespondWithTools(n)
     \/ Hear \/ RespondFinal \/ RespondFinalFollowUp
-    \/ BudgetExhausted
+    \/ TurnsExhausted
     \/ \E i \in Pending : ToolExecutionStart(i)
     \/ \E i \in running : ToolExecutionEnd(i)
     \/ CommitResults \/ Conclude \/ ConcludeFollowUp
@@ -235,19 +259,19 @@ Environment == Steer \/ Abort \/ ProviderError \/ SpendExhausted \/ ConcludeSpen
 \* Terminal states are intended stopping points (any other stop is caught as a deadlock)
 Terminated == phase = "done" /\ UNCHANGED vars
 
-Next == System \/ Environment \/ Terminated
+Next == (System \/ Environment \/ Terminated) /\ UNCHANGED set
 
-Spec == Init /\ [][Next]_vars /\ WF_vars(System)
+Spec == Init /\ [][Next]_vars /\ WF_vars(System /\ UNCHANGED set)
 
 ---------------------------------------------------------------------------
 (* Properties *)
 
 TypeOK ==
     /\ phase \in {"idle", "requesting", "executing", "done"}
-    /\ stopReason \in {"none", "stop", "concluded", "budget", "error", "aborted"}
+    /\ stopReason \in {"none", "stop", "concluded", "turns", "spend", "error", "aborted"}
     /\ running \subseteq Pending /\ finished \subseteq Pending
     /\ running \cap finished = {}
-    /\ turns \in 0..MaxTurns
+    /\ turns \in Nat
     /\ cut \in BOOLEAN
 
 CallIds == UNION {transcript[i].calls : i \in 1..Len(transcript)}
@@ -281,8 +305,17 @@ DoneIsClean == phase = "done" => (running = {} /\ steerQ = 0 /\ stopReason # "no
 \* Words of an unfinished answer are kept only by an end that says there was no answer
 CutIsNoAnswer == cut => (phase = "done" /\ stopReason \in {"error", "aborted"})
 
+\* What the model answered to this loop, as the transcript has it
+Own == Cardinality({i \in (trunk + 1)..Len(transcript) : transcript[i].kind = "assistant"})
+
+\* A limit on turns ends a loop only when the user set one, after exactly as many turns of its own
+OnlyTheirLimit == stopReason = "turns" => limit # NoLimit /\ Own = limit
+
+\* and no loop makes more
+LimitHolds == limit # NoLimit => Own <= limit
+
 Invariants == TypeOK /\ AtMostOnce /\ PairedBeforeRequest /\ AdjacentOrdered
-              /\ NoLostMessages /\ DoneIsClean /\ CutIsNoAnswer
+              /\ NoLostMessages /\ DoneIsClean /\ CutIsNoAnswer /\ OnlyTheirLimit /\ LimitHolds
 
 \* The transcript is append-only (plank principle)
 AppendOnly ==
@@ -300,7 +333,7 @@ NoAnswerAfterAbort ==
 \* Keeping the words of an unfinished answer puts nothing in the transcript
 CutStaysOut == [][cut' # cut => transcript' = transcript]_vars
 
-\* Within the budget the loop always ends (once started)
+\* Once started the loop always ends: under a limit by itself, without one because the model finishes
 Terminates == (phase # "idle") ~> (phase = "done")
 
 =============================================================================
