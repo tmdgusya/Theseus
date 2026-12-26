@@ -420,6 +420,15 @@ impl Tui {
         let (head, rows) = match &sheet.page {
             // drawn in `ui/session.rs` and `ui/behind.rs`
             Page::Work(_) | Page::Talk(_) => return,
+            Page::Report { title, text, .. } => {
+                let head = vec![Line::from(span(self.lang.keys.other_result, s.dim))];
+                let mut rows = flow(&[(clean(title), s.bold)], &[], &[], w);
+                rows.push(Line::default());
+                for line in text.lines() {
+                    rows.extend(flow(&[(clean(line), s.base)], &[], &[], w));
+                }
+                (head, plain(rows))
+            }
             Page::Concept { id, rel } => self.concept_page(id, *rel, w, s),
             Page::History { id, commits, at } => {
                 let c = self.bundle.read(id.as_str());

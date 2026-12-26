@@ -616,6 +616,11 @@ pub const TEXTS: Texts = Texts {
         op_change: "변경",
     },
     keys: Keys {
+        other_talk: "다른 대화",
+        other_result: "다른 대화의 결과",
+        original_talk: "원래 대화 열기",
+        report_missing: "남긴 보고가 없어요.",
+        report_error: "보고를 읽지 못했어요. 다시 시도해 주세요.",
         read_it: "읽기",
         approve: "승인 · 확정돼요",
         try_again: "다시 시도",

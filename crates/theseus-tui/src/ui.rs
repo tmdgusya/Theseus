@@ -482,6 +482,12 @@ impl Tui {
             height: area.height - (low - 1),
             ..area
         };
+        // The footer already names this result. Do not repeat it above the draft.
+        if self.notice.is_none()
+            && let Some(task) = self.next_result()
+        {
+            self.saw_end(task.id);
+        }
         self.place = self.tells(area);
         // the keys pick in the question before yolo now, and only its button looks so
         let s = match self.before_yolo.asking {
@@ -492,6 +498,24 @@ impl Tui {
             },
             None => s,
         };
+        if self.report_source().is_some() {
+            // Read-only: leave the draft and its cursor behind the page.
+            let top = self.top(buf, area, s);
+            self.sheet_view(
+                buf,
+                Rect {
+                    y: top,
+                    height: area.bottom().saturating_sub(top + 1),
+                    ..area
+                },
+                s,
+            );
+            self.footer(buf, whole, s);
+            undisguise(buf);
+            mark_covered(buf);
+            self.beats();
+            return false;
+        }
         let cursor = if self.connect.is_open() {
             self.models(buf, area, s)
         } else if self.at_home() {
@@ -1527,6 +1551,50 @@ impl Tui {
             for (i, line) in lines.into_iter().enumerate() {
                 put(buf, row(top + i as u16), 0, &Line::from(span(line, style)));
             }
+            return;
+        }
+        if self.report_source().is_some() {
+            put(
+                buf,
+                row(last),
+                0,
+                &clip(
+                    keys_line(
+                        &pairs(&[
+                            ("Esc", self.lang.keys.back),
+                            ("F7", self.lang.keys.original_talk),
+                            ("↑↓", self.lang.keys.scroll),
+                        ]),
+                        s,
+                    ),
+                    w,
+                ),
+            );
+            return;
+        }
+        if let Some(task) = self.next_result() {
+            let more = match self.results.len() {
+                1 => String::new(),
+                n => format!(" +{}", n - 1),
+            };
+            let key = if w >= 50 {
+                format!("F6 {}", self.lang.keys.open)
+            } else {
+                "F6".into()
+            };
+            let label = format!(
+                "{key}{more} · {} · {} · ",
+                self.lang.keys.other_talk,
+                task.stands(self.lang)
+            );
+            let title = crate::entry::one_line(&task.title);
+            let title = fit(&title, w.saturating_sub(width(&label)));
+            put(
+                buf,
+                row(last),
+                0,
+                &Line::from(vec![span(label, s.dim), span(title, s.bold)]),
+            );
             return;
         }
         let (keys, end) = self.hints(w, s);

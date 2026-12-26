@@ -646,6 +646,11 @@ pub const TEXTS: Texts = Texts {
         op_change: "update",
     },
     keys: Keys {
+        other_talk: "Other talk",
+        other_result: "Result from another talk",
+        original_talk: "open original talk",
+        report_missing: "No report was left.",
+        report_error: "Could not read the report. Try again.",
         read_it: "read it",
         approve: "approve · it is final",
         try_again: "try again",

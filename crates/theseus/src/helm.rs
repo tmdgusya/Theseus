@@ -1269,10 +1269,12 @@ impl Voyage {
 /// of it already.
 fn offered(ledger: &Ledger, task: TaskId, exit: &Exit) -> Came {
     let parent = ledger.task(task).map_err(text)?.parent;
-    let told = matches!(exit, Exit::Ended(_))
-        && parent.is_some()
-        && parent == ledger.conversation().map_err(text)?;
-    if told {
+    // The ledger posts the result to its own conversation. The TUI decides whether
+    // that talk is visible when it reads the update, not when the crew finishes.
+    if matches!(exit, Exit::Ended(_))
+        && let Some(parent) = parent
+        && ledger.is_conversation(parent).map_err(text)?
+    {
         return Ok(Phrase::default());
     }
     words::ended(ledger, task, exit)
@@ -2102,6 +2104,41 @@ mod tests {
             let known = theseus_tui::RECORDS.iter().any(|r| e.code.starts_with(r));
             assert!(known, "{}", e.code);
         }
+    }
+
+    #[test]
+    fn another_talks_result_is_not_a_reply_here() {
+        let dir = world(&[]);
+        let d = dir.path();
+        let model = turns(
+            d,
+            "crew.json",
+            json!([{ "run": ["await petition.ask({ question: 'Check homepage?' }); report({ status: 'done', summary: 'The ship is visible.' });"] }]),
+        );
+        let mut helm = helm(d, Some(model), Mode::Pilot);
+        helm.submit("/task Check homepage").unwrap();
+        quiet(&helm);
+        let l = ledger(d);
+        let source = l.conversation().unwrap().unwrap();
+        helm.submit("/new").unwrap();
+        let here = l.conversation().unwrap().unwrap();
+        l.say(here, "What is the project philosophy?", None)
+            .unwrap();
+        assert_eq!(l.open_petitions().unwrap().len(), 1);
+        helm.submit("/answer petition/1 yes").unwrap();
+        quiet(&helm);
+        let news = helm.news();
+        assert!(
+            news.iter().all(|n| n.as_ref().is_ok_and(Phrase::is_empty)),
+            "{news:?}"
+        );
+        assert_eq!(l.talk(here).unwrap().len(), 1);
+        helm.submit(&format!("/back {source}")).unwrap();
+        assert_eq!(l.conversation().unwrap(), Some(source));
+        assert_eq!(
+            l.talk(source).unwrap().last().unwrap().kind,
+            TalkKind::Ended
+        );
     }
 
     #[test]
