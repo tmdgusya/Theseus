@@ -149,8 +149,27 @@ fn serve() -> u16 {
     port
 }
 
+/// One row takes the program away for a moment, and the tests beside this one run from it and cover
+/// it. So this one runs itself anew, under a name that is its own.
 #[test]
 fn the_table_of_the_design_holds() {
+    const IN: &str = "THESEUS_TEST_SHIELD_TABLE";
+    if std::env::var_os(IN).is_none() {
+        let exe = std::env::current_exe().unwrap();
+        let dir = tempfile::tempdir_in(exe.parent().unwrap()).unwrap();
+        let own = dir.path().join("theseus");
+        std::fs::hard_link(exe, &own).unwrap();
+        let out = std::process::Command::new(own)
+            .args(["--exact", "the_table_of_the_design_holds", "--nocapture"])
+            .env(IN, "1")
+            .output()
+            .unwrap();
+        let said = [out.stdout, out.stderr].map(|s| String::from_utf8_lossy(&s).into_owned());
+        assert!(out.status.success(), "{}", said.concat());
+        assert!(said[0].contains("1 passed"), "{}", said[0]);
+        eprint!("{}", said[1]);
+        return;
+    }
     let table = table(serve());
     let mut off = Ship::new(false);
     for (what, cmd, can, _) in &table {

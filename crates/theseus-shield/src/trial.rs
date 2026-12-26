@@ -137,23 +137,29 @@ fn raise(shield: &Shield, tools: &Tools) -> Result<(), Why> {
     })
 }
 
+/// The profile that some releases of Ubuntu have for bwrap. It lets bwrap make a space, and nothing
+/// that bwrap starts another, so no second bwrap in the first.
+const PROFILE: &str = "/etc/apparmor.d/bwrap-userns-restrict";
+
 /// Why this system lets bwrap make no shield, by what it said and how the system is set.
 fn barred(said: &str) -> Why {
     let ids = std::fs::read_to_string("/proc/self/uid_map").unwrap_or_default();
     let inside = ids.split_whitespace().next_back() != Some("4294967295");
-    barred_by(said, inside, |name| {
+    let disabled = Path::new("/etc/apparmor.d/disable/bwrap-userns-restrict");
+    let profile = Path::new(PROFILE).exists() && !disabled.exists();
+    barred_by(said, inside, profile, |name| {
         let value = std::fs::read_to_string(Path::new("/proc/sys").join(name));
         value.ok().and_then(|v| v.trim().parse().ok())
     })
 }
 
-/// `inside`: this runs in a space of users that somebody made.
-fn barred_by(said: &str, inside: bool, set: impl Fn(&str) -> Option<u64>) -> Why {
+/// `inside`: this runs in a space of users that somebody made. `profile`: [`PROFILE`] is in use.
+fn barred_by(said: &str, inside: bool, profile: bool, set: impl Fn(&str) -> Option<u64>) -> Why {
     let turned_off = |what: &str| Why {
         reason: "This system does not let programs make the private spaces that bwrap needs."
             .into(),
         help: Some(format!(
-            "This lets every program make them, until the next start of the system: `sudo sysctl -w {what}`."
+            "This lets every program make them, until the next start of the system: `{what}`."
         )),
     };
     // before the rest, which is the whole system's and can be seen from inside too
@@ -164,14 +170,19 @@ fn barred_by(said: &str, inside: bool, set: impl Fn(&str) -> Option<u64>) -> Why
             help: None,
         };
     }
-    if set("kernel/apparmor_restrict_unprivileged_userns") == Some(1) {
-        return turned_off("kernel.apparmor_restrict_unprivileged_userns=0");
+    let apparmor = "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0";
+    let unload = format!("sudo apparmor_parser -R {PROFILE}");
+    match set("kernel/apparmor_restrict_unprivileged_userns") == Some(1) {
+        true if profile => return turned_off(&format!("{apparmor} && {unload}")),
+        true => return turned_off(apparmor),
+        false if profile && said.contains("ermission") => return turned_off(&unload),
+        false => {}
     }
     if set("kernel/unprivileged_userns_clone") == Some(0) {
-        return turned_off("kernel.unprivileged_userns_clone=1");
+        return turned_off("sudo sysctl -w kernel.unprivileged_userns_clone=1");
     }
     if set("user/max_user_namespaces") == Some(0) {
-        return turned_off("user.max_user_namespaces=15000");
+        return turned_off("sudo sysctl -w user.max_user_namespaces=15000");
     }
     let said = said.lines().rfind(|l| !l.trim().is_empty());
     Why {
@@ -335,18 +346,26 @@ mod tests {
         let apparmor = ("kernel/apparmor_restrict_unprivileged_userns", 1);
         let clone = ("kernel/unprivileged_userns_clone", 0);
         let none = ("user/max_user_namespaces", 0);
-        for (inside, set, says) in [
-            (false, vec![apparmor], "restrict_unprivileged_userns=0"),
-            (false, vec![clone], "unprivileged_userns_clone=1"),
-            (false, vec![none], "max_user_namespaces=15000"),
-            (true, vec![none], "behind a shield already"),
-            (true, vec![apparmor, none], "behind a shield already"),
-            (true, vec![apparmor], "restrict_unprivileged_userns=0"),
-            (false, vec![], "cannot make one here: no."),
+        let (allow, unload) = (
+            "`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0",
+            "sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict`",
+        );
+        let both = format!("{allow} && {unload}");
+        for (inside, profile, set, says) in [
+            (false, false, vec![apparmor], &*format!("{allow}`")),
+            (false, true, vec![apparmor], &both),
+            (false, true, vec![], &format!("`{unload}")),
+            (false, false, vec![clone], "unprivileged_userns_clone=1`"),
+            (false, false, vec![none], "max_user_namespaces=15000`"),
+            (true, false, vec![none], "behind a shield already"),
+            (true, true, vec![apparmor, none], "behind a shield already"),
+            (true, false, vec![apparmor], &format!("{allow}`")),
+            (false, false, vec![], "one here: bwrap: No permissions."),
         ] {
             let value = |name: &str| set.iter().find(|s| s.0 == name).map(|s| s.1);
-            let why = barred_by("so\nno.\n", inside, value).to_string();
-            assert!(why.contains(says), "{inside} {set:?}: {why}");
+            let why = barred_by("so\nbwrap: No permissions.\n", inside, profile, value);
+            let why = why.to_string();
+            assert!(why.contains(says), "{inside} {profile} {set:?}: {why}");
         }
     }
 

@@ -131,6 +131,23 @@ What work runs has your rights, so it can change what you can, Theseus's own rec
 - While it is up, `shield` stands on the box beside the mode. `/shield` tells how it stands, what it keeps, and what is open all the same. `/why task/N` tells how many of the commands of some work ran behind it.
 - **What it keeps.** Commands can read the records (`theseus why` and `theseus log` work), and can change neither them nor the settings nor the `theseus` program. They cannot read your sign-ins. They cannot reach your service manager, your terminals or your desktop's sockets to have something run for them, and nothing they start outlives the run. The file calls of work are refused the same things.
 - **What it needs.** Linux and `bwrap`, from the package `bubblewrap`, and that you do not run Theseus as root. Theseus tries it by using it. If that fails, it says so once with what to do, and work goes on without: then `shield` is not on the box. On macOS and other systems only the file calls are kept from Theseus's own things; commands are not.
+- **On Ubuntu** 24.04 and 26.04 programs may not make the private spaces that `bwrap` needs. Only you can allow it, and Theseus names the command that does so until the next start of the system. To allow it for good, and to `bwrap` alone, give it a profile:
+
+  ```sh
+  # only where Ubuntu has a profile for bwrap already, as 26.04 does
+  sudo ln -s /etc/apparmor.d/bwrap-userns-restrict /etc/apparmor.d/disable/
+  sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict
+
+  sudo tee /etc/apparmor.d/bwrap <<'END'
+  abi <abi/4.0>,
+  profile bwrap /usr/bin/bwrap flags=(unconfined) {
+    userns,
+  }
+  END
+  sudo apparmor_parser -r /etc/apparmor.d/bwrap
+  ```
+
+  Any program can then get such a space by way of `bwrap`, which is what Ubuntu holds back. Ubuntu 22.04 needs none of this.
 
 **What does not work behind it:** `sudo` and other programs that change who you are; a sandbox inside the shield, such as the one Chrome makes for itself (`--no-sandbox` turns that off) or `bwrap`; what asks your session for something, such as `systemctl --user`, the keyring (and `gh`, where its token is kept there) and notifications. Signing commits with a gpg passphrase asks in vain; the ssh agent works. Files that belong to root look as if they were nobody's.
 
