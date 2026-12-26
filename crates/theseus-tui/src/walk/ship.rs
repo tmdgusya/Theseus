@@ -260,11 +260,15 @@ impl Bridge for Engine {
     fn choose(&mut self, offer: OfferId, option: Option<usize>) -> Reply {
         let l = self.ledger()?;
         let card = l.act_offer(offer).map_err(fail)?;
-        let word = match option {
-            Some(n) => card.options[n].button.clone(),
+        let words = match option.map(|n| &card.options[n]) {
+            Some(o) => {
+                // two buttons with one word on them say what they do
+                let same = card.options.iter().filter(|x| x.button == o.button);
+                [&o.button, &o.says][usize::from(same.count() > 1)].clone()
+            }
             None => "Not now".into(),
         };
-        self.decided(format!("{offer} {option:?}"), &[&word]);
+        self.decided(format!("{offer} {option:?}"), &[&words]);
         l.choose_act(offer, option).map_err(fail)?;
         if option.is_some() {
             l.act_came(offer, &Ok("it is done".into())).map_err(fail)?;
