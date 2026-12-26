@@ -563,6 +563,8 @@ pub struct Tui {
     /// One line on the footer until the next key: why a key did nothing, or what it did.
     /// `true`: in the thread colour.
     pub(crate) notice: Option<(String, bool)>,
+    /// Unopened results, oldest first. The reports themselves stay in their talks.
+    pub(crate) results: Vec<TaskId>,
     /// Ctrl+C was pressed with something to lose; a second one quits.
     quitting: bool,
     /// The answer being given was told to stop.
@@ -745,6 +747,7 @@ impl Tui {
             fresh: BTreeMap::new(),
             shown: RefCell::default(),
             notice: None,
+            results: Vec::new(),
             quitting: false,
             hushed: false,
             sea: Sea::default(),
@@ -1383,6 +1386,29 @@ impl Tui {
             let snap = read.snap;
             if self.loaded {
                 self.arrivals(read.fresh);
+                // Compare task states rather than the visible lines: switching talks
+                // must neither replay old reports nor misroute a simultaneous end.
+                let elsewhere = |t: &crate::reader::Task| {
+                    t.parent != snap.talk.id && t.parent.is_some_and(|p| snap.talks.contains(&p))
+                };
+                self.results
+                    .retain(|id| snap.task(*id).is_some_and(elsewhere));
+                for t in snap.tasks.iter().filter(|t| elsewhere(t)) {
+                    if matches!(
+                        t.status,
+                        TaskStatus::Done
+                            | TaskStatus::Partial
+                            | TaskStatus::Blocked
+                            | TaskStatus::Failed
+                    ) && self
+                        .snap
+                        .task(t.id)
+                        .is_none_or(|old| old.status != t.status)
+                        && !self.results.contains(&t.id)
+                    {
+                        self.results.push(t.id);
+                    }
+                }
             }
             let tail = self.log_tail();
             let shows = self.asked_to_see(&snap);
@@ -1554,6 +1580,46 @@ impl Tui {
         }
     }
 
+    pub(crate) fn next_result(&self) -> Option<&crate::reader::Task> {
+        if self.view != View::Chat
+            || self.connect.is_open()
+            || self.sheet().is_some()
+            || self.console.prompt != Prompt::Say
+            || self.needs_you() > 0
+        {
+            return None;
+        }
+        self.snap.task(*self.results.first()?)
+    }
+
+    fn open_result(&mut self) {
+        let Some(t) = self.next_result() else { return };
+        let Some(source) = t.parent else { return };
+        let id = t.id;
+        let title = format!("{} · {}", t.title, t.stands(self.lang));
+        let text = match self.read_now(move |conn| Some(crate::talk::report(conn?, id.0))) {
+            Some(Some(Ok(report))) => report
+                .as_ref()
+                .map_or(self.lang.keys.report_missing, |r| r.is(self.lang))
+                .to_owned(),
+            Some(Some(Err(e))) => {
+                self.notice = Some((e.to_string(), true));
+                return;
+            }
+            _ => {
+                self.notice = Some((self.lang.keys.report_error.into(), true));
+                return;
+            }
+        };
+        self.results.retain(|&r| r != id);
+        self.open_page(sheet::Page::Report {
+            source,
+            title,
+            text,
+        });
+        self.passing_pages();
+    }
+
     fn press(&mut self, k: KeyEvent) -> bool {
         self.dirty = true;
         if !self.motion {
@@ -1562,9 +1628,32 @@ impl Tui {
                 self.fresh.remove(&f);
             }
         }
-        self.notice = None;
-        self.hold_pictures();
         let quitting = std::mem::take(&mut self.quitting);
+        let can_open = self.notice.is_none() && !self.small;
+        self.notice = None;
+        if let Some(source) = self.report_source() {
+            match k.code {
+                KeyCode::F(7) if can_open => match self.submits(&format!("/back {source}")) {
+                    Ok(_) => {
+                        self.close_pages();
+                        self.refresh();
+                    }
+                    Err(why) => self.notice = Some((why.is(self.lang).to_owned(), true)),
+                },
+                KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => {
+                    return self.quit(quitting);
+                }
+                _ => {
+                    self.sheet_key(k);
+                }
+            }
+            return true;
+        }
+        if can_open && k.code == KeyCode::F(6) && self.next_result().is_some() {
+            self.open_result();
+            return true;
+        }
+        self.hold_pictures();
         self.opening = None;
         if let Some(wiped) = self.console.wiped.take() {
             match k.code {
@@ -1648,6 +1737,9 @@ impl Tui {
     /// with it: a line break in it is never an Enter. While `/models` is open it goes on one line
     /// into the one that asks for it, or nowhere: it may be a key.
     pub fn paste(&mut self, text: &str) {
+        if self.report_source().is_some() {
+            return;
+        }
         let was = self.box_before_yolo();
         self.dirty = true;
         self.opening = None;
