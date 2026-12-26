@@ -1190,9 +1190,9 @@ pub const TEXTS: Texts = Texts {
                              그대로예요.",
         autonomy_yolo_button: "yolo로 바꾸기",
         autonomy_yolo_says: "대화에서 제안한 것까지 모든 작업을 묻지 않고 시작해요",
-        yolo_asks: "작업 중에 질문이 생겼을 때, 프로젝트의 지식이나 목적, 제 핵심 규칙, 비용 \
-                    한도를 바꾸기 전에는 여전히 여쭤봐요. 끝내려면 Shift+Tab을 누르거나 \
-                    /autonomy pilot을 입력하세요.",
+        yolo_asks: "그래도 작업 중에 질문이 생겼을 때와, 프로젝트에 대해 아는 내용이나 목적, 제 \
+                    핵심 규칙, 비용 한도를 바꾸기 전에는 여쭤봐요. 끝내려면 Shift+Tab을 \
+                    누르거나 /autonomy pilot을 입력하세요.",
         autonomy_show_says: "제가 어디까지 알아서 할 수 있는지 보여 드려요",
         improve_auto_button: "알아서 적용",
         improve_auto_says: "테스트를 통과하면 제 프로그램을 스스로 고쳐요",
@@ -1274,7 +1274,7 @@ pub const TEXTS: Texts = Texts {
         language_note: "다시 바꾸실 때까지 그대로예요. 대화는 어떤 언어로 하셔도 돼요.",
         language_en_button: "영어로 바꾸기",
         language_en_says: "버튼과 안내를 영어로 보여 드려요",
-        language_auto_button: "쓰는 말 따르기",
+        language_auto_button: "쓰는 언어 따르기",
         language_auto_says: "버튼과 안내를 쓰시는 언어에 맞춰 보여 드려요",
         language_auto_note: "다른 언어로 한 줄만 쓰셨을 때는 바뀌지 않아요.",
         language_show_says: "버튼과 안내가 어떤 언어인지, 왜 그런지 보여 드려요",
@@ -1991,7 +1991,7 @@ pub const TEXTS: Texts = Texts {
         aws_process_failed: |source, status| {
             format!(
                 "{source}의 credential_process가 실패했어요 ({status}). \
-                                     직접 실행하면 까닭을 볼 수 있어요"
+                                     직접 실행하면 이유를 볼 수 있어요"
             )
         },
         aws_process_other: |source| {
@@ -2043,7 +2043,7 @@ pub const TEXTS: Texts = Texts {
         f1_shows: |said| format!("{said} … F1 전체 보기"),
         answered: |answer, question| format!("“{answer}”{}고 답함 · {question}", josa::ira(answer)),
         history_intro: "지금까지 있었던 일이에요. 맨 아래가 가장 최근이고, Enter를 누르면 \
-                        까닭을 볼 수 있어요.",
+                        이유를 볼 수 있어요.",
         new: |n| format!("새 기록 {n}개"),
         latest: " 최신",
         night: "밤",
