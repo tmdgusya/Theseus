@@ -3,8 +3,8 @@
 //!
 //! - What somebody said to the model is always shown, whole.
 //! - The oldest steps are left out first, each one whole, so no call ever stands without its
-//!   result. In their place is a note: how many they were, what the model said at each, and where
-//!   their records are. The newest step always stays.
+//!   result. In their place is a note: how many they were, what the model said at each and why it
+//!   ran what it ran, and where their records are. The newest step always stays.
 //! - Several go at once, down to half the room. What is sent then begins the same for many
 //!   requests, and a provider's cache still finds it.
 //! - A result that would fill much of the room by itself is cut in the middle, like a long console.
@@ -172,7 +172,8 @@ fn note(messages: &[Message], steps: usize, most: u64) -> String {
     )
 }
 
-/// What the model said in a step, on one line; else how its script begins.
+/// What the model said in a step and why it ran its scripts, on one line; else how its script
+/// begins.
 fn words(a: &AssistantMessage) -> String {
     let one_line = |text: &str| {
         let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -181,9 +182,13 @@ fn words(a: &AssistantMessage) -> String {
             None => line,
         }
     };
-    let said = one_line(&a.text());
+    let whys = a.tool_calls().filter_map(|c| c.arguments["why"].as_str());
+    let said: Vec<String> = std::iter::once(a.text())
+        .chain(whys.map(str::to_owned))
+        .filter(|s| !s.trim().is_empty())
+        .collect();
     if !said.is_empty() {
-        return said;
+        return one_line(&said.join(" "));
     }
     let mut scripts = a.tool_calls().filter_map(|c| c.arguments["code"].as_str());
     format!("(only a script) {}", one_line(scripts.next().unwrap_or("")))
@@ -361,6 +366,48 @@ mod tests {
             before = shown;
         }
         assert!(kept > 180, "{kept} of 200 requests went on from the last");
+    }
+
+    #[test]
+    fn a_step_left_out_is_told_by_what_was_said_and_why_it_ran() {
+        let told = |said: &str, arguments: Value| {
+            let mut all = step(1, 1, 10);
+            let Message::Assistant(a) = &mut all[0] else {
+                unreachable!()
+            };
+            a.content = vec![
+                AssistantContent::Text {
+                    text: said.into(),
+                    opaque: None,
+                },
+                AssistantContent::ToolCall(ToolCall {
+                    id: ToolCallId("c1-0".into()),
+                    name: "run".into(),
+                    arguments,
+                    opaque: None,
+                }),
+            ];
+            note(&all, 1, 1_000)
+        };
+        let why = "To see whether the order\nof locks is the cause.";
+        let both = told("Now the lock.", json!({ "why": why, "code": "x()" }));
+        let line =
+            "- step 1 (exec/1): Now the lock. To see whether the order of locks is the cause.\n";
+        assert!(both.contains(line), "{both}");
+        let only = told(" ", json!({ "why": why, "code": "x()" }));
+        assert!(only.contains("(exec/1): To see whether"), "{only}");
+        // a model that gave none, or something else: as it was before there was a `why`
+        for none in [
+            json!({ "code": "x()" }),
+            json!({ "why": " ", "code": "x()" }),
+            json!({ "why": 7, "code": "x()" }),
+        ] {
+            let without = told("", none);
+            assert!(
+                without.contains("(exec/1): (only a script) x()"),
+                "{without}"
+            );
+        }
     }
 
     #[test]

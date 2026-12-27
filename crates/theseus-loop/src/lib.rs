@@ -99,7 +99,8 @@ pub struct TurnLimit {
     pub set_by: Phrase,
 }
 
-/// The `run` tool as the model sees it.
+/// The `run` tool as the model sees it. `why` is what stays of a step once its result has no room
+/// any more ([`room`]); a call without it runs all the same.
 pub fn run_tool() -> ToolSpec {
     ToolSpec {
         name: RUN.into(),
@@ -108,8 +109,16 @@ pub fn run_tool() -> ToolSpec {
             .into(),
         parameters: json!({
             "type": "object",
-            "properties": { "code": { "type": "string", "description": "The TypeScript to run." } },
-            "required": ["code"],
+            "properties": {
+                "why": {
+                    "type": "string",
+                    "description": "One sentence: what you want to find out or change with this \
+                                    script, and why now. Once the script and its result are too \
+                                    old to be shown to you, this sentence still is.",
+                },
+                "code": { "type": "string", "description": "The TypeScript to run." },
+            },
+            "required": ["why", "code"],
             "additionalProperties": false,
         }),
     }
