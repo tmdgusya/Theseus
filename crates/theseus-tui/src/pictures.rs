@@ -7,7 +7,7 @@
 //! What the user sent with a message is drawn from the Ledger: it is what left the machine, and
 //! it is there when the file is not.
 //!
-//! Decoding is slow, so it is done on a thread of its own. How many rows a picture takes is
+//! Decoding is slow, so it is done on a thread of its own. How many cells a picture takes is
 //! known at once from the file's header, and nothing moves when the picture arrives.
 //!
 //! A picture that moves plays while it is in sight ([`crate::film`]), a few times, and then rests
@@ -104,12 +104,27 @@ enum State {
 
 /// What stands where a picture was asked for.
 pub(crate) enum Shown {
-    /// It is being read, and will take this many rows.
-    Waiting(u16),
+    /// It is being read, and will take these columns and rows.
+    Waiting((u16, u16)),
     Pixels(Rc<SlicedProtocol>),
     Ink(Rc<Vec<Line<'static>>>),
     /// Why it cannot be shown.
     Not(Phrase),
+}
+
+impl Shown {
+    /// The columns and rows it takes.
+    pub fn cells(&self) -> (u16, u16) {
+        match self {
+            Shown::Waiting(cells) => *cells,
+            Shown::Pixels(p) => (p.size().width, p.size().height),
+            Shown::Ink(rows) => (
+                rows.first().map_or(0, Line::width) as u16,
+                rows.len() as u16,
+            ),
+            Shown::Not(_) => (0, 0),
+        }
+    }
 }
 
 /// What a file's beginning tells of it.
@@ -364,7 +379,7 @@ impl Pictures {
                 return Shown::Pixels(frame.clone());
             }
             return match state {
-                State::Waiting => Shown::Waiting(cells.1),
+                State::Waiting => Shown::Waiting(cells),
                 State::Pixels(p) => Shown::Pixels(p.clone()),
                 State::Ink(rows) => Shown::Ink(rows.clone()),
                 State::Failed(why) => Shown::Not(why.clone()),
@@ -377,7 +392,7 @@ impl Pictures {
             look,
             picker: self.picker.clone(),
         });
-        Shown::Waiting(cells.1)
+        Shown::Waiting(cells)
     }
 
     /// Where `path` really is, links followed, when that is in the project.
@@ -502,6 +517,8 @@ fn head(print: &Print) -> Result<Head, Phrase> {
 }
 
 /// The cells a picture of `(w, h)` pixels takes: its own size, or as large as `max` lets it be.
+/// That is two columns at least where there is room: sixel and iTerm2 leave the terminal's cursor
+/// somewhere else, and the cell right after the one they are sent in would be written there.
 fn cells((w, h): (u32, u32), grows: bool, font: (u16, u16), max: (u16, u16)) -> (u16, u16) {
     let (w, h) = (f64::from(w), f64::from(h));
     let (fw, fh) = (f64::from(font.0), f64::from(font.1));
@@ -509,7 +526,7 @@ fn cells((w, h): (u32, u32), grows: bool, font: (u16, u16), max: (u16, u16)) -> 
         .min(f64::from(max.1) * fh / h)
         .min(if grows { f64::MAX } else { 1.0 });
     let fit = |px: f64, cell: f64, max: u16| ((px * k / cell).ceil() as u16).clamp(1, max);
-    (fit(w, fw, max.0), fit(h, fh, max.1))
+    (fit(w, fw, max.0).max(max.0.min(2)), fit(h, fh, max.1))
 }
 
 /// The SVG at `path`, drawn as `img`, without what is left of its last cells: that is no part of
@@ -675,7 +692,8 @@ mod tests {
         assert_eq!(cells((100, 100), false, (10, 20), (80, 20)), (10, 5));
         assert_eq!(cells((1600, 400), false, (10, 20), (80, 20)), (80, 10));
         assert_eq!(cells((400, 1600), false, (10, 20), (80, 20)), (10, 20));
-        assert_eq!(cells((1, 1), false, (10, 20), (80, 20)), (1, 1));
+        assert_eq!(cells((1, 1), false, (10, 20), (80, 20)), (2, 1));
+        assert_eq!(cells((1, 1), false, (10, 20), (1, 20)), (1, 1));
         assert_eq!(cells((9000, 1), false, (10, 20), (80, 20)), (80, 1));
         // a drawing that has only a shape takes the room
         assert_eq!(cells((1000, 500), true, (10, 20), (30, 20)), (30, 8));

@@ -434,6 +434,7 @@ impl Tui {
             f.buffer_mut().reset();
             self.lay_out(f);
         }
+        self.tell_of_light(f.buffer_mut());
     }
 
     /// Lays out one frame. Whether what is under way has to be told in another place now.
@@ -515,6 +516,7 @@ impl Tui {
             );
             self.footer(buf, whole, s);
             undisguise(buf);
+            self.light_up(buf);
             mark_covered(buf);
             self.beats();
             return false;
@@ -585,8 +587,10 @@ impl Tui {
         // last: what its keys do hangs on what was just laid out
         self.footer(buf, whole, s);
         undisguise(buf);
+        self.light_up(buf);
         mark_covered(buf);
         self.beats();
+        self.light.cursor = Some(cursor);
         f.set_cursor_position(cursor);
         self.place != self.tells(area)
     }

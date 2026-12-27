@@ -8,6 +8,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use ratatui::Terminal;
+use ratatui::backend::Backend;
 use ratatui::crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 
 use crate::app::Tui;
@@ -36,6 +37,8 @@ pub(crate) struct Stage {
     pub meter: Meter,
     /// Something waits to be seen that is not a step of a movement.
     pub soon: bool,
+    /// The next frame has to be the whole screen.
+    anew: bool,
 }
 
 /// How long the opening scene moves at its best after the last key.
@@ -52,6 +55,7 @@ impl Stage {
             touched: Instant::now(),
             meter: Meter::new(),
             soon: true,
+            anew: true,
         }
     }
 
@@ -100,6 +104,7 @@ impl Stage {
     /// have lost what stood in it. Not `Terminal::clear`: it asks the terminal for the cursor, and
     /// one that never answers would end the bridge.
     pub fn whole(&mut self) -> io::Result<()> {
+        self.anew = true;
         let area = self.terminal.get_frame().area();
         self.terminal.resize(area)
     }
@@ -155,10 +160,23 @@ impl Stage {
             return Ok(());
         }
         let (from, meter) = (Instant::now(), &mut self.meter);
-        self.terminal.draw(|f| {
-            tui.render(f);
+        meter.turn.light = !self.anew && tui.only_glints();
+        if meter.turn.light {
+            let cells = tui.light_moves();
             meter.turn.layout = meter.lap();
-        })?;
+            let screen = self.terminal.backend_mut();
+            screen.draw(cells.iter().map(|(x, y, cell)| (*x, *y, cell)))?;
+            if let Some(cursor) = tui.light.cursor {
+                screen.set_cursor_position(cursor)?;
+            }
+            Backend::flush(screen)?;
+        } else {
+            self.anew = false;
+            self.terminal.draw(|f| {
+                tui.render(f);
+                meter.turn.layout = meter.lap();
+            })?;
+        }
         meter.turn.diff = meter.lap();
         meter.turn.said = tui.says() as u64;
         meter.turn.sent = self.terminal.backend().waits > 0;

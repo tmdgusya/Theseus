@@ -8,6 +8,7 @@ use theseus_ledger::{TaskId, TaskStatus};
 
 use super::chat::Said;
 use super::*;
+use crate::light;
 use crate::sea::Standing;
 use crate::started::typed_of;
 use crate::talk::Offer;
@@ -26,14 +27,6 @@ const APART: usize = 3;
 const SOME: usize = 14;
 /// So many rows of the words that work came from stand in the panel.
 const QUOTE: usize = 4;
-/// The light over the name of work: how far it reaches to each side, how far it goes in a step,
-/// how long the name is without it (in columns), and how bright the name is then, between dim and
-/// ink.
-const REACH: usize = 7;
-const STRIDE: usize = 2;
-const UNLIT: usize = 8;
-const FAINT: f64 = 0.25;
-
 /// Where what is under way is told: in one place on every screen.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum Place {
@@ -290,24 +283,20 @@ impl Tui {
         (work.rows_on() && work.stands == Standing::Works).then(|| width(&work.title))
     }
 
-    /// `name` with the light that goes over it in this frame. It begins `from` columns into a name
-    /// that is `whole` columns wide. How long the light takes follows from the whole name, however
-    /// much of it is shown: the same work moves alike wherever it stands, and other work does not.
+    /// `name`, for the light to go over. It begins `from` columns into a name that is `whole`
+    /// columns wide. How long the light takes follows from the whole name, however much of it is
+    /// shown: the same work moves alike wherever it stands, and other work does not.
     pub(super) fn glint(&self, name: &Span, from: usize, whole: usize) -> Vec<Span<'static>> {
-        let Some(step) = self.glint_step() else {
+        if !self.motion {
             return vec![span(name.content.to_string(), name.style)];
-        };
-        let at = (step * STRIDE) % (whole + 2 * REACH + UNLIT);
-        let mut x = from + REACH;
-        let lit = name.content.graphemes(true).map(|g| {
-            let off = x.abs_diff(at) as f64 / REACH as f64;
+        }
+        let mut x = from;
+        let letters = name.content.graphemes(true).map(|g| {
+            let style = light::marked(name.style, x, whole);
             x += width(g);
-            let light = (1.0 + (off.min(1.0) * std::f64::consts::PI).cos()) / 2.0;
-            let light = FAINT + (1.0 - FAINT) * light;
-            let color = art::mix(self.palette.dim, self.palette.ink, light);
-            span(g.to_owned(), name.style.fg(self.mode.color(color)))
+            span(g.to_owned(), style)
         });
-        lit.collect()
+        letters.collect()
     }
 
     /// The name of work in one row, above whatever is about it. The same name stands wherever
@@ -710,7 +699,7 @@ mod tests {
     use std::rc::Rc;
 
     use ratatui::Terminal;
-    use ratatui::backend::TestBackend;
+    use ratatui::backend::{Backend, TestBackend};
     use serde_json::json;
     use theseus_ledger::{CallKey, Grade, Mode, TaskId, TaskStatus, content_hash};
 
@@ -1286,7 +1275,6 @@ mod tests {
         let (mut seen, mut alike) = (Vec::new(), 0);
         for _ in 0..12 {
             let lit = names(&mut tui);
-            // a step may fall between the two
             alike += usize::from(lit.iter().all(|n| *n == lit[0]));
             if !seen.contains(&lit[0]) {
                 seen.push(lit[0].clone());
@@ -1294,7 +1282,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
         assert!(seen.len() > 5, "it moves");
-        assert!(alike >= 10, "{alike}");
+        assert_eq!(alike, 12);
         assert!(tui.glint_shown.get());
 
         // it went quiet: nothing pretends that it goes on
@@ -1305,6 +1293,69 @@ mod tests {
         let quiet = names(&mut tui);
         assert!(quiet.iter().flatten().all(|c| *c == ink));
         assert!(!tui.glint_shown.get(), "a screen at rest is not drawn");
+    }
+
+    /// What the light alone sends brings the terminal to the frame that would have been laid out,
+    /// and the next one that is laid out mends every cell it touched, though ratatui knows of none.
+    #[test]
+    fn light_that_moves_alone_shows_what_a_whole_frame_would() {
+        let mut s = Ship::new();
+        let task = s.offered("Polish 다음 opening");
+        s.begins(task);
+        s.holds(task);
+        let mut tui = s.bridge();
+        tui.mode = art::ColorMode::TrueColor;
+        tui.motion = true;
+        let mut term = Terminal::new(TestBackend::new(156, 40)).unwrap();
+        let shows = |term: &Terminal<TestBackend>| {
+            let cells = term.backend().buffer().content.iter();
+            let cells = cells.map(|c| (c.symbol().to_owned(), c.fg, c.bg, c.modifier));
+            cells.collect::<Vec<_>>()
+        };
+        let letters = |shown: &[(String, Color, Color, Modifier)]| {
+            let all = shown.iter().map(|(symbol, ..)| symbol.clone());
+            all.collect::<Vec<_>>()
+        };
+        let (mut moved, mut rounds) = (0, 0);
+        // the oars keep the time of the clock: a round in which they moved is played again
+        'rounds: for first in (0..4000).step_by(20) {
+            if rounds == 20 {
+                break;
+            }
+            tui.glint_at = Some(first);
+            term.draw(|f| tui.render(f)).unwrap();
+            let begun = shows(&term);
+            for step in 1..=3 {
+                tui.glint_at = Some(first + step * 5);
+                assert!(tui.needs_draw());
+                if !tui.only_glints() {
+                    continue 'rounds;
+                }
+                let cells = tui.light_moves();
+                moved += cells.len();
+                let cells = cells.iter().map(|(x, y, c)| (*x, *y, c));
+                term.backend_mut().draw(cells).unwrap();
+            }
+            let alone = shows(&term);
+            // as ratatui sees it nothing is another than it was
+            tui.glint_at = Some(first);
+            term.draw(|f| tui.render(f)).unwrap();
+            let mended = shows(&term);
+            tui.glint_at = Some(first + 15);
+            let mut whole = Terminal::new(TestBackend::new(156, 40)).unwrap();
+            whole.draw(|f| tui.render(f)).unwrap();
+            let whole = shows(&whole);
+            if letters(&whole) != letters(&begun) {
+                continue;
+            }
+            assert!(mended == begun, "{first}: not mended");
+            assert!(whole == alone, "{first}: another frame");
+            rounds += 1;
+        }
+        assert_eq!(rounds, 20);
+        assert!(moved > 100, "{moved}");
+        tui.dirty = true;
+        assert!(!tui.only_glints(), "something else changed");
     }
 
     #[test]

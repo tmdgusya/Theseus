@@ -32,6 +32,7 @@ use crate::fonts::FontLine;
 use crate::genesis::FirstGoal;
 use crate::git::Git;
 use crate::ground::Ground;
+use crate::light::{GLINT, Light};
 use crate::look::{Aside as LooksAside, Eyes, LEDGER, Look as Seen, Print, fingerprint, load};
 use crate::model::{self, Item, WatchGroup, WorldRow};
 use crate::opener::Opener;
@@ -418,8 +419,6 @@ const FRAME: Duration = Duration::from_millis(100);
 pub(crate) const OARS_REST: &str = "│││";
 /// How long the oars stay in one place.
 const BEAT: Duration = Duration::from_millis(250);
-/// How long the light over the names of work stays in one place.
-const GLINT: Duration = Duration::from_millis(100);
 /// How often to ask after what does not say that it is done.
 const BUSY: Duration = Duration::from_millis(20);
 /// A running execution with no journal write for this long has gone quiet.
@@ -564,7 +563,13 @@ pub struct Tui {
     /// The shield as it was last looked at: it can be turned from elsewhere.
     shielded: bool,
     /// What the clock had moved in the last frame ([`Tui::steps`]).
-    drawn_steps: (u128, u128, i64, u128),
+    drawn_steps: (u128, u128, i64),
+    /// How many steps the light over the names of work had gone in it.
+    pub(crate) drawn_glint: u128,
+    pub(crate) light: Light,
+    /// Where a test wants the light.
+    #[cfg(test)]
+    pub(crate) glint_at: Option<u128>,
     /// The last frame has oars in it.
     pub(crate) oars_shown: Cell<bool>,
     /// The last frame has the name of work in it that light goes over.
@@ -754,6 +759,10 @@ impl Tui {
             dirty: true,
             shielded: false,
             drawn_steps: Default::default(),
+            drawn_glint: 0,
+            light: Light::default(),
+            #[cfg(test)]
+            glint_at: None,
             oars_shown: Cell::new(false),
             glint_shown: Cell::new(false),
             loaded: false,
@@ -903,12 +912,13 @@ impl Tui {
     }
 
     /// How many steps the light over the names of work has gone. One clock for all of them, so that
-    /// the same name in two places is lit in the same place. `None`: nothing moves.
-    pub(crate) fn glint_step(&self) -> Option<usize> {
-        self.motion.then(|| {
-            self.glint_shown.set(true);
-            (self.started.elapsed().as_millis() / GLINT.as_millis()) as usize
-        })
+    /// the same name in two places is lit in the same place.
+    pub(crate) fn glint_step(&self) -> u128 {
+        #[cfg(test)]
+        if let Some(at) = self.glint_at {
+            return at;
+        }
+        self.started.elapsed().as_nanos() / GLINT.as_nanos()
     }
 
     /// The opening screen: nothing has been said yet, and nothing waits for an answer.
@@ -1044,19 +1054,31 @@ impl Tui {
         if !self.beating() {
             self.drawn_steps.0 = 0;
         }
-        if !self.glinting() {
-            self.drawn_steps.3 = 0;
+        if !self.counts_minutes() {
+            self.drawn_steps.2 = 0;
         }
     }
 
     /// Light goes over the name of work on the screen.
-    fn glinting(&self) -> bool {
+    pub(crate) fn glinting(&self) -> bool {
         self.glint_shown.get() && self.motion
     }
 
-    /// What of the screen the clock moves in steps: the oars, the marks of what came, the minutes
-    /// that work under way has taken, and the light over its names.
-    fn steps(&self) -> (u128, u128, i64, u128) {
+    /// The light has gone on since the last frame, and nothing else on the screen has.
+    pub(crate) fn only_glints(&self) -> bool {
+        self.glinting() && !self.dirty && !self.flows() && self.steps() == self.drawn_steps
+    }
+
+    /// Something on the screen is told in minutes, or rests once nothing was heard of it for some.
+    fn counts_minutes(&self) -> bool {
+        use theseus_ledger::Status::{Parked, Running};
+        let counts = |e: &Exec| matches!(e.status, Running | Parked);
+        self.glinting() || self.snap.execs.iter().any(counts)
+    }
+
+    /// What of the screen the clock moves in steps: the oars, the marks of what came, and the
+    /// minutes that work under way has taken. The light over its names is apart: [`Tui::only_glints`].
+    fn steps(&self) -> (u128, u128, i64) {
         let oars = match self.beating() {
             true => self.started.elapsed().as_millis() / BEAT.as_millis(),
             false => 0,
@@ -1066,19 +1088,11 @@ impl Tui {
             true => self.fresh.values().map(step).sum(),
             false => 0,
         };
-        let counts = |e: &Exec| {
-            use theseus_ledger::Status::{Parked, Running};
-            matches!(e.status, Running | Parked)
-        };
-        let minute = match self.snap.execs.iter().any(counts) {
+        let minute = match self.counts_minutes() {
             true => now() / 60,
             false => 0,
         };
-        let glint = match self.glinting() {
-            true => self.started.elapsed().as_millis() / GLINT.as_millis(),
-            false => 0,
-        };
-        (oars, marks, minute, glint)
+        (oars, marks, minute)
     }
 
     /// Whether the screen needs drawing: something changed, something moves, or the clock moved
@@ -1087,7 +1101,8 @@ impl Tui {
         if self.stands_still().is_some() {
             return false;
         }
-        self.dirty || self.flows() || self.steps() != self.drawn_steps
+        let glints = self.glinting() && self.glint_step() != self.drawn_glint;
+        self.dirty || glints || self.flows() || self.steps() != self.drawn_steps
     }
 
     /// For how long the screen stays as it was.
@@ -1104,6 +1119,7 @@ impl Tui {
     pub(crate) fn drawn(&mut self) {
         self.dirty = self.pictures.next_frame();
         self.drawn_steps = self.steps();
+        self.drawn_glint = self.glint_step();
         self.aim_drawn();
     }
 
