@@ -79,7 +79,7 @@ fn a_dropped_picture_is_seen_before_it_goes_and_goes_as_it_was() {
         "{screen}"
     );
 
-    // under it, the picture as it was sent: the file has another by now
+    // under it, in a frame, the picture as it was sent: the file has another by now
     std::fs::remove_file(d.join("error one.gif")).unwrap();
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
@@ -88,12 +88,12 @@ fn a_dropped_picture_is_seen_before_it_goes_and_goes_as_it_was() {
             .lines()
             .skip_while(|l| !l.contains("What went wrong?"));
         let under = rows
-            .nth(1)
+            .nth(2)
             .unwrap()
             .trim_matches(['"', ' ', '│'])
             .to_owned();
-        if !under.is_empty() && !under.contains("drawing") {
-            assert_eq!(under.chars().count(), 1, "{screen}");
+        if !under.is_empty() && !under.contains('…') {
+            assert_eq!(under.chars().count(), 2, "{screen}");
             break;
         }
         assert!(Instant::now() < deadline, "{screen}");

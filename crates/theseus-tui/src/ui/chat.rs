@@ -156,8 +156,8 @@ pub(crate) struct Said {
     pub glints: Option<usize>,
     /// It is the first row of this.
     pub spot: Option<Spot>,
-    /// The picture it is a row of, which of them it is, and the column the picture begins at.
-    picture: Option<(Rc<SlicedProtocol>, u16, u16)>,
+    /// The pictures it is a row of: of each, which row this is, and the column it begins at.
+    pictures: Vec<(Rc<SlicedProtocol>, u16, u16)>,
 }
 
 /// What a stretch of rows of the conversation is, whatever stands above it: whoever scrolled up
@@ -268,7 +268,7 @@ impl Said {
             over: None,
             glints: None,
             spot: None,
-            picture: None,
+            pictures: Vec::new(),
         }
     }
 
@@ -289,7 +289,7 @@ impl Said {
             Words::Of(rows, i, _) => rows[*i].is_empty(),
             _ => self.line().width() == 0,
         };
-        !self.begins_card() && self.picture.is_none() && nothing
+        !self.begins_card() && nothing
     }
 
     /// What it says hangs on a knot of its own, as the head of every card does.
@@ -455,25 +455,69 @@ pub(super) fn bare(s: Sty) -> Said {
     Said::new(span("│", s.dim), Line::default())
 }
 
-/// The rows of a picture, each as `hang` begins it, `from` columns in.
-fn drawn(
+/// The upper edge of a picture's frame. It names one that was sent as its tag does, or by the
+/// number alone, for which a frame is made wider if it has to be.
+fn edge(shown: &Shown, number: Option<u32>) -> String {
+    let cols = usize::from(shown.cells().0);
+    let name = number.map_or_else(String::new, |n| {
+        let name = format!(" Image {n} ");
+        match width(&name) <= cols {
+            true => name,
+            false => format!(" {n} "),
+        }
+    });
+    let fill = "─".repeat(cols.saturating_sub(width(&name)));
+    format!("┌{name}{fill}┐")
+}
+
+/// Pictures side by side, each in a frame below its upper edge, as rows that `hang` begins, `from`
+/// columns in.
+fn framed(
     out: &mut Vec<Said>,
-    shown: Shown,
+    line: &[(Shown, String)],
     from: u16,
     s: Sty,
     hang: &mut dyn FnMut(Line<'static>) -> Said,
 ) {
-    match shown {
-        Shown::Waiting(rows) => {
-            out.push(hang(span(s.lang.pic.being_drawn, s.dim).into()));
-            out.extend((1..rows).map(|_| hang(Line::default())));
+    let Some(tall) = line.iter().map(|(shown, _)| shown.cells().1).max() else {
+        return;
+    };
+    for y in 0..tall + 2 {
+        let (mut spans, mut pictures, mut x) = (Vec::new(), Vec::new(), from);
+        for (shown, top) in line {
+            let (rows, inner) = (shown.cells().1, width(top) - 2);
+            if x > from {
+                spans.push(span(" ", s.dim));
+            }
+            if y == 0 {
+                spans.push(span(top.clone(), s.dim));
+            } else if y <= rows {
+                let row = match shown {
+                    Shown::Waiting(_) if y == 1 => {
+                        span(fit(s.lang.pic.being_drawn, inner), s.dim).into()
+                    }
+                    Shown::Ink(ink) => ink[usize::from(y - 1)].clone(),
+                    Shown::Pixels(p) => {
+                        pictures.push((p.clone(), y - 1, x + 1));
+                        Line::default()
+                    }
+                    _ => Line::default(),
+                };
+                let rest = " ".repeat(inner - row.width());
+                spans.push(span("│", s.dim));
+                spans.extend(row.spans);
+                spans.push(span(format!("{rest}│"), s.dim));
+            } else if y == rows + 1 {
+                spans.push(span(format!("└{}┘", "─".repeat(inner)), s.dim));
+            } else {
+                spans.push(span(" ".repeat(inner + 2), s.dim));
+            }
+            x += inner as u16 + 3;
         }
-        Shown::Ink(rows) => out.extend(rows.iter().map(|r| hang(r.clone()))),
-        Shown::Pixels(p) => out.extend((0..p.size().height).map(|i| Said {
-            picture: Some((p.clone(), i, from)),
-            ..hang(Line::default())
-        })),
-        Shown::Not(_) => {}
+        out.push(Said {
+            pictures,
+            ..hang(spans.into())
+        });
     }
 }
 
@@ -588,7 +632,8 @@ impl Tui {
             true => Shown::Not(Phrase::of(|l| l.pic.on_the_web)),
             false => {
                 let file = md::file(src);
-                self.pictures.show(&file, room as u16, self.look())
+                let room = room.saturating_sub(2) as u16;
+                self.pictures.show(&file, room, self.look())
             }
         };
         match shown {
@@ -602,7 +647,10 @@ impl Tui {
                 out.push(said);
                 return;
             }
-            shown => drawn(out, shown, used as u16, s, &mut hang),
+            shown => {
+                let top = edge(&shown, None);
+                framed(out, &[(shown, top)], used as u16, s, &mut hang);
+            }
         }
         let alt = theseus_ledger::plain(alt.trim());
         if !alt.is_empty() {
@@ -929,7 +977,7 @@ impl Tui {
         self.chat.height = height;
         // a picture costs more to move than there is to see of it
         let near = self.chat.seen.min(at)..(self.chat.seen.max(at) + height).min(rows.len());
-        let glides = self.motion && same && !rows[near].iter().any(|r| r.picture.is_some());
+        let glides = self.motion && same && !rows[near].iter().any(|r| !r.pictures.is_empty());
         let seen = self.chat.glide(at, glides);
         let shown = rows.len().min(height);
         // What is written over a picture would stay on it, so it ends above the list of commands
@@ -979,7 +1027,7 @@ impl Tui {
         }
         self.draw_pictures(buf, &rows[seen..seen + free], (col.x + 3, first));
         // pictures are asked for in every frame, or let go
-        let plain = || rows.iter().all(|r| r.picture.is_none());
+        let plain = || rows.iter().all(|r| r.pictures.is_empty());
         self.chat.kept = (self.chat.glides.is_some() && plain()).then_some(rows);
         if at < last {
             // it has a row of its own, so that no line is cut in half
@@ -1008,23 +1056,30 @@ impl Tui {
         )
     }
 
-    /// The pictures of a message, under its words. Its tags name them already, so one that cannot
-    /// be drawn only says why.
+    /// The pictures of a message, under its words, as many side by side as there is room for. Its
+    /// tags name them already, so one that cannot be drawn only says why.
     fn sent(&self, out: &mut Vec<Said>, pictures: &[Attachment], w: usize, s: Sty) {
         let mut hang = |line: Line<'static>| Said::new(span("│", s.dim), line.spans);
+        let (ledger, room) = (self.reader.path(), w.saturating_sub(2) as u16);
+        let mut line: Vec<(Shown, String)> = Vec::new();
         for picture in pictures {
-            let ledger = self.reader.path();
-            match self
-                .pictures
-                .show_sent(ledger, picture, w as u16, self.look())
-            {
+            match self.pictures.show_sent(ledger, picture, room, self.look()) {
                 Shown::Not(why) => {
+                    framed(out, &std::mem::take(&mut line), 0, s, &mut hang);
                     let text = format!("{} · {}", picture.tag(), why.is(self.lang));
                     out.push(hang(span(fit(&text, w), s.dim).into()));
                 }
-                shown => drawn(out, shown, 0, s, &mut hang),
+                shown => {
+                    let top = edge(&shown, Some(picture.number));
+                    let used: usize = line.iter().map(|(_, top)| width(top) + 1).sum();
+                    if used + width(&top) > w {
+                        framed(out, &std::mem::take(&mut line), 0, s, &mut hang);
+                    }
+                    line.push((shown, top));
+                }
             }
         }
+        framed(out, &line, 0, s, &mut hang);
     }
 
     /// Draws the pictures among `rows`, the first of which is at `(x, y)`: of each, the part
@@ -1035,12 +1090,12 @@ impl Tui {
         rows: &[R],
         (x, y): (u16, u16),
     ) {
-        let mut i = 0;
-        while i < rows.len() {
-            let Some((picture, skip, from)) = &rows[i].borrow().picture else {
-                i += 1;
-                continue;
-            };
+        let rows_of = rows.iter().enumerate();
+        let parts = rows_of.flat_map(|(i, row)| row.borrow().pictures.iter().map(move |p| (i, p)));
+        for (i, (picture, skip, from)) in parts {
+            if i > 0 && *skip > 0 {
+                continue; // it was drawn from the first of its rows here
+            }
             self.pictures.in_sight(picture);
             let left = usize::from(picture.size().height - skip);
             let n = left.min(rows.len() - i) as u16;
@@ -1071,7 +1126,6 @@ impl Tui {
             if !matches!(picture.as_ref(), SlicedProtocol::Kitty(_)) {
                 (area.y..area.y + n).for_each(|y| in_place(buf, (area.x, y)));
             }
-            i += usize::from(n);
         }
     }
 
@@ -2005,6 +2059,9 @@ impl Tui {
 mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use ratatui::buffer::Cell;
+    use ratatui::layout::Size;
+    use ratatui_image::picker::{Picker, ProtocolType};
 
     use super::*;
     use crate::underway::tests::Ship;
@@ -2020,6 +2077,81 @@ mod tests {
             "\x1b7\x1b[49m\x1b[X\x1b8\x1bPtmux;picture"
         );
         assert_eq!(buf[(3, 1)].symbol(), " ");
+    }
+
+    #[test]
+    fn of_pictures_side_by_side_each_is_drawn_as_far_as_it_is_in_sight() {
+        let tui = Ship::new().bridge();
+        let s = Sty::new(tui.ink(), Lang::En);
+        for kind in [
+            ProtocolType::Kitty,
+            ProtocolType::Sixel,
+            ProtocolType::Iterm2,
+        ] {
+            let mut picker = Picker::halfblocks();
+            picker.set_protocol_type(kind);
+            // no two of its rows look the same
+            let picture = |cols: u16, rows: u16| {
+                let (w, h) = (u32::from(cols) * 10, u32::from(rows) * 20);
+                let img = image::GrayImage::from_fn(w, h, |_, y| image::Luma([y as u8]));
+                let made = SlicedProtocol::new(&picker, img.into(), Some(Size::new(cols, rows)));
+                let shown = Shown::Pixels(Rc::new(made.unwrap()));
+                let top = edge(&shown, None);
+                (shown, top)
+            };
+            let mut rows = Vec::new();
+            let mut hang = |line: Line<'static>| {
+                let spans = [vec!["– ".into()], line.spans].concat();
+                Said::new(span("│", s.dim), spans)
+            };
+            framed(&mut rows, &[picture(4, 2), picture(3, 4)], 2, s, &mut hang);
+            let draw = |rows: &[Said]| {
+                let mut buf = Buffer::empty(Rect::new(0, 0, 18, 6));
+                let area = buf.area;
+                tui.hang(&mut buf, area, &rows.iter().collect::<Vec<_>>());
+                buf
+            };
+            let seen = |buf: &Buffer| -> Vec<String> {
+                let cell = |c: &Cell| match c.diff_option {
+                    CellDiffOption::None => c.symbol().to_owned(),
+                    _ => "#".to_owned(), // the terminal is sent a picture there
+                };
+                let rows = buf.content.chunks(18);
+                rows.map(|row| row.iter().map(cell).collect()).collect()
+            };
+            let whole = draw(&rows);
+            assert_eq!(
+                seen(&whole),
+                [
+                    "│  – ┌────┐ ┌───┐ ",
+                    "│  – │####│ │###│ ",
+                    "│  – │####│ │###│ ",
+                    "│  – └────┘ │###│ ",
+                    "│  –        │###│ ",
+                    "│  –        └───┘ ",
+                ],
+                "{kind:?}"
+            );
+            // the upper edges are out of sight, a row of each picture, and the end of the higher
+            let part = draw(&rows[2..4]);
+            assert_eq!(
+                seen(&part)[..3],
+                [
+                    "│  – │####│ │###│ ",
+                    "│  – └────┘ │###│ ",
+                    "                  "
+                ],
+                "{kind:?}"
+            );
+            match kind {
+                // one cell has all of a picture that is in sight, and it is sent once
+                ProtocolType::Sixel => {
+                    let sent = part.content.iter().filter(|c| c.symbol().contains('\x1b'));
+                    assert_eq!(sent.count(), 2);
+                }
+                _ => assert_eq!(part.content[..36], whole.content[36..72], "{kind:?}"),
+            }
+        }
     }
 
     #[test]
