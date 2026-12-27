@@ -91,7 +91,15 @@ While an answer is given, frames a second say little: a model sends some 20 to 6
 
 Say the load with the numbers, and compare two binaries one right after the other. `--room <folder>` puts the ledger on a disk of your choice, and `--slow <bytes>` plays a terminal that takes only so many bytes a second.
 
-What to hold, in a release build at 120x40 with 3,000 messages: a whole turn 4 ms at most in 99 of 100, a key on screen within 8 ms, and nothing drawn at rest. While an answer flows: its steps at most 25 ms apart in 99 of 100, no word more than 120 ms behind the model, and the keys as quick as ever, whatever the length of the answer (`streaming-long` has 200 KB of it) and however many crews write. The tests count work and not time, so that they hold on a busy computer: a frame of a long talk may be no more work than one of a short talk, a step of a long answer no more than one of a short answer (`ui/md.rs`), and a look at the ledger may cost only so many steps of SQLite for each message (`table.rs`).
+What to hold, in a release build at 120x40 with 3,000 messages: a whole turn 4 ms at most in 99 of 100, a key on screen within 8 ms, and nothing drawn at rest. A frame in which only the light moved: 0.1 ms of CPU at most in the middle, and 9 ms from one to the next. While an answer flows: its steps at most 25 ms apart in 99 of 100, no word more than 120 ms behind the model, and the keys as quick as ever, whatever the length of the answer (`streaming-long` has 200 KB of it) and however many crews write. The tests count work and not time, so that they hold on a busy computer: a frame of a long talk may be no more work than one of a short talk, a step of a long answer no more than one of a short answer (`ui/md.rs`), and a look at the ledger may cost only so many steps of SQLite for each message (`table.rs`).
+
+It also prints the CPU time of each thread, the memory, and in how many frames only the light over the names of work moved. `glimmer` plays just that: 4 crews that wait for one long command (in a window 156 columns wide or more, where the panel is).
+
+A bridge that runs already is measured from outside, without starting it anew (Linux):
+
+```bash
+cargo run --release -p theseus-tui --example pulse -- $(pgrep -x theseus) --secs 10
+```
 
 `THESEUS_FRAMES=<file>` has any bridge write what each turn took; `meter.rs` says what the columns are.
 
