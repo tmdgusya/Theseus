@@ -19,10 +19,10 @@ use theseus_genesis::{Event, Genesis, Line, Plank, STARTER, Stage, Store};
 use theseus_lang::{Lang, Phrase};
 use theseus_ledger::{
     ActOption, Attempt, Brief, Budgets, CallKey, Cap, Decider, EntryId, EntryKind, ExecutionId,
-    Grade, Hold, Inscription, Ledger, LeftOut, Look, MessageId, Mode, ModeChangeId, NewChange,
-    NewExecution, NewLogEntry, NewModeChange, NewProposal, NewRun, NewTask, OfferId, Orders,
-    Origin, PetitionId, PlankSet, ProposalAuthor, ProposalId, Quoted, Ref, RunId, TaskId,
-    TaskStatus, Tells, Verdict,
+    Grade, Hold, Inscription, Ledger, LeftOut, Look, MessageId, Mode, ModeChangeId, NewAttachment,
+    NewChange, NewExecution, NewLogEntry, NewModeChange, NewProposal, NewRun, NewTask, OfferId,
+    Orders, Origin, Original, PetitionId, PlankSet, ProposalAuthor, ProposalId, Quoted, Ref, RunId,
+    TaskId, TaskStatus, Tells, Verdict,
 };
 use theseus_tui::art::{PALETTES, contrast, seen};
 use theseus_tui::when::{clock, day, moment};
@@ -7971,25 +7971,153 @@ fn a_picture_is_drawn_in_ink_and_keeps_its_place_while_it_is_read() {
     talk.end(run, serde_json::json!({ "reason": "stop" }));
     h.tui.refresh();
     let before = text_without_links(&h.draw());
-    assert!(before.contains("– drawing…"), "{before}");
-    let since = Instant::now();
-    let after = loop {
-        h.tui.refresh_if_due();
-        let s = text_without_links(&h.draw());
-        if s.contains('⣿') {
-            break s;
-        }
-        assert!(since.elapsed() < Duration::from_secs(20), "{s}");
-        std::thread::sleep(Duration::from_millis(5));
-    };
-    assert!(after.contains("│  – ⣿⣿⣿⣿ "), "{after}");
-    assert_eq!(after.matches("⣿⣿⣿⣿").count(), 2, "{after}");
+    let after = pictures_there(&mut h);
+    let of = |inside| ["– ┌────┐", inside, "  │⣿⣿⣿⣿│", "  └────┘", "  A moon"];
+    let under = |s: &str| rows_under(s, "Look:", 6)[1..].to_vec();
+    assert_eq!(
+        under(&before),
+        of("  │dra…│").map(|row| row.replace('⣿', " "))
+    );
+    assert_eq!(under(&after), of("  │⣿⣿⣿⣿│"));
     for s in [&before, &after] {
-        assert_eq!(row_of(s, "A moon"), row_of(s, "Look:") + 4, "{s}");
         assert!(s.contains("Gone · gone.png · no such file"), "{s}");
         assert!(s.contains("Far · https://a.b/c.png · on the web"), "{s}");
     }
     assert_eq!(row_of(&before, "End"), row_of(&after, "End"));
+}
+
+/// The screen once no picture on it is still being read.
+fn pictures_there(h: &mut Harness) -> String {
+    let since = Instant::now();
+    loop {
+        h.tui.refresh_if_due();
+        let s = text_without_links(&h.draw());
+        if !s.contains("│dr") {
+            return s;
+        }
+        assert!(since.elapsed() < Duration::from_secs(20), "{s}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// `n` rows of the talk, without the thread, from the one below `words` on.
+fn rows_under(screen: &str, words: &str, n: usize) -> Vec<String> {
+    let rows = screen.lines().skip(row_of(screen, words) + 1).take(n);
+    let rows = rows.map(|row| row.trim().strip_prefix('│').unwrap_or_default());
+    rows.map(|row| row.strip_prefix("  ").unwrap_or(row).to_owned())
+        .collect()
+}
+
+/// A white picture of so many pixels, to go with a message.
+fn white(number: u32, (width, height): (u32, u32)) -> NewAttachment {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::GrayImage::from_pixel(width, height, image::Luma([255]))
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    let bytes = bytes.into_inner();
+    NewAttachment {
+        number,
+        name: format!("{number}.png"),
+        media_type: "image/png".into(),
+        width,
+        height,
+        path: None,
+        original: Original {
+            hash: theseus_ledger::content_hash(&bytes),
+            media_type: "image/png".into(),
+            size: bytes.len() as u64,
+            width,
+            height,
+        },
+        bytes,
+    }
+}
+
+#[test]
+fn pictures_sent_together_stand_side_by_side_in_frames_that_name_them() {
+    let mut h = opened(100, 50);
+    let talk = Talk::new(&h);
+    let say = |words: &str, pictures: &[NewAttachment]| {
+        talk.l
+            .say_with(talk.id, words, None, pictures, None, &[])
+            .unwrap()
+    };
+    let sizes = [(160, 40), (50, 60), (40, 20), (10, 20)];
+    let four: Vec<_> = (1..).zip(sizes).map(|(n, size)| white(n, size)).collect();
+    say("Compare these", &four);
+    h.tui.refresh();
+    let s = h.screen();
+    assert_eq!(
+        rows_under(&s, "Compare these", 6),
+        [
+            "┌ Image 1 ───────┐ ┌ 2 ──┐ ┌ 3 ─┐ ┌ 4 ┐",
+            "│drawing…        │ │draw…│ │dra…│ │dr…│",
+            "│                │ │     │ └────┘ └───┘",
+            "└────────────────┘ │     │",
+            "                   └─────┘",
+            "",
+        ]
+    );
+    // nothing moves when they are there
+    let s = pictures_there(&mut h);
+    assert_eq!(
+        rows_under(&s, "Compare these", 6),
+        [
+            "┌ Image 1 ───────┐ ┌ 2 ──┐ ┌ 3 ─┐ ┌ 4 ┐",
+            "│⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿│ │⣿⣿⣿⣿⣿│ │⣿⣿⣿⣿│ │⣿⣿ │",
+            "│⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿│ │⣿⣿⣿⣿⣿│ └────┘ └───┘",
+            "└────────────────┘ │⣿⣿⣿⣿⣿│",
+            "                   └─────┘",
+            "",
+        ]
+    );
+    // the frame is as dim as the thread, its name too: the box is the brightest thing
+    let buf = h.draw();
+    let (x, y) = cell_of(&buf, "┌ Image 1");
+    for at in [(x, y), (x + 2, y), (x, y + 1)] {
+        assert_eq!(buf[at].style(), buf[(x - 3, y)].style());
+    }
+    // what does not fit beside the others goes on below them
+    h.term = Terminal::new(TestBackend::new(40, 40)).unwrap();
+    h.draw();
+    let s = pictures_there(&mut h);
+    assert_eq!(
+        rows_under(&s, "Compare these", 9),
+        [
+            "┌ Image 1 ───────┐ ┌ 2 ──┐",
+            "│⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿│ │⣿⣿⣿⣿⣿│",
+            "│⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿│ │⣿⣿⣿⣿⣿│",
+            "└────────────────┘ │⣿⣿⣿⣿⣿│",
+            "                   └─────┘",
+            "┌ 3 ─┐ ┌ 4 ┐",
+            "│⣿⣿⣿⣿│ │⣿⣿ │",
+            "└────┘ └───┘",
+            "",
+        ]
+    );
+    // one that cannot be shown says why in its place, and a wide one ends where the words do
+    let mut three = [white(1, (1600, 40)), white(2, (50, 60)), white(3, (40, 20))];
+    three[1].bytes = b"no picture".to_vec();
+    say("And these", &three);
+    h.term = Terminal::new(TestBackend::new(100, 50)).unwrap();
+    h.tui.refresh();
+    h.draw();
+    let s = pictures_there(&mut h);
+    let wide = |ends: [&str; 3], n| format!("{}{}{}", ends[0], ends[1].repeat(n), ends[2]);
+    assert_eq!(
+        rows_under(&s, "And these", 9),
+        [
+            &wide(["┌ Image 1 ", "─", "┐"], 73),
+            &wide(["│", "⣿", "│"], 82),
+            &wide(["│", "⣿", "│"], 82),
+            &wide(["└", "─", "┘"], 82),
+            "[Image 2: 2.png] · not a picture that can be drawn here",
+            "┌ 3 ─┐",
+            "│⣿⣿⣿⣿│",
+            "└────┘",
+            "",
+        ]
+    );
 }
 
 /// A question is Markdown like an answer. What a change would write is shown letter by letter:
