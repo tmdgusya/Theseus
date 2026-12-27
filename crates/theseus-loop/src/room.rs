@@ -338,9 +338,7 @@ fn folded(message: &Message, shown: &Message) -> Option<Message> {
     let UserContent::Text { text } = content.first()? else {
         return None;
     };
-    if text.chars().nth(SHORT).is_none() {
-        return None;
-    }
+    text.chars().nth(SHORT)?;
     let was = result(content)?;
     let reference = was["ref"].as_str()?;
     let mut kept = json!({ "ref": reference });
