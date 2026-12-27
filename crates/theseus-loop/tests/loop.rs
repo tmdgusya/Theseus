@@ -84,6 +84,7 @@ impl Executor for Fake {
                 value,
                 console: vec![format!("ran {}", call.code)],
                 error,
+                exits: Vec::new(),
                 concludes,
             })
         };

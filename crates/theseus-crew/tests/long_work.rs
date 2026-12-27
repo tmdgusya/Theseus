@@ -248,7 +248,7 @@ async fn no_step_that_is_left_out_takes_a_word_with_it() {
 
     let requests = asked(&s.kept, "crew");
     assert_eq!(requests.len(), TURNS + 2);
-    let mut short = 0;
+    let (mut short, mut moved) = (0, 0);
     for (n, request) in requests.iter().enumerate() {
         let said = texts(request, "user").join("\n");
         assert!(said.contains("Your Task is task/2"), "{n}: {said}");
@@ -260,16 +260,24 @@ async fn no_step_that_is_left_out_takes_a_word_with_it() {
         if n <= PICKS {
             continue;
         }
-        // whole, with whose words are whose, before the note on what is not shown
+        // whole, with whose words are whose, and before the note once the step it came after is
+        // left out
         let word = &said[said.find(PICKED).unwrap()..];
         let theirs = word.find(&format!("they said: \"{LATER}\"")).unwrap();
         let added = format!("Theseus added, on the card they picked: {SETTLED}");
         assert!(theirs < word.find(&added).unwrap(), "{n}: {word}");
         if let Some(note) = left_out {
-            assert!(said.find(PICKED).unwrap() < note, "{n}: {said}");
+            let before = said[..note].rsplit(' ').nth(1).unwrap();
+            let gone: usize = said[..note].rsplit(' ').nth(2).unwrap().parse().unwrap();
+            assert_eq!(before, "steps");
+            // it is heard after the step of the request it was picked in, the first being 0
+            let among = gone > PICKS + 1;
+            assert_eq!(said.find(PICKED).unwrap() < note, among, "{n}: {said}");
+            moved += usize::from(among);
         }
     }
     assert!(short > TURNS / 3, "{short} requests left steps out");
+    assert!(moved > 0);
 
     // the page it read first is gone with its step, and it reads the same once more
     let page = |n: usize| {

@@ -206,6 +206,10 @@ pub struct RunOutput {
     pub value: Value,
     pub console: Vec<String>,
     pub error: Option<ToolError>,
+    /// The exit codes of its commands that were not 0: what is left of a failure when its output
+    /// is not shown any more.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exits: Vec<i64>,
     /// The script ended the loop.
     pub concludes: bool,
 }

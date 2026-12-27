@@ -1203,7 +1203,10 @@ impl HostExecutor {
         };
         Ok(match outcome {
             RunOutcome::Parked { .. } => Executed::Suspended,
-            other => Executed::Finished(output(id, other)),
+            other => Executed::Finished(RunOutput {
+                exits: exits(&self.engine.ledger, id).map_err(fail)?,
+                ..output(id, other)
+            }),
         })
     }
 }
@@ -1230,6 +1233,15 @@ pub fn model_alias(spec: &str) -> String {
     }
 }
 
+/// The exit codes of the commands `id` ran that were not 0, the first few.
+fn exits(ledger: &Ledger, id: ExecutionId) -> theseus_host::ledger::Result<Vec<i64>> {
+    const MOST: usize = 10;
+    let journal = ledger.journal(id)?;
+    let ran = journal.iter().filter(|call| call.key.name == "sh");
+    let codes = ran.filter_map(|call| call.result.as_ref()?.pointer("/ok/code")?.as_i64());
+    Ok(codes.filter(|code| *code != 0).take(MOST).collect())
+}
+
 /// What the model is told an execution produced.
 fn output(id: ExecutionId, outcome: RunOutcome) -> RunOutput {
     let finished =
@@ -1238,6 +1250,7 @@ fn output(id: ExecutionId, outcome: RunOutcome) -> RunOutput {
             value,
             console,
             error,
+            exits: Vec::new(),
             concludes,
         };
     match outcome {

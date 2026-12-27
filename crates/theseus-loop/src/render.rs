@@ -22,6 +22,9 @@ pub fn render(output: &RunOutput, console_limit: usize) -> (String, bool) {
             }
         }
     }
+    if !output.exits.is_empty() {
+        fields.insert("exit".into(), json!(output.exits));
+    }
     if !output.console.is_empty() {
         let console = output.console.join("\n");
         fields.insert(
@@ -58,6 +61,7 @@ mod tests {
             value: json!(42),
             console,
             error,
+            exits: Vec::new(),
             concludes: false,
         }
     }

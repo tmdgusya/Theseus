@@ -396,6 +396,7 @@ impl Executor for Fake {
             value,
             console: Vec::new(),
             error,
+            exits: Vec::new(),
             concludes,
         };
         async move { Ok(Executed::Finished(output)) }

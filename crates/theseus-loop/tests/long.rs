@@ -32,6 +32,7 @@ impl Executor for Reads {
             value: json!("x".repeat(self.long)),
             console: Vec::new(),
             error: None,
+            exits: Vec::new(),
             concludes: call.code == "conclude",
         };
         async move { Ok(Executed::Finished(output)) }
@@ -141,7 +142,7 @@ async fn without_a_limit_a_run_goes_on_until_the_model_finishes() {
 async fn a_run_goes_on_past_what_its_model_can_take_at_once() {
     // a provider that counts less than this crate guesses, and one that counts more
     for (bytes, refusals) in [(4, 0..1), (2, 1..6)] {
-        let api = Strict::new(turns(500), bytes);
+        let api = Strict::new(turns(250), bytes);
         let mut transcript = Vec::new();
         let mut agent = agent(api.clone(), small(), |_| {});
         let out = agent
@@ -153,10 +154,10 @@ async fn a_run_goes_on_past_what_its_model_can_take_at_once() {
             "{:?}",
             out.exit
         );
-        assert_eq!(answers(&transcript), 501, "nothing of it is lost");
-        assert_eq!(transcript.len(), 1 + 2 * 501 + 1);
+        assert_eq!(answers(&transcript), 251, "nothing of it is lost");
+        assert_eq!(transcript.len(), 1 + 2 * 251 + 1);
         assert!(refusals.contains(&api.refused()), "{}", api.refused());
-        let last = &api.plays.requests()[500];
+        let last = &api.plays.requests()[250];
         let Message::User { content } = &last.messages[0] else {
             panic!("it begins with what was asked");
         };
@@ -169,7 +170,7 @@ async fn a_run_goes_on_past_what_its_model_can_take_at_once() {
             .collect();
         assert_eq!(texts[0], "Do it all.");
         assert!(texts[1].contains("steps are not shown to you any more"));
-        assert!(texts[1].contains("Step 4"), "{}", texts[1]);
+        assert!(texts[1].contains("Step 2"), "{}", texts[1]);
     }
 }
 

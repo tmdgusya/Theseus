@@ -1,6 +1,6 @@
 # Compaction (draft)
 
-Status: draft, 2026-12-27. Built: the reason for each step (1) and opening a record (3). Model-checked: [`spec/Folding.tla`](../spec/Folding.tla). Folding and the new limit in talk are not built. When the user approves it, it goes into the World as `world/architecture/compaction.md`. The reasons and the research are drawn in [compaction.html](compaction.html) (Korean).
+Status: draft, 2026-12-27. Built: the reason for each step (1), folding (2) and opening a record (3). Model-checked: [`spec/Folding.tla`](../spec/Folding.tla). The new limit for the messages of a talk (4) is not built. When the user approves it, it goes into the World as `world/architecture/compaction.md`. The reasons and the research are drawn in [compaction.html](compaction.html) (Korean).
 
 When a transcript no longer fits the model, Theseus folds old output behind the number of its record and keeps the reason for each step. It opens a record again when it needs it. Nothing is rewritten by a model.
 
@@ -70,7 +70,7 @@ The `run` tool gets a second parameter:
 Only the **result** of a call is folded. What the model said, its script and its `why` are sent as they were, and so are the thinking blocks some providers sign.
 
 ```text
-{"ref":"exec/41","error":...,"exit":[101],"folded":"1,900 lines. First and last:\n  running 38 tests\n  …\n  database is locked (5)\nexec.read('exec/41') opens it."}
+{"exit":[101],"folded":"This result is not shown whole any more (48210 characters); exec.read(\"exec/41\") opens it. It began:\ncode: 101\nstdout: running 38 tests\n…\nand ended:\n…\ndatabase is locked (5)\n","ref":"exec/41"}
 ```
 
 | Kept | From | Limit |
@@ -78,7 +78,7 @@ Only the **result** of a call is folded. What the model said, its script and its
 | `ref` | the result | whole |
 | `error` | the result | 600 characters |
 | `exit`: the exit codes of `sh` that were not 0 | the journal, written into the result when it is made | 10 |
-| the first and the last lines | the result | 200 characters each |
+| how it began and how it ended | the result | 200 characters each |
 
 - In this order, and only until half the room is free:
   1. results older than those of the newest 5 steps are folded, the oldest first
@@ -87,7 +87,8 @@ Only the **result** of a call is folded. What the model said, its script and its
   4. steps are left out down to the newest, which always stays whole
 
   Without 3, a few long results would push out every reason before them, and then each other.
-- A result under 1,000 characters is not folded: the fold would save nothing.
+- A result under 1,000 characters is not folded, nor one whose fold would take no less.
+- Pictures in a result stay: `exec.read` cannot open one.
 - No model decides what matters. Where the first and last lines miss it, the record can be opened.
 
 The note that stands for the steps left out has one line for each:
@@ -167,7 +168,7 @@ TLC is enough here. The proof with TLAPS was [an exception for memory](../world/
 | A single result fills the room | Cut in the middle, as today, and now it can be opened |
 | Old transcripts have no `why` | The line shows what the model said or how the script begins |
 | The provider still says "too long" | Less is sent, up to 12 times, as today |
-| A picture in an old result | Follows today's rules for pictures |
+| A picture in an old result | It stays until its step is left out |
 
 ## Order of work
 

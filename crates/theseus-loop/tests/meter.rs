@@ -32,6 +32,7 @@ impl Executor for Echo {
             value: json!(call.code),
             console: Vec::new(),
             error: None,
+            exits: Vec::new(),
             concludes: false,
         };
         async move { Ok(Executed::Finished(output)) }

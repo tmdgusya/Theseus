@@ -222,7 +222,7 @@ The cache hit rate also depends on this invariant.
 - **Budgets.** Nothing is limited until the user limits it. `[budget]` in the ship's configuration (`.theseus/config.toml` beside the Ledger) caps tokens and USD per UTC day, per Task (all its runs) and per run. The Ledger keeps every change with its source. Before each request the loop asks its meter; once a binding budget has run out the run ends with `StopReason::Budget { turns, spend }`, `spend` naming the budget (`AgentLoop.tla` `SpendExhausted`). `budget.remaining()` returns what is left of the tightest binding budget.
 - **Turns.** A run takes as many as it needs. The user may limit them: `--max-turns`, or else the lower of `turns` in a World's `crew/<role>.md` and `[budget] run = { turns = N }`. A run that reaches the limit ends with `StopReason::Budget { turns, set_by }`, and `set_by` names the setting (`AgentLoop.tla` `TurnsExhausted`). Without a limit a run ends when the model finishes, when the user stops it, or when the provider fails for good.
 - **Going on after a limit.** "Continue" on work that a limit ended makes a new Task whose first run goes on from the last message of the run before, in the same folder. It counts only its own turns, against the limits of that moment. Work that ended for another reason starts over.
-- **A long run and the context window.** The transcript keeps everything. What is sent is fitted to the model: once it fills 90% of the room, the oldest steps are left out down to half of it, and a note takes their place with what the model had said at each and the ids of the executions. The task, the user's words and the newest step always stay. Where a provider still says that the prompt is too long, less is sent, up to 12 times.
+- **A long run and the context window.** The transcript keeps everything. What is sent is fitted to the model: once it fills 90% of the room, it is brought down to half of it (`Folding.tla`). First the results of old steps are folded: how they began and ended stays, with the error, the exit codes and the id of the execution. Then the oldest steps are left out, and a note takes their place with what the model had said at each, why it ran its script (`why`) and the ids of the executions. The results of the newest 5 steps are folded only when that is not enough. `exec.read` opens the record of an execution of the same Task. The task, the user's words and the newest step always stay. Where a provider still says that the prompt is too long, less is sent, up to 12 times.
 - Retries: 429 and 5xx are retried with exponential backoff. The `retry-after` header is honored.
   **Provider fallback** (the next candidate for the same alias) is a policy of the upper layer (`theseus-crew`), not this layer.
 
@@ -245,7 +245,7 @@ The Task briefing (the Task, its `serves` path, related Principles) is given as 
 
 ```
 turn:
-  transform_context(messages)            # what fits the model: oldest steps left out, with a note
+  transform_context(messages)            # what fits the model: old results folded, then oldest steps left out, with a note
   prepare_request(ctx)                   # hook: budget check, model swap
   ai.stream(...)  ──events──▶ subscribers
   no run(code) ─▶ interactive: the reply ends. Crew: SystemNote "end with report", then next turn
@@ -457,7 +457,7 @@ pub struct AgentSpec {
 | Herald | `canon` (read), `thread.task` |
 | Logician | `canon`, `fs`, `sh` (TLC, Apalache) |
 
-Every role has `report`, `budget.remaining`, and `log`; every role but the one that talks with the user has `thread.talk`. The engine stamps the signature on each log entry with the role and model alias ([Logbook](logbook.md)). Only the Captain and the Navigator have `petition`. Policy turns other Crews' Sovereignty questions into `Park`.
+Every role has `report`, `budget.remaining`, `exec.read`, and `log`; every role but the one that talks with the user has `thread.talk`. The engine stamps the signature on each log entry with the role and model alias ([Logbook](logbook.md)). Only the Captain and the Navigator have `petition`. Policy turns other Crews' Sovereignty questions into `Park`.
 
 - **Swarm**: Task DAG → `JoinSet` + `Semaphore`. One Crew run is one independent loop instance.
 - **fallback**: on `Error` or `Refusal`, retry with the `fallback` alias on a new branch of the same session tree. The journal starts with a new Execution.

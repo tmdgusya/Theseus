@@ -2,16 +2,24 @@
 //! The transcript itself stays whole.
 //!
 //! - What somebody said to the model is always shown, whole.
-//! - The oldest steps are left out first, each one whole, so no call ever stands without its
+//! - Results of old steps are folded first: how they began and ended stays, with what failed and
+//!   the number of the record that has all of it, which a script opens with `exec.read`. What the
+//!   model said and ran stays as it was.
+//! - Then the oldest steps are left out, each one whole, so no call ever stands without its
 //!   result. In their place is a note: how many they were, what the model said at each and why it
-//!   ran what it ran, and where their records are. The newest step always stays.
-//! - Several go at once, down to half the room. What is sent then begins the same for many
+//!   ran what it ran, and where their records are.
+//! - Results of the newest few steps are folded only when that was not enough. The newest step
+//!   always stays, whole.
+//! - It is brought down to half the room at once. What is sent then begins the same for many
 //!   requests, and a provider's cache still finds it.
 //! - A result that would fill much of the room by itself is cut in the middle, like a long console.
 //!
-//! It depends on the transcript and the model alone, so a loop that resumes shows the same.
+//! It depends on the transcript and the model alone, so a loop that resumes shows the same
+//! (`spec/Folding.tla`).
 
-use serde_json::Value;
+use std::ops::Range;
+
+use serde_json::{Value, json};
 use theseus_ai::{AssistantContent, AssistantMessage, Message, Model, UserContent};
 
 /// Bytes to a token. No two models count alike, and none is asked: prose has more to one, code and
@@ -19,8 +27,18 @@ use theseus_ai::{AssistantContent, AssistantMessage, Message, Model, UserContent
 const BYTES: u64 = 3;
 /// About what a picture takes, in tokens.
 const PICTURE: u64 = 2_000;
+/// What stands around a call, and around its result, in tokens. Folded steps are short and many, so
+/// it adds up.
+const CALL: u64 = 16;
 /// The most that is told of one step that is left out, in characters.
 const LINE: usize = 240;
+/// The newest steps, whose results are folded last.
+const KEEP: usize = 5;
+/// A shorter result is not folded, in characters.
+const SHORT: usize = 1_000;
+/// What a fold keeps of each end, and of an error, in characters.
+const END: usize = 200;
+const ERROR: usize = 600;
 
 /// How much a model can be sent, in tokens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,76 +60,161 @@ impl Room {
     pub(crate) fn show(self, fixed: u64, messages: &[&Message]) -> Vec<Message> {
         let room = self.0.saturating_sub(fixed);
         let widest = (room / 4 * BYTES) as usize;
-        let messages: Vec<Message> = messages.iter().map(|m| cut_result(m, widest)).collect();
-        let gone = left_out(&messages, room);
-        match gone.steps {
-            0 => messages,
-            _ => without(messages, &gone, room),
-        }
-    }
-}
-
-/// Which steps are left out: the first `steps`, all of them before message `until`.
-#[derive(Default)]
-struct Gone {
-    steps: usize,
-    until: usize,
-}
-
-fn left_out(messages: &[Message], room: u64) -> Gone {
-    let (most, down_to) = (room / 10 * 9, room / 2);
-    // where each step ends, and what it takes
-    let mut steps: Vec<(usize, u64)> = Vec::new();
-    let mut held = 0;
-    let mut gone = Gone::default();
-    let mut settle = |held: &mut u64, steps: &[(usize, u64)]| {
-        if *held <= most {
-            return;
-        }
-        while *held > down_to && gone.steps + 1 < steps.len() {
-            let (until, size) = steps[gone.steps];
-            *held -= size;
-            gone.steps += 1;
-            gone.until = until;
-        }
-    };
-    for (i, m) in messages.iter().enumerate() {
-        let size = weight(m);
-        match m {
-            Message::Assistant(_) => {
-                // a request went out here, and showed what it showed
-                settle(&mut held, &steps);
-                steps.push((i + 1, size));
+        let mut shown: Vec<Message> = messages.iter().map(|m| cut_result(m, widest)).collect();
+        let steps = steps(&shown);
+        let less = |n: usize| {
+            let step: &Range<usize> = &steps[n];
+            step.clone()
+                .map(|i| match folded(messages[i], &shown[i]) {
+                    Some(fold) => weight(&fold),
+                    None => weight(&shown[i]),
+                })
+                .sum()
+        };
+        let mut fit = Fit::new(room / 10 * 9, room / 2, less);
+        for m in &shown {
+            match m {
+                Message::Assistant(_) => {
+                    // a request went out here, and showed what it showed
+                    fit.settle();
+                    fit.step(weight(m));
+                }
+                Message::ToolResult { .. } => fit.result(weight(m)),
+                Message::User { .. } => fit.said(weight(m)),
             }
-            Message::ToolResult { .. } => {
-                if let Some(step) = steps.last_mut() {
-                    *step = (i + 1, step.1 + size);
+        }
+        fit.settle();
+        let (gone, folds) = (fit.gone, fit.folded);
+        for n in (gone..steps.len()).filter(|&n| folds[n]) {
+            for i in steps[n].clone() {
+                if let Some(fold) = folded(messages[i], &shown[i]) {
+                    shown[i] = fold;
                 }
             }
-            Message::User { .. } => {}
         }
-        held += size;
+        match gone {
+            0 => shown,
+            _ => {
+                let until = steps[gone - 1].end;
+                // what `Fit` leaves free, less what the note says anyway
+                let most = (room / 10 * BYTES).saturating_sub(700);
+                without(shown, until, note(&messages[..until], gone, most))
+            }
+        }
     }
-    settle(&mut held, &steps);
-    gone
 }
 
-/// `messages` with a note where the steps that are `gone` stood. What was said among them comes
+/// Where each step is: what the model answered, and the results of its calls.
+fn steps(messages: &[Message]) -> Vec<Range<usize>> {
+    let mut steps: Vec<Range<usize>> = Vec::new();
+    for (i, m) in messages.iter().enumerate() {
+        match (m, steps.last_mut()) {
+            (Message::Assistant(_), _) => steps.push(i..i + 1),
+            (Message::ToolResult { .. }, Some(step)) => step.end = i + 1,
+            _ => {}
+        }
+    }
+    steps
+}
+
+/// Which steps are folded and which are left out: `Settle` of `spec/Folding.tla`.
+struct Fit<F> {
+    /// Past `most` it is brought down to `down_to`.
+    most: u64,
+    down_to: u64,
+    /// What a step takes once its results are folded; what it took before, if that saves nothing.
+    less: F,
+    held: u64,
+    sizes: Vec<u64>,
+    folded: Vec<bool>,
+    /// How many of the oldest are left out.
+    gone: usize,
+}
+
+impl<F: Fn(usize) -> u64> Fit<F> {
+    fn new(most: u64, down_to: u64, less: F) -> Self {
+        Fit {
+            most,
+            down_to,
+            less,
+            held: 0,
+            sizes: Vec::new(),
+            folded: Vec::new(),
+            gone: 0,
+        }
+    }
+
+    fn said(&mut self, size: u64) {
+        self.held += size;
+    }
+
+    fn step(&mut self, size: u64) {
+        self.held += size;
+        self.sizes.push(size);
+        self.folded.push(false);
+    }
+
+    fn result(&mut self, size: u64) {
+        self.held += size;
+        if let Some(step) = self.sizes.last_mut() {
+            *step += size;
+        }
+    }
+
+    /// Right before a request.
+    fn settle(&mut self) {
+        self.settle_keeping(KEEP);
+    }
+
+    fn settle_keeping(&mut self, keep: usize) {
+        if self.held <= self.most {
+            return;
+        }
+        self.fold(keep);
+        self.leave_out(keep);
+        self.fold(1);
+        self.leave_out(1);
+    }
+
+    /// Folds the oldest results first, those of the newest `keep` steps not at all.
+    fn fold(&mut self, keep: usize) {
+        for n in self.gone..self.sizes.len().saturating_sub(keep) {
+            if self.held <= self.down_to {
+                return;
+            }
+            if self.folded[n] {
+                continue;
+            }
+            let less = (self.less)(n);
+            if less < self.sizes[n] {
+                self.held -= self.sizes[n] - less;
+                self.sizes[n] = less;
+                self.folded[n] = true;
+            }
+        }
+    }
+
+    fn leave_out(&mut self, keep: usize) {
+        while self.held > self.down_to && self.gone + keep < self.sizes.len() {
+            self.held -= self.sizes[self.gone];
+            self.gone += 1;
+        }
+    }
+}
+
+/// `messages` with `note` where the steps before `until` stood. What was said among them comes
 /// before it, in one message with it: some providers take no two in a row.
-fn without(messages: Vec<Message>, gone: &Gone, room: u64) -> Vec<Message> {
-    // what `left_out` leaves free, less what the note says anyway
-    let most = (room / 10 * BYTES).saturating_sub(700);
-    let note = note(&messages[..gone.until], gone.steps, most);
+fn without(messages: Vec<Message>, until: usize, note: String) -> Vec<Message> {
     let mut said: Vec<UserContent> = Vec::new();
     let mut out = Vec::new();
     let mut note = Some(note);
     for (i, m) in messages.into_iter().enumerate() {
-        if i == gone.until {
+        if i == until {
             said.extend(note.take().map(|text| UserContent::Text { text }));
         }
         match m {
             Message::User { content } if out.is_empty() => said.extend(content),
-            _ if i < gone.until => {}
+            _ if i < until => {}
             m => {
                 if out.is_empty() {
                     out.push(Message::User {
@@ -127,7 +230,7 @@ fn without(messages: Vec<Message>, gone: &Gone, room: u64) -> Vec<Message> {
 
 /// What stands in the place of the first `steps` steps, which are in `messages`: at most about
 /// `most` bytes of what the model said at each, the newest ones.
-fn note(messages: &[Message], steps: usize, most: u64) -> String {
+fn note(messages: &[&Message], steps: usize, most: u64) -> String {
     let mut told: Vec<(String, Vec<String>)> = Vec::new();
     let mut heard = 0;
     for m in messages {
@@ -136,6 +239,7 @@ fn note(messages: &[Message], steps: usize, most: u64) -> String {
             Message::ToolResult { content, .. } => {
                 if let Some((_, records)) = told.last_mut() {
                     records.extend(record(content));
+                    records.extend(exits(content));
                 }
             }
             Message::User { .. } => heard += 1,
@@ -167,7 +271,7 @@ fn note(messages: &[Message], steps: usize, most: u64) -> String {
     format!(
         "[Your first {steps} steps are not shown to you any more: there is no room for them. They \
          are done, and nothing of them is lost; do not do them over. Where you need something \
-         from one, look at how it stands now.{answered} What you said at each, the newest last:\n{}]",
+         from one, `exec.read` opens its record, and says how it was then.{answered} What you said at each, the newest last:\n{}]",
         lines.concat()
     )
 }
@@ -204,6 +308,109 @@ fn record(content: &[UserContent]) -> Option<String> {
     Some(text[at..].split('"').next()?.to_owned())
 }
 
+/// The exit codes in a result that were not 0, as [`crate::render`] wrote them.
+fn exits(content: &[UserContent]) -> Option<String> {
+    let exit = result(content)?.get("exit")?.as_array()?.clone();
+    let codes: Vec<String> = exit.iter().map(Value::to_string).collect();
+    Some(format!("exit {}", codes.join(", ")))
+}
+
+/// What [`crate::render`] wrote. `None` for the word of the loop itself on a call that never ran.
+fn result(content: &[UserContent]) -> Option<Value> {
+    match content.first()? {
+        UserContent::Text { text } => serde_json::from_str(text).ok(),
+        UserContent::Image { .. } => None,
+    }
+}
+
+/// `message`, of which `shown` is what the model would see, with its result folded, if that takes
+/// less.
+fn folded(message: &Message, shown: &Message) -> Option<Message> {
+    let Message::ToolResult {
+        call_id,
+        tool,
+        content,
+        is_error,
+    } = message
+    else {
+        return None;
+    };
+    let UserContent::Text { text } = content.first()? else {
+        return None;
+    };
+    if text.chars().nth(SHORT).is_none() {
+        return None;
+    }
+    let was = result(content)?;
+    let reference = was["ref"].as_str()?;
+    let mut kept = json!({ "ref": reference });
+    if let Some(exit) = was.get("exit") {
+        kept["exit"] = exit.clone();
+    }
+    if let Some(error) = was.get("error") {
+        kept["error"] = error.clone();
+        if let Some(message) = error["message"].as_str() {
+            kept["error"]["message"] = json!(first(message, ERROR));
+        }
+    }
+    let mut all = String::new();
+    lay("", &was["value"], &mut all);
+    lay("console", &was["console"], &mut all);
+    let long = all.chars().count();
+    let ends = match all.char_indices().nth(long.saturating_sub(END)) {
+        Some((at, _)) if long > 2 * END => {
+            format!(
+                "It began:\n{}\nand ended:\n{}",
+                first(&all, END),
+                &all[at..]
+            )
+        }
+        _ => all,
+    };
+    kept["folded"] = json!(format!(
+        "This result is not shown whole any more ({long} characters); exec.read(\"{reference}\") \
+         opens it. {ends}"
+    ));
+    let text = UserContent::Text {
+        text: kept.to_string(),
+    };
+    let fold = Message::ToolResult {
+        call_id: call_id.clone(),
+        tool: tool.clone(),
+        content: std::iter::once(text)
+            .chain(content[1..].iter().cloned())
+            .collect(),
+        is_error: *is_error,
+    };
+    (weight(&fold) < weight(shown)).then_some(fold)
+}
+
+fn first(text: &str, most: usize) -> String {
+    match text.char_indices().nth(most) {
+        Some((at, _)) => format!("{}…", &text[..at]),
+        None => text.to_owned(),
+    }
+}
+
+/// `value` to be read: text as it is, each part under its name.
+fn lay(name: &str, value: &Value, out: &mut String) {
+    let mut line = |text: &str| {
+        if !name.is_empty() {
+            out.push_str(name);
+            out.push_str(": ");
+        }
+        out.push_str(text);
+        out.push('\n');
+    };
+    match value {
+        Value::Null => {}
+        Value::String(text) => line(text.trim_end()),
+        Value::Object(parts) => parts.iter().for_each(|(name, part)| lay(name, part, out)),
+        Value::Array(parts) => parts.iter().for_each(|part| lay(name, part, out)),
+        other => line(&other.to_string()),
+    }
+}
+
 /// `message`; of a result with more than `most` bytes both ends.
 fn cut_result(message: &Message, most: usize) -> Message {
     let mut message = message.clone();
@@ -230,19 +437,23 @@ pub(crate) fn weight(message: &Message) -> u64 {
     };
     let opaque = |o: &Option<Value>| o.as_ref().map_or(0, |o| tokens(&o.to_string()));
     let size = match message {
-        Message::User { content } | Message::ToolResult { content, .. } => told(content),
+        Message::User { content } => told(content),
+        Message::ToolResult {
+            content, call_id, ..
+        } => told(content) + tokens(&call_id.0) + CALL,
         Message::Assistant(a) => {
             let each = a.content.iter().map(|c| match c {
                 AssistantContent::Text { text, opaque: o }
                 | AssistantContent::Thinking { text, opaque: o } => tokens(text) + opaque(o),
                 AssistantContent::ToolCall(call) => {
-                    tokens(&call.arguments.to_string()) + opaque(&call.opaque)
+                    let arguments = tokens(&call.arguments.to_string());
+                    arguments + opaque(&call.opaque) + tokens(&call.id.0) + CALL
                 }
             });
             each.sum()
         }
     };
-    size + 8 // its role, and the ids of a call
+    size + 8 // its role
 }
 
 /// About how many tokens `text` takes.
@@ -333,9 +544,9 @@ mod tests {
         let room = 20_000;
         let mut all = vec![Message::user("Do the work.")];
         let mut starts = Vec::new();
-        for n in 1..=600 {
+        for n in 1..=300 {
             all.extend(step(n, 1 + n % 3, 40 * (n % 60)));
-            if n % 150 == 0 {
+            if n % 75 == 0 {
                 all.push(Message::user(format!("Heard at {n}.")));
             }
             let shown = show(room, &all);
@@ -343,13 +554,13 @@ mod tests {
             starts.push(text(&shown[0]));
         }
         let shown = text(&show(room, &all)[0]);
-        assert!(shown.starts_with("Do the work.\nHeard at 150."), "{shown}");
+        assert!(shown.starts_with("Do the work.\nHeard at 75."), "{shown}");
         assert!(shown.contains("answered it then"), "{shown}");
-        assert!(shown.contains("(exec/5"), "{shown}");
+        assert!(shown.contains("(exec/2"), "{shown}");
         assert!(shown.contains("steps 1 to "), "{shown}");
         // it begins the same for many requests in a row
         let changes = starts.windows(2).filter(|w| w[0] != w[1]).count();
-        assert!(changes < 60, "{changes} beginnings in 600 requests");
+        assert!(changes < 30, "{changes} beginnings in 300 requests");
         // nothing is left out before it has to be
         assert_eq!(starts[0], "Do the work.");
     }
@@ -387,7 +598,7 @@ mod tests {
                     opaque: None,
                 }),
             ];
-            note(&all, 1, 1_000)
+            note(&all.iter().collect::<Vec<_>>(), 1, 1_000)
         };
         let why = "To see whether the order\nof locks is the cause.";
         let both = told("Now the lock.", json!({ "why": why, "code": "x()" }));
@@ -432,7 +643,7 @@ mod tests {
             all.extend(s);
         }
         let shown = text(&show(4_000, &all)[0]);
-        assert!(shown.contains("(only a script) step(3)"), "{shown}");
+        assert!(shown.contains("(only a script) step(13)"), "{shown}");
     }
 
     #[test]
@@ -446,5 +657,223 @@ mod tests {
         assert_eq!(Room::of(&model, 0), Room(100_000));
         model.context_window = 0;
         assert_eq!(Room::of(&model, 5), Room(u64::MAX));
+    }
+
+    /// The world of `spec/Folding.cfg`.
+    const BIG: u64 = 6;
+    const NEWEST: usize = 2;
+
+    /// A step of that world, and whether somebody said something right after it.
+    type Did = (bool, bool);
+
+    /// `Settle` as the specification has it, word for word: what is folded, how many are gone.
+    fn settle(
+        tr: &[Did],
+        (mut folded, mut gone): (Vec<usize>, usize),
+        room: u64,
+    ) -> (Vec<usize>, usize) {
+        let n = tr.len();
+        let sum = |folded: &[usize], gone: usize| -> u64 {
+            let steps = (gone..n).map(|s| match tr[s].0 && !folded.contains(&s) {
+                true => 1 + BIG,
+                false => 2,
+            });
+            1 + steps.sum::<u64>() + tr.iter().filter(|s| s.1).count() as u64
+        };
+        if sum(&folded, gone) < room {
+            return (folded, gone);
+        }
+        for keep in [NEWEST, 1] {
+            let last = n.saturating_sub(keep);
+            while sum(&folded, gone) > room / 2 {
+                let Some(oldest) = (gone..last).find(|s| tr[*s].0 && !folded.contains(s)) else {
+                    break;
+                };
+                folded.push(oldest);
+            }
+            while sum(&folded, gone) > room / 2 && n > gone + keep {
+                gone += 1;
+            }
+        }
+        (folded, gone)
+    }
+
+    /// Every transcript of the specification's world, and some longer: the code folds and leaves
+    /// out what the specification does.
+    #[test]
+    fn it_folds_and_leaves_out_as_the_specification_does() {
+        let (mut folds, mut drops, mut both) = (0, 0, 0);
+        for room in [12, 16, 28] {
+            for n in 0..=6_u32 {
+                for way in 0..4_u32.pow(n) {
+                    let tr: Vec<Did> = (0..n)
+                        .map(|s| way >> (2 * s) & 3)
+                        .map(|w| (w & 1 == 1, w & 2 == 2))
+                        .collect();
+                    let mut fit = Fit::new(room - 1, room / 2, |_| 2);
+                    fit.said(1);
+                    let mut spec = (Vec::new(), 0);
+                    for (s, (big, said)) in tr.iter().enumerate() {
+                        fit.settle_keeping(NEWEST);
+                        spec = settle(&tr[..s], spec, room);
+                        fit.step(1);
+                        fit.result(if *big { BIG } else { 1 });
+                        if *said {
+                            fit.said(1);
+                        }
+                    }
+                    fit.settle_keeping(NEWEST);
+                    spec = settle(&tr, spec, room);
+                    let mut want = spec.0;
+                    want.sort_unstable();
+                    let got: Vec<usize> = (0..tr.len()).filter(|&s| fit.folded[s]).collect();
+                    assert_eq!((got, fit.gone), (want.clone(), spec.1), "{tr:?} in {room}");
+                    let kept = want.iter().any(|&s| s >= spec.1);
+                    folds += usize::from(kept);
+                    drops += usize::from(spec.1 > 0);
+                    both += usize::from(kept && spec.1 > 0);
+                }
+            }
+        }
+        assert!(
+            folds > 1_000 && drops > 1_000 && both > 1_000,
+            "{folds} {drops} {both}"
+        );
+    }
+
+    fn is_fold(m: &Message) -> bool {
+        text(m).contains("not shown whole any more")
+    }
+
+    /// The numbers of the steps whose results are `shown` folded, and of those shown whole.
+    fn by_number(shown: &[Message]) -> (Vec<usize>, Vec<usize>) {
+        let results = shown
+            .iter()
+            .filter(|m| matches!(m, Message::ToolResult { .. }));
+        let (folds, whole): (Vec<&Message>, Vec<&Message>) = results.partition(|m| is_fold(m));
+        let number = |m: &&Message| {
+            let Message::ToolResult { content, .. } = m else {
+                unreachable!()
+            };
+            record(content).unwrap()[5..].parse().unwrap()
+        };
+        (
+            folds.iter().map(number).collect(),
+            whole.iter().map(number).collect(),
+        )
+    }
+
+    #[test]
+    fn old_results_are_folded_before_any_step_is_left_out() {
+        let room = 20_000;
+        let mut all = vec![Message::user("Do the work.")];
+        let (mut only_folds, mut before) = (0, Vec::new());
+        for n in 1..=200 {
+            all.extend(step(n, 1, 4_000));
+            let shown = show(room, &all);
+            holds(&all, &shown, room);
+            let (folds, whole) = by_number(&shown);
+            let gone = n - folds.len() - whole.len();
+            // the newest five are whole, and what is folded is older than what is not
+            assert!(whole.len() >= 5.min(n), "{whole:?} of {n}");
+            assert!(folds.iter().all(|f| f < &whole[0]));
+            assert_eq!(gone > 0, text(&shown[0]).contains("not shown to you"));
+            only_folds += usize::from(gone == 0 && !folds.is_empty());
+            // script, reason and words of a folded step are as they were
+            for m in shown.iter().filter(|m| matches!(m, Message::Assistant(_))) {
+                assert!(all.contains(m));
+            }
+            before.push(shown);
+        }
+        // for a while that is enough
+        assert!(only_folds >= 5, "{only_folds}");
+        let on = before
+            .windows(2)
+            .filter(|w| w[1].starts_with(&w[0]))
+            .count();
+        assert!(on > 160, "{on} of 200 requests went on from the last");
+        // another process that has the transcript alone sends the same
+        assert_eq!(show(room, &all), *before.last().unwrap());
+    }
+
+    #[test]
+    fn a_few_results_that_fill_the_room_are_folded_but_for_the_newest() {
+        let mut all = vec![Message::user("Go.")];
+        for n in 1..=4 {
+            all.extend(step(n, 1, 13_000));
+        }
+        let shown = show(15_000, &all);
+        holds(&all, &shown, 15_000);
+        let (folds, whole) = by_number(&shown);
+        assert_eq!((folds, whole), (vec![1, 2, 3], vec![4]));
+    }
+
+    #[test]
+    fn a_fold_keeps_what_failed_both_ends_and_the_way_to_the_rest() {
+        let call = step(7, 1, 0);
+        let Message::Assistant(a) = &call[0] else {
+            unreachable!()
+        };
+        let call = a.tool_calls().next().unwrap();
+        let result = |v: Value| Message::tool_result(call, v.to_string(), true);
+        let folded = |v: Value| {
+            let m = result(v);
+            serde_json::from_str::<Value>(&text(&folded(&m, &m).unwrap_or(m))).unwrap()
+        };
+        let output = format!(
+            "running 38 tests\n{}database is \"locked\" (5)\n",
+            "ok\n".repeat(900)
+        );
+        let sh = folded(json!({ "ref": "exec/41", "exit": [101],
+            "value": { "code": 101, "stdout": output, "stderr": "" } }));
+        assert_eq!(
+            (&sh["ref"], &sh["exit"]),
+            (&json!("exec/41"), &json!([101]))
+        );
+        let told = sh["folded"].as_str().unwrap();
+        assert!(told.contains("exec.read(\"exec/41\")"), "{told}");
+        assert!(told.contains("code: 101\n"), "{told}");
+        assert!(told.contains("stdout: running 38 tests\nok\n"), "{told}");
+        assert!(told.ends_with("database is \"locked\" (5)\n"), "{told}");
+        assert!(sh.to_string().len() < 900);
+
+        let error = json!({ "name": "TypeError", "message": "가".repeat(5_000) });
+        let failed = folded(json!({ "ref": "exec/8", "error": error, "console": "begun" }));
+        assert_eq!(failed["error"]["name"], "TypeError");
+        assert_eq!(
+            failed["error"]["message"].as_str().unwrap().chars().count(),
+            ERROR + 1
+        );
+        assert!(
+            failed["folded"]
+                .as_str()
+                .unwrap()
+                .ends_with("console: begun\n")
+        );
+
+        // nothing to gain, or no way back to it
+        for as_it_was in [
+            json!({ "ref": "exec/9", "value": "x".repeat(900) }),
+            json!({ "value": "x".repeat(9_000) }),
+        ] {
+            assert_eq!(folded(as_it_was.clone()), as_it_was);
+        }
+    }
+
+    #[test]
+    fn a_step_left_out_says_how_its_command_ended() {
+        let mut all = step(3, 1, 0);
+        let Message::ToolResult { content, .. } = &mut all[1] else {
+            unreachable!()
+        };
+        let was = json!({ "ref": "exec/3", "exit": [101, 2], "value": 1 });
+        content[0] = UserContent::Text {
+            text: was.to_string(),
+        };
+        let told = note(&all.iter().collect::<Vec<_>>(), 1, 1_000);
+        assert!(
+            told.contains("- step 1 (exec/3, exit 101, 2): Said at 3."),
+            "{told}"
+        );
     }
 }
