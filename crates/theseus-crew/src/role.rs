@@ -11,10 +11,11 @@ use theseus_lang::{Lang, Phrase};
 
 use crate::Failure;
 
-/// Every role has these, whatever its doc says: it can read its Task, keep the logbook, see its
-/// budget, and end by reporting (charter articles 2, 4, 5 and 6).
-pub const UNIVERSAL: [&str; 5] = [
+/// Every role has these, whatever its doc says: it can read its Task and what its own scripts gave
+/// back, keep the logbook, see its budget, and end by reporting (charter articles 2, 4, 5 and 6).
+pub const UNIVERSAL: [&str; 6] = [
     "thread.task",
+    theseus_host::record::READ,
     "log.write",
     "log.correct",
     "budget.remaining",

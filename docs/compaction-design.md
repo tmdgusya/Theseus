@@ -1,6 +1,6 @@
 # Compaction (draft)
 
-Status: draft, 2026-12-27. Built: the reason for each step (1). Model-checked: [`spec/Folding.tla`](../spec/Folding.tla). Folding, opening a record and the new limit in talk are not built. When the user approves it, it goes into the World as `world/architecture/compaction.md`. The reasons and the research are drawn in [compaction.html](compaction.html) (Korean).
+Status: draft, 2026-12-27. Built: the reason for each step (1) and opening a record (3). Model-checked: [`spec/Folding.tla`](../spec/Folding.tla). Folding and the new limit in talk are not built. When the user approves it, it goes into the World as `world/architecture/compaction.md`. The reasons and the research are drawn in [compaction.html](compaction.html) (Korean).
 
 When a transcript no longer fits the model, Theseus folds old output behind the number of its record and keeps the reason for each step. It opens a record again when it needs it. Nothing is rewritten by a model.
 
@@ -105,20 +105,21 @@ Folding alone would take the output in finished work from 2.50 MB to 1.14 MB (54
 ```ts
 declare const exec: {
   read(ref: Ref, o?: { find?: string; from?: number; lines?: number }): Promise<{
-    ref: Ref; why: string | null; status: 'done' | 'failed' | 'diverged';
-    text: string;      // the lines asked for, each with its number
-    total: number;     // lines in the whole record
-    more: boolean;     // there are lines that are not shown
+    ref: Ref; why: string | null; status: string;
+    at: string;           // when the script ended
+    text: string;         // the lines asked for, each with its number
+    total: number;        // lines in the whole record
+    next: number | null;  // read on from there with `from`; null: that was all
   }>;
 };
 ```
 
 - **How a record is found:** by its number, the primary key of `executions`. No matching is involved. Which number to open is read from the `why` beside it.
 - **`find`** gives the lines that hold a text, with 2 lines around each. Plain text, no patterns.
-- **Never more than 8,000 characters at once**, or opening would undo the fold.
+- **Never more than 200 lines, unless asked for, nor 8,000 characters at once**, or opening would undo the fold. A line over 1,000 characters goes on in the next, so nothing is out of reach.
 - **Text is laid out for reading.** A record is JSON, in which 1,900 lines of output are one line. Each string with line breaks becomes a block of its own, headed by where it was (`a.stdout`). Without this, `find` and `from` would be useless.
-- **Only records of the same Task.** A retry can open what the attempt before it did, and a talk what it ran itself. Any other number is refused by name.
-- It is `pure`, and every role has it, Theseus in the talk too. A record is what was true **then**: for a file, `fs.read` says how it stands now, and the result says so.
+- **Only records of the same Task.** A retry can open what the attempt before it did, and a talk what it ran itself. Any other number is refused, in the same words whether it is of other work or there is none.
+- It is `pure`, and every role has it, Theseus in the talk too. A record is what was true **then**: for a file, `fs.read` says how it stands now, and the declaration the model sees says so.
 
 ## 4. Talk
 
@@ -162,7 +163,7 @@ TLC is enough here. The proof with TLAPS was [an exception for memory](../world/
 |---|---|
 | The model does not think of opening a record | It goes on with the line it has. How often records are opened is measured |
 | The same record is opened again and again | Allowed. Each opening is a step and is folded in its turn |
-| A script that never ended (`running`) has no result | Refused, and the answer says that the journal has what it did |
+| A script that never ended (`running`) has no result | Refused: it has not ended, so there is nothing to read yet |
 | A single result fills the room | Cut in the middle, as today, and now it can be opened |
 | Old transcripts have no `why` | The line shows what the model said or how the script begins |
 | The provider still says "too long" | Less is sent, up to 12 times, as today |

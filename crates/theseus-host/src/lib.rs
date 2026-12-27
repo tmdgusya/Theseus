@@ -14,6 +14,7 @@ pub mod keep;
 mod listing;
 mod policy;
 pub mod quote;
+pub mod record;
 mod registry;
 pub mod talk;
 

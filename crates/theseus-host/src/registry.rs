@@ -12,7 +12,7 @@ use theseus_lang::Lang;
 use theseus_ledger::{Execution, Grade, Ledger, ProposalAuthor, Seq};
 use theseus_script::ScriptError;
 
-use crate::{bridge, effects, listing, talk};
+use crate::{bridge, effects, listing, record, talk};
 
 /// What a handler may touch: the ledger, the Canon (when the engine reads a World), and which
 /// call it is.
@@ -190,6 +190,13 @@ pub static REGISTRY: &[HostFn] = &[
         kind: Kind::Effect(GradeRule::OnceUnlessIdempotent, effects::sh),
     },
     HostFn {
+        name: record::READ,
+        sig: Some(
+            "(ref: string, o?: { find?: string; from?: number; lines?: number }): Promise<ExecRecord>",
+        ),
+        kind: Kind::Effect(Fixed(Pure), record::read),
+    },
+    HostFn {
         name: "memo.get",
         sig: Some("<T>(key: string): Promise<T | null>"),
         kind: Kind::Effect(Fixed(Pure), effects::memo_get),
@@ -336,6 +343,9 @@ pub fn declarations(grant: &Grant, world: bool) -> String {
     }
     if lookup(talk::READ).is_some_and(|f| grant.allows(f)) {
         out.push_str(talk::TYPES);
+    }
+    if lookup(record::READ).is_some_and(|f| grant.allows(f)) {
+        out.push_str(record::TYPES);
     }
     let mut namespace: Option<&str> = None;
     for f in REGISTRY.iter().filter(|f| !f.is_shim() && grant.allows(f)) {
