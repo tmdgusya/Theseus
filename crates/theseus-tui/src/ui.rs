@@ -444,10 +444,12 @@ impl Tui {
             self.chat.kept = None;
             // so far it may have some: the frame is of this beat
             self.oars_shown.set(true);
+            self.glint_shown.set(true);
         }
         self.drawn();
         if !glides {
             self.oars_shown.set(false);
+            self.glint_shown.set(false);
         }
         self.shown.borrow_mut().clear();
         let area = f.area();

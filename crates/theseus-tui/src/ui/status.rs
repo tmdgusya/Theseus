@@ -26,6 +26,13 @@ const APART: usize = 3;
 const SOME: usize = 14;
 /// So many rows of the words that work came from stand in the panel.
 const QUOTE: usize = 4;
+/// The light over the name of work: how far it reaches to each side, how far it goes in a step,
+/// how long the name is without it (in columns), and how bright the name is then, between dim and
+/// ink.
+const REACH: usize = 7;
+const STRIDE: usize = 2;
+const UNLIT: usize = 8;
+const FAINT: f64 = 0.25;
 
 /// Where what is under way is told: in one place on every screen.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -269,7 +276,38 @@ impl Tui {
         let picked = o.status == TaskStatus::Active && self.picks_work(o.task);
         let how = self.how_it_stands(o.task, o.status);
         let failed = o.status == TaskStatus::Failed && !self.snap.stopped(o.task);
-        self.tag(&o.title, &how, (failed, picked), w, s)
+        let mut row = self.tag(&o.title, &how, (failed, picked), w, s);
+        // the cursor is not painted over
+        row.glints = self.glints(o.task).filter(|_| !picked && !failed);
+        row
+    }
+
+    /// How wide the name of `task` is, if light goes over it: somebody is on it, and it was heard
+    /// of not long ago. The panel and the talk both ask here, so the two are lit alike.
+    fn glints(&self, task: TaskId) -> Option<usize> {
+        let mut works = self.underway.works();
+        let work = works.find(|w| w.task == Some(task))?;
+        (work.rows_on() && work.stands == Standing::Works).then(|| width(&work.title))
+    }
+
+    /// `name` with the light that goes over it in this frame. It begins `from` columns into a name
+    /// that is `whole` columns wide. How long the light takes follows from the whole name, however
+    /// much of it is shown: the same work moves alike wherever it stands, and other work does not.
+    pub(super) fn glint(&self, name: &Span, from: usize, whole: usize) -> Vec<Span<'static>> {
+        let Some(step) = self.glint_step() else {
+            return vec![span(name.content.to_string(), name.style)];
+        };
+        let at = (step * STRIDE) % (whole + 2 * REACH + UNLIT);
+        let mut x = from + REACH;
+        let lit = name.content.graphemes(true).map(|g| {
+            let off = x.abs_diff(at) as f64 / REACH as f64;
+            x += width(g);
+            let light = (1.0 + (off.min(1.0) * std::f64::consts::PI).cos()) / 2.0;
+            let light = FAINT + (1.0 - FAINT) * light;
+            let color = art::mix(self.palette.dim, self.palette.ink, light);
+            span(g.to_owned(), name.style.fg(self.mode.color(color)))
+        });
+        lit.collect()
     }
 
     /// The name of work in one row, above whatever is about it. The same name stands wherever
@@ -340,9 +378,17 @@ impl Tui {
             rows.extend([heading.into(), Line::default()]);
         }
         let name = wrap(&md::flat(task.called(self.lang)), w.saturating_sub(2));
+        let (glints, mut from) = (self.glints(id), 0);
         for (i, part) in name.into_iter().enumerate() {
             let lead = if i == 0 { "↳ " } else { "  " };
-            rows.push(vec![span(lead, s.dim), span(part, s.bold)].into());
+            let (wide, part) = (width(&part), span(part, s.bold));
+            let mut row = vec![span(lead, s.dim)];
+            match glints {
+                Some(whole) => row.extend(self.glint(&part, from, whole)),
+                None => row.push(part),
+            }
+            from += wide + 1;
+            rows.push(row.into());
         }
         rows.push(under(&self.how_it_stands(id, task.status), w, s));
         let mut works = self.underway.works();
@@ -618,10 +664,19 @@ impl Tui {
         let many = now.goals.len() > 1;
         let group = |g: &Group| {
             let goal = g.goal.as_deref();
-            let works = g
-                .works
-                .iter()
-                .map(|at| at.rows(goal, self.oars_of(at), fully, w, (self.lang, s)));
+            let works = g.works.iter().map(|at| {
+                let mut block = at.rows(goal, self.oars_of(at), fully, w, (self.lang, s));
+                if let Some(whole) = at.task.and_then(|t| self.glints(t)) {
+                    // the sign, and the name after it
+                    let spans = &mut block.rows[0].spans;
+                    if let Some((sign, name)) = spans[0].content.split_once(' ') {
+                        let (sign, name) = (format!("{sign} "), span(name.to_owned(), s.base));
+                        let lit = self.glint(&name, 0, whole);
+                        spans.splice(0..1, std::iter::once(span(sign, s.base)).chain(lit));
+                    }
+                }
+                block
+            });
             let mut works: Vec<Block> = works.collect();
             let other = many.then_some(self.lang.panel.other);
             let heading = goal.or(other);
@@ -1190,6 +1245,66 @@ mod tests {
         }
         assert_eq!(rowing(&mut tui), 1);
         assert!(!tui.oars_shown.get(), "a screen at rest is not drawn");
+    }
+
+    /// Work in the talk and the same work in the panel are one thing, and it is seen that it goes on.
+    #[test]
+    fn light_goes_over_the_name_of_work_in_the_talk_and_the_panel_alike() {
+        let mut s = Ship::new();
+        let task = s.offered("Polish the opening");
+        s.begins(task);
+        s.holds(task);
+        let mut tui = s.bridge();
+        tui.mode = art::ColorMode::TrueColor;
+        // the colours of the name wherever it stands, from left to right
+        let names = |tui: &mut Tui| {
+            let buf = drawn(tui, 156, 40);
+            let name = "Polish the opening";
+            let mut out = Vec::new();
+            for y in 0..buf.area.height {
+                for x in 0..buf.area.width - name.len() as u16 {
+                    let cells = (x..).take(name.len());
+                    if cells
+                        .clone()
+                        .map(|x| buf[(x, y)].symbol())
+                        .collect::<String>()
+                        == name
+                    {
+                        out.push(cells.map(|x| buf[(x, y)].fg).collect::<Vec<_>>());
+                    }
+                }
+            }
+            out
+        };
+        let still = names(&mut tui);
+        assert!(still.len() >= 2, "in the talk and in the panel");
+        let ink = tui.ink().ink;
+        assert!(still.iter().flatten().all(|c| *c == ink), "no motion");
+        assert!(!tui.glint_shown.get());
+
+        tui.motion = true;
+        let (mut seen, mut alike) = (Vec::new(), 0);
+        for _ in 0..12 {
+            let lit = names(&mut tui);
+            // a step may fall between the two
+            alike += usize::from(lit.iter().all(|n| *n == lit[0]));
+            if !seen.contains(&lit[0]) {
+                seen.push(lit[0].clone());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(seen.len() > 5, "it moves");
+        assert!(alike >= 10, "{alike}");
+        assert!(tui.glint_shown.get());
+
+        // it went quiet: nothing pretends that it goes on
+        let works = tui.underway.goals.iter_mut().flat_map(|g| &mut g.works);
+        for work in works {
+            work.last = Some(app::now() - 725);
+        }
+        let quiet = names(&mut tui);
+        assert!(quiet.iter().flatten().all(|c| *c == ink));
+        assert!(!tui.glint_shown.get(), "a screen at rest is not drawn");
     }
 
     #[test]
