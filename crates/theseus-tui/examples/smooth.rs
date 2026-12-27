@@ -15,6 +15,8 @@
 //! are on screen by then, the rest shows in the time from key to frame. Times are in milliseconds: the middle, 95,
 //! 99 of a hundred, and the worst.
 
+mod proc;
+
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -257,7 +259,7 @@ impl Crews {
             .collect()
     }
 
-    fn work(db: &Path, crews: Vec<Crew>) -> Crews {
+    fn work(db: &Path, crews: Vec<Crew>, waits: bool) -> Crews {
         let over = Arc::new(AtomicBool::new(false));
         let threads = crews.into_iter().map(|(_, run, hold)| {
             let (db, over) = (db.to_owned(), over.clone());
@@ -265,6 +267,21 @@ impl Crews {
                 let _hold = hold;
                 let l = Ledger::open(&db).expect("the ledger opens");
                 let mut n = 0;
+                if waits {
+                    let long = || -> Result<()> {
+                        let e = l.create_call_execution(run, "long", &execution("shipwright"))?;
+                        let name = "sh".into();
+                        let args_hash = theseus_ledger::content_hash(b"sh");
+                        l.commit_intent(e, 1, &CallKey { name, args_hash }, Grade::Safe)?;
+                        Ok(())
+                    };
+                    if let Err(e) = long() {
+                        eprintln!("a crew could not write: {e}");
+                    }
+                }
+                while waits && !over.load(Relaxed) {
+                    thread::sleep(Duration::from_millis(50));
+                }
                 while !over.load(Relaxed) {
                     n += 1;
                     let step = || -> Result<()> {
@@ -438,6 +455,8 @@ struct Play {
     /// How many steps each crew has taken before.
     steps: usize,
     pictures: bool,
+    /// The crews wait for one long command: nothing but the light over their names moves.
+    waits: bool,
     act: fn(&mut Stage, Duration) -> Result<()>,
 }
 
@@ -640,19 +659,6 @@ impl Stage {
         tcsetwinsize(&*self.pty, size(size_))?;
         Ok(())
     }
-
-    /// CPU time of the process so far, in ms.
-    fn cpu(&self) -> Result<u64> {
-        let stat = fs::read_to_string(format!("/proc/{}/stat", self.child.id()))?;
-        let after = stat.rsplit_once(')').ok_or("no stat")?.1;
-        let ticks = |n: usize| {
-            after
-                .split_whitespace()
-                .nth(n)
-                .and_then(|t| t.parse::<u64>().ok())
-        };
-        Ok((ticks(11).unwrap_or(0) + ticks(12).unwrap_or(0)) * 10)
-    }
 }
 
 const UP: &str = "\x1b[A";
@@ -785,6 +791,7 @@ fn plays() -> Vec<(&'static str, Play)> {
         crews,
         steps: 0,
         pictures: false,
+        waits: false,
         act,
     };
     vec![
@@ -792,6 +799,13 @@ fn plays() -> Vec<(&'static str, Play)> {
         ("home-typing", play(0, 0, 0, typing)),
         ("rest", play(300, 400, 0, rest)),
         ("rest-crews", play(300, 400, 4, rest)),
+        (
+            "glimmer",
+            Play {
+                waits: true,
+                ..play(3000, 8000, 4, rest)
+            },
+        ),
         ("talk-30", play(30, 400, 0, scrolling)),
         ("talk-300", play(300, 400, 0, scrolling)),
         ("talk-3000", play(3000, 400, 0, scrolling)),
@@ -894,14 +908,19 @@ fn play(o: &Options, name: &str, play: &Play, port: u16) -> Result<()> {
     while s.bytes.load(Relaxed) < 2000 && opens.elapsed() < Duration::from_secs(30) {
         thread::sleep(Duration::from_millis(20));
     }
-    let crews = Crews::work(&s.db, held);
+    let crews = Crews::work(&s.db, held, play.waits);
     thread::sleep(Duration::from_millis(2000));
     *MODEL.lock().expect("nobody broke") = Model::default();
-    let (from, cpu, bytes, begun) = (now(), s.cpu()?, s.bytes.load(Relaxed), Instant::now());
+    let pid = s.child.id();
+    let threads = proc::threads(pid)?;
+    let (from, bytes, begun) = (now(), s.bytes.load(Relaxed), Instant::now());
     let done = (play.act)(&mut s, o.secs);
     thread::sleep(Duration::from_millis(300));
     let (to, took) = (now(), begun.elapsed());
-    let cpu = (s.cpu()? - cpu) as f64 / took.as_millis() as f64 * 100.0;
+    let threads = proc::between(&threads, &proc::threads(pid)?);
+    let memory = proc::memory(pid)?;
+    let ms = took.as_secs_f64() * 1000.0;
+    let cpu = threads.iter().map(|t| t.cpu).sum::<f64>() / ms * 100.0;
     let bytes = s.bytes.load(Relaxed) - bytes;
     for _ in 0..3 {
         let _ = s.to.write_all(b"\x03");
@@ -971,6 +990,12 @@ fn play(o: &Options, name: &str, play: &Play, port: u16) -> Result<()> {
         frames.len(),
         bytes / 1024
     );
+    println!("  threads {}", proc::busiest(&threads, ms));
+    println!("  memory {memory}");
+    if names.contains(&"light") {
+        let only = frames.iter().filter(|t| t[col("light")] > 0).count();
+        println!("  only the light moved in {only} of the frames");
+    }
     println!("  {:<14}    p50    p95    p99   worst", "ms");
     if !seen.is_empty() {
         println!(

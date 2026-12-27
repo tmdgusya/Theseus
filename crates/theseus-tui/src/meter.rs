@@ -22,7 +22,7 @@ pub(crate) fn now() -> u64 {
 }
 
 /// The columns of the file.
-const COLUMNS: &str = "begin end cpu keys handle refresh layout diff write bytes shown said";
+const COLUMNS: &str = "begin end cpu keys handle refresh layout diff write bytes shown said light";
 
 /// One turn of the loop, from the moment that something woke it until it waits again.
 #[derive(Debug, Default, Clone, Copy)]
@@ -44,6 +44,8 @@ pub(crate) struct Turn {
     pub shown: u64,
     /// How many bytes of the answer that is being given are in the frame, if its end is in view.
     pub said: u64,
+    /// Nothing but the light over the names of work moved in the frame.
+    pub light: bool,
     /// The frame is on its way.
     pub sent: bool,
 }
@@ -134,7 +136,7 @@ impl Meter {
         };
         while let Some(t) = self.waits.pop_front_if(|t| !t.sent) {
             let line = format!(
-                "{} {} {} {} {} {} {} {} {} {} {} {}\n",
+                "{} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 t.begin,
                 t.end,
                 t.cpu,
@@ -146,7 +148,8 @@ impl Meter {
                 t.write,
                 t.bytes,
                 t.shown,
-                t.said
+                t.said,
+                u8::from(t.light)
             );
             let _ = to.write_all(line.as_bytes());
         }
